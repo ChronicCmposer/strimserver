@@ -135,11 +135,14 @@ The controller listens on `CONTROLLER_HTTP_PORT` (default
   (`ingress0`/`normalized` becoming `ready`/`not-ready`),
   posted by MediaMTX hooks through the `notify` binary.
 - `POST /control` — start/stop commands for controllable
-  components (currently `scale_and_egress`).
-- `GET /status` — current paths and per-stage desired/actual
-  state as JSON.
+  components (currently `egress`), plus `timer` `arm`/`clear`
+  commands and an optional `durationSec` on egress `start`
+  (see *Egress stream timer* below).
+- `GET /status` — current paths, per-stage desired/actual
+  state, and the egress `timer` object as JSON.
 - `GET /subscribe` — WebSocket stream of controller status,
-  consumed by the Stream Deck plugin.
+  including the `timer` object, consumed by the Stream Deck
+  plugin.
 - `GET /healthz` — liveness probe.
 
 Internally the controller serializes all state changes
@@ -148,6 +151,81 @@ from containerd `TaskStart`/`TaskExit` events, runs a
 periodic reconcile ticker, re-issues stage operations that
 exceed an in-flight timeout, and tears down running stages
 gracefully on shutdown.
+
+#### Egress stream timer
+
+The controller can bound an egress run with a timer whose
+deadline it enforces itself. Three `/control` commands drive
+it:
+
+```bash
+# Arm a 2-hour target (durationSec is 1..604800 seconds).
+curl -sS -X POST http://strim.example.com:4000/control \
+  -d '{"component":"timer","action":"arm","durationSec":7200}'
+
+# Clear the timer (idempotent; durationSec is ignored).
+curl -sS -X POST http://strim.example.com:4000/control \
+  -d '{"component":"timer","action":"clear"}'
+
+# Arm and start egress in one request.
+curl -sS -X POST http://strim.example.com:4000/control \
+  -d '{"component":"egress","action":"start","durationSec":7200}'
+```
+
+`durationSec` is ignored on `stop` and `clear`. An invalid
+duration — an `arm` outside `1..604800`, or a present negative
+value on egress `start` — returns HTTP `400`; an unknown
+component or action keeps the existing HTTP `500`. When the
+arm step of an `egress` `start` is rejected, the start is not
+applied.
+
+`/status` (and every `/subscribe` push) carries a top-level
+`timer` object after `stages`:
+
+```json
+"timer": { "state": "running", "targetSec": 7200, "remainingSec": 1187 }
+```
+
+`state` is `idle` (no target), `armed` (target set, waiting
+for egress to actually run, not counting), `running`
+(counting down), or `expired` (the controller has committed a
+stop; `remainingSec` is `0` and `targetSec` retains the
+expired target). `remainingSec` counts down while egress
+runs. Arming while egress is already running restarts the
+countdown from now.
+
+`STREAM_TARGET_DURATION` sets an optional default target. It
+is a Go duration, rounded **up** to whole seconds and limited
+to `1..604800s`; `0s` (or leaving it unset) disables the
+default, while a negative value or one over 7 days is a
+startup error. With a positive value the controller starts
+`armed`, and after a manual stop or expiry the next egress
+start re-arms the default. `timer.clear` suppresses that
+re-arm for the current run until an explicit `arm`, an
+explicit egress `start`, or a manual egress stop. The value is
+read at controller start only, so editing `strimserver.env`
+mid-stream has no effect — use the API.
+
+Expiry is checked once per reconcile tick (5 s by default), so
+egress is stopped within one reconcile interval plus the
+stage stop duration. Twitch may take additional time to show
+the channel offline.
+
+Defense in depth: when egress starts with a known target, the
+controller writes the effective remaining seconds to
+`/tmp/strimserver-egress-timeout`, and `transcode.sh` passes
+that to ffmpeg as `-t`. The backstop has limits — it bounds
+media duration, not wall-clock time, so a stalled input can
+overrun; a mid-stream `arm` does not update an already-running
+ffmpeg (the controller stops it instead); and it relies on the
+host `/tmp` bind mount shared by the controller and ffmpeg
+containers (a startup warning is logged if the path is not
+writable). While the controller is alive, its timer is
+authoritative.
+
+Compatibility is additive: an older controller ignores the
+extra `timer` field, and the current plugin treats a missing
+`timer` as `idle`.
 
 ## Features and capabilities
 
@@ -175,6 +253,10 @@ gracefully on shutdown.
   path-readiness eventing.
 - Stream Deck plugin providing a "Toggle Egress" button
   backed by the controller's status stream.
+- Optional bounded egress: a controller-owned timer stops the
+  egress stage at a target duration set through `/control` or
+  `STREAM_TARGET_DURATION`, with an in-container ffmpeg `-t`
+  backstop and a Stream Deck countdown warning.
 - Low-latency FFmpeg settings, including small probe/analyze
   windows, no B-frames, NVENC ultra-low-latency tuning,
   constant bitrate control, direct I/O flags, and short
@@ -1324,6 +1406,14 @@ the `STRIMSERVER_URL` environment variable (defaulting to
 `CONTROLLER_HTTP_PORT`. The plugin's wire types in
 `src/client/types.generated.ts` are produced by `make
 generate` from the controller's Go definitions.
+
+When a timer is running, the button shows a warning state
+with an `m:ss` countdown once 20 minutes or less remain and
+raises one alert per warning window. The plugin only displays
+the countdown and never stops egress itself; the controller is
+the sole enforcement path. Against an older controller that
+sends no `timer` object, the button renders as if the timer
+were idle.
 
 ## Possible future enhancements
 

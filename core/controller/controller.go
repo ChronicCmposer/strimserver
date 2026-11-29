@@ -31,6 +31,32 @@ const (
 type ControlComponent string
 type ControlAction    string
 
+type TimerState string
+const (
+   TimerIdle    TimerState = "idle"
+   TimerArmed   TimerState = "armed"
+   TimerRunning TimerState = "running"
+   TimerExpired TimerState = "expired"
+)
+
+// errBadRequest marks a client error (invalid control parameters). postJSON
+// maps it to HTTP 400; every other handler error stays HTTP 500.
+var errBadRequest = errors.New("bad request")
+
+type TimerStatus struct {
+   State        TimerState `json:"state"`
+   TargetSec    int64      `json:"targetSec"`
+   RemainingSec int64      `json:"remainingSec"`
+}
+
+// timer is the internal (unserialized) timer model. target is always a whole
+// number of seconds. startedAt is monotonic and zero unless state == running.
+type timer struct {
+   state     TimerState
+   target    time.Duration
+   startedAt time.Time
+}
+
 
 type StageStatus struct {
    Desired  StageState `json:"desired"`
@@ -46,6 +72,7 @@ type Stage struct {
 type ControllerStatus struct {
    Paths    map[PathName]PathStatus    `json:"paths"`
    Stages   map[StageName]StageStatus  `json:"stages"`
+   Timer    TimerStatus                `json:"timer"`
 }
 
 type PathEvent struct {
@@ -61,6 +88,7 @@ type StageEvent struct {
 type ControlCommand struct {
    Component   ControlComponent `json:"component"`
    Action      ControlAction    `json:"action"`
+   DurationSec int64            `json:"durationSec,omitempty"`
 }
 
 type StageTarget struct {
@@ -100,6 +128,13 @@ type Controller struct {
    inflightTimeout   time.Duration
    actions           chan func(*Controller)
    ops               sync.WaitGroup
+
+   timer             timer
+   defaultTarget     time.Duration // normalized whole seconds; 0 = none
+   defaultSuppressed bool          // set by clear; skips env-default auto-arm
+   egressStage       StageName     // resolved from the {egress, start/stop} routes
+   haveEgress        bool          // false when no timer-capable egress route exists
+   egressStop        StageTarget   // resolved stop target, used by expiry
 }
 
 func NewController(
@@ -108,6 +143,7 @@ func NewController(
    stages            map[StageName]*Stage,
    pathEventRoutes   map[PathEvent]StageTarget,
    commandRoutes     map[ControlCommand]StageTarget,
+   defaultTarget     time.Duration,
    now               func() time.Time,
    inflightTimeout   time.Duration,
    actionsBufferSize uint8,
@@ -163,15 +199,50 @@ func NewController(
       errs = append(errs, fmt.Errorf("inflight timeout must be > 0, got %v", inflightTimeout))
    }
 
+   if defaultTarget < 0 {
+      errs = append(errs, fmt.Errorf("default timer target must not be negative, got %v", defaultTarget))
+   }
+   if defaultTarget > 0 && defaultTarget%time.Second != 0 {
+      errs = append(errs, fmt.Errorf("default timer target must be a whole number of seconds, got %v", defaultTarget))
+   }
+
+   // Resolve the egress stage identity from the {egress,start}/{egress,stop}
+   // routes. A valid pair (same stage, Running/Stopped) enables the timer; any
+   // other shape degrades to haveEgress=false (a lone route still works as an
+   // ordinary control route). A configured default without a valid pair is a
+   // loud misconfiguration.
+   var (
+      egressStage StageName
+      egressStop  StageTarget
+      haveEgress  bool
+   )
+   startTarget, startOK := commandRoutes[ControlCommand{Component: ComponentEgress, Action: ActionStart}]
+   stopTarget, stopOK := commandRoutes[ControlCommand{Component: ComponentEgress, Action: ActionStop}]
+   if startOK && stopOK &&
+      startTarget.Stage == stopTarget.Stage &&
+      startTarget.State == Running && stopTarget.State == Stopped {
+      egressStage = startTarget.Stage
+      egressStop = stopTarget
+      haveEgress = true
+   }
+   if defaultTarget > 0 && !haveEgress {
+      errs = append(errs, fmt.Errorf("default stream target duration is set but no valid egress {start,stop} route pair exists"))
+   }
+
    if len(errs) > 0 { return nil, errors.Join(errs...) }
 
    actions     := make(chan func(*Controller), actionsBufferSize)
    listeners   := make([]*ControllerListener, 0, 1)
 
+   t := timer{state: TimerIdle}
+   if defaultTarget > 0 { t.state, t.target = TimerArmed, defaultTarget }
+
    return &Controller{
       ctx: ctx, paths: paths, stages: stages, listeners: listeners,
       pathEventRoutes: pathEventRoutes, commandRoutes: commandRoutes,
       now: now, inflightTimeout: inflightTimeout, actions: actions,
+      timer: t, defaultTarget: defaultTarget,
+      egressStage: egressStage, haveEgress: haveEgress, egressStop: egressStop,
    }, nil
 }
 
@@ -215,9 +286,154 @@ func (c *Controller) RequestReconcile() {
 
 func (c *Controller) handleControl(cmd ControlCommand) error {
    log.Printf("controlCommand %+v", cmd)
-   target, ok := c.commandRoutes[cmd]
+
+   // The timer is handled before the stage-route lookup and consumes no stage
+   // route. Route lookup in general is keyed on (component, action) only:
+   // durationSec never participates in the key.
+   if cmd.Component == ComponentTimer {
+      switch cmd.Action {
+      case ActionArm:
+         return c.handleTimerArm(cmd.DurationSec)
+      case ActionClear:
+         return c.handleTimerClear()
+      default:
+         return fmt.Errorf("control not implemented: %+v", cmd)
+      }
+   }
+
+   key := ControlCommand{Component: cmd.Component, Action: cmd.Action}
+   target, ok := c.commandRoutes[key]
    if !ok { return fmt.Errorf("control not implemented: %+v", cmd) }
+
+   if cmd.Component == ComponentEgress && cmd.Action == ActionStart {
+      if cmd.DurationSec < 0 {
+         return fmt.Errorf("%w: durationSec must not be negative, got %d", errBadRequest, cmd.DurationSec)
+      }
+      return c.handleEgressStart(cmd.DurationSec, target)
+   }
+
+   if cmd.Component == ComponentEgress && cmd.Action == ActionStop {
+      err := c.applyDesiredStageTarget(target)
+      if err == nil && c.haveEgress { c.clearTimer() }
+      return err
+   }
+
+   // durationSec on any other non-arm command is parsed/routed but has no
+   // semantic effect.
    return c.applyDesiredStageTarget(target)
+}
+
+// handleTimerArm validates and applies an explicit timer arm.
+func (c *Controller) handleTimerArm(durationSec int64) error {
+   if !c.haveEgress {
+      return fmt.Errorf("timer unavailable: no valid egress {start,stop} route pair")
+   }
+   if err := validateTimerDuration(durationSec); err != nil { return err }
+   return c.armTimer(durationSec)
+}
+
+// handleTimerClear clears the timer and suppresses the env default for this run.
+func (c *Controller) handleTimerClear() error {
+   if !c.haveEgress {
+      return fmt.Errorf("timer unavailable: no valid egress {start,stop} route pair")
+   }
+   changed := c.timer.state != TimerIdle || c.timer.target != 0
+   c.timer = timer{state: TimerIdle}
+   c.defaultSuppressed = true
+   if changed { c.notifyListeners() }
+   return nil
+}
+
+// handleEgressStart applies the start route, arming the timer first when the
+// command carries a positive durationSec. An arm/validation failure aborts
+// before the route is applied.
+func (c *Controller) handleEgressStart(durationSec int64, target StageTarget) error {
+   if durationSec > 0 {
+      if !c.haveEgress {
+         return fmt.Errorf("timer unavailable: no valid egress {start,stop} route pair")
+      }
+      if err := validateTimerDuration(durationSec); err != nil { return err }
+      if err := c.armTimer(durationSec); err != nil { return err }
+   }
+
+   if c.haveEgress {
+      // An explicit start is a new run intent: leave a committed expiry and
+      // re-enable the env default for later automatic arms.
+      if c.timer.state == TimerExpired {
+         c.timer = timer{state: TimerIdle}
+      }
+      c.defaultSuppressed = false
+   }
+
+   if err := c.applyDesiredStageTarget(target); err != nil { return err }
+
+   // If egress is already running when the command is processed, resolve an
+   // armed/idle timer to running now (fixes "start while running never re-arms").
+   if c.haveEgress && c.stages[c.egressStage].Status.Actual == Running {
+      switch c.timer.state {
+      case TimerArmed:
+         c.timer.state = TimerRunning
+         c.timer.startedAt = c.now()
+         c.notifyListeners()
+      case TimerIdle:
+         if c.defaultTarget > 0 && !c.defaultSuppressed {
+            c.timer.state = TimerRunning
+            c.timer.target = c.defaultTarget
+            c.timer.startedAt = c.now()
+            c.notifyListeners()
+         }
+      }
+   }
+   return nil
+}
+
+func validateTimerDuration(durationSec int64) error {
+   if durationSec <= 0 || durationSec > 604800 {
+      return fmt.Errorf("%w: durationSec must be in [1,604800], got %d", errBadRequest, durationSec)
+   }
+   return nil
+}
+
+// armTimer applies the arm state machine. Callers have already validated the
+// duration and haveEgress. On an expired-timer override failure it leaves the
+// timer and defaultSuppressed unchanged.
+func (c *Controller) armTimer(durationSec int64) error {
+   stage := c.stages[c.egressStage]
+
+   if c.timer.state == TimerExpired {
+      if stage.Status.Actual == Running {
+         // Re-assert the start route to cancel the committed stop.
+         startTarget := c.commandRoutes[ControlCommand{Component: ComponentEgress, Action: ActionStart}]
+         if err := c.applyDesiredStageTarget(startTarget); err != nil { return err }
+      } else {
+         // Never start a stopped container from arm; go idle and let the next
+         // explicit egress start (or TaskStart) arm the new target.
+         c.timer = timer{state: TimerIdle}
+      }
+   }
+
+   // Explicit arm re-enables the env default for later auto-arms, but only
+   // after every validation/override step above has succeeded.
+   c.defaultSuppressed = false
+   c.timer.target = time.Duration(durationSec) * time.Second
+   if stage.Status.Actual == Running {
+      c.timer.state = TimerRunning
+      c.timer.startedAt = c.now()
+   } else {
+      c.timer.state = TimerArmed
+      c.timer.startedAt = time.Time{}
+   }
+   c.notifyListeners()
+   return nil
+}
+
+// clearTimer resets the timer to idle and re-enables the env default (manual
+// egress stop / expiry close).
+func (c *Controller) clearTimer() {
+   changed := c.timer.state != TimerIdle || c.timer.target != 0
+   c.timer = timer{state: TimerIdle}
+   c.defaultSuppressed = false
+   if changed { c.notifyListeners() }
 }
 
 func (c *Controller) handlePathEvent(e PathEvent) error {
@@ -243,8 +459,42 @@ func (c *Controller) handleStageEvent(e StageEvent) error {
    changed := stage.Status.Actual != e.State
    stage.Status.Actual = e.State
    stage.InFlightSince = time.Time{}
-   if changed { c.notifyListeners() }
+   timerChanged := false
+   if c.haveEgress && e.Stage == c.egressStage {
+      timerChanged = c.onEgressActual(e.State)
+   }
+   if changed || timerChanged { c.notifyListeners() }
    return nil
+}
+
+// onEgressActual applies the egress-actual -> running/stopped timer
+// transitions. It is only called for the resolved egress stage; mediamtx,
+// normalize and the inactive egress variant never move the timer.
+func (c *Controller) onEgressActual(state StageState) (changed bool) {
+   switch state {
+   case Running:
+      switch c.timer.state {
+      case TimerArmed:
+         c.timer.state = TimerRunning
+         c.timer.startedAt = c.now()
+         return true
+      case TimerIdle:
+         if c.defaultTarget > 0 && !c.defaultSuppressed {
+            c.timer.state = TimerRunning
+            c.timer.target = c.defaultTarget
+            c.timer.startedAt = c.now()
+            return true
+         }
+      }
+   case Stopped:
+      if c.timer.state == TimerExpired {
+         // The enforced stop landed; the timer cannot stick expired.
+         c.timer = timer{state: TimerIdle}
+         c.defaultSuppressed = false
+         return true
+      }
+   }
+   return false
 }
 
 func (c *Controller) handleAddListener(l *ControllerListener) error {
@@ -286,6 +536,10 @@ func (c *Controller) applyDesiredStageTarget(target StageTarget) error {
 
 func (c *Controller) handleReconcile() {
 
+   // Timer expiry runs at the top of the pass, before the stage loop, so the
+   // stop intent set here is converged by the same pass.
+   c.reconcileTimer()
+
    for name, stage := range c.stages {
 
       converged := stage.Status.Desired == stage.Status.Actual
@@ -319,11 +573,94 @@ func (c *Controller) planReconcile(stage *Stage) (target StageState, timedOut bo
    return stage.Status.Desired, true
 }
 
+// reconcileTimer advances/expires the timer and enforces a committed stop.
+func (c *Controller) reconcileTimer() {
+   if !c.haveEgress { return }
+   stage := c.stages[c.egressStage]
+
+   switch c.timer.state {
+   case TimerRunning:
+      elapsedMs := c.now().Sub(c.timer.startedAt).Milliseconds()
+      if elapsedMs < c.timer.target.Milliseconds() { return }
+      c.timer.state = TimerExpired
+      c.notifyListeners()
+      _ = c.applyDesiredStageTarget(c.egressStop)
+      // If egress is already stopped, close straight to idle instead of
+      // sticking in expired.
+      if stage.Status.Actual == Stopped {
+         c.timer = timer{state: TimerIdle}
+         c.defaultSuppressed = false
+         c.notifyListeners()
+      }
+   case TimerExpired:
+      // Sticky enforcement: re-apply the stop if a superseded stop or a
+      // slipped-in start moved desired away from stopped.
+      if stage.Status.Desired != Stopped {
+         _ = c.applyDesiredStageTarget(c.egressStop)
+      }
+      if stage.Status.Actual == Stopped {
+         c.timer = timer{state: TimerIdle}
+         c.defaultSuppressed = false
+         c.notifyListeners()
+      }
+   }
+}
+
 func (c *Controller) handleStatus() *ControllerStatus {
    outPaths := maps.Clone(c.paths)
    outStages := make(map[StageName]StageStatus, len(c.stages))
    for name, stage := range c.stages { outStages[name] = stage.Status }
-   return &ControllerStatus{ Paths: outPaths, Stages: outStages }
+   return &ControllerStatus{ Paths: outPaths, Stages: outStages, Timer: c.timerStatus() }
+}
+
+// timerStatus builds the wire snapshot. remainingSec is integer-truncated from
+// integer milliseconds at snapshot time; it is 0 when idle/expired.
+func (c *Controller) timerStatus() TimerStatus {
+   switch c.timer.state {
+   case TimerArmed:
+      target := int64(c.timer.target / time.Second)
+      return TimerStatus{State: TimerArmed, TargetSec: target, RemainingSec: target}
+   case TimerRunning:
+      remainingMs := c.timer.target.Milliseconds() - c.now().Sub(c.timer.startedAt).Milliseconds()
+      if remainingMs < 0 { remainingMs = 0 }
+      return TimerStatus{
+         State:     TimerRunning,
+         TargetSec: int64(c.timer.target / time.Second),
+         RemainingSec: remainingMs / 1000,
+      }
+   case TimerExpired:
+      return TimerStatus{State: TimerExpired, TargetSec: int64(c.timer.target / time.Second), RemainingSec: 0}
+   default:
+      return TimerStatus{State: TimerIdle}
+   }
+}
+
+// timerRemainingSec is the effective whole-second target used by the
+// in-container backstop at egress start: running -> ceil(remaining), armed ->
+// target, idle + unsuppressed default -> default, otherwise 0.
+func (c *Controller) timerRemainingSec() int64 {
+   switch c.timer.state {
+   case TimerRunning:
+      remainingMs := c.timer.target.Milliseconds() - c.now().Sub(c.timer.startedAt).Milliseconds()
+      if remainingMs <= 0 { return 0 }
+      return (remainingMs + 999) / 1000
+   case TimerArmed:
+      return int64(c.timer.target / time.Second)
+   case TimerIdle:
+      if c.defaultTarget > 0 && !c.defaultSuppressed {
+         return int64(c.defaultTarget / time.Second)
+      }
+      return 0
+   default: // TimerExpired
+      return 0
+   }
+}
+
+// TimerRemainingSec synchronously reads the effective whole-second target on
+// the controller's single-writer goroutine. It is safe to call from op
+// goroutines (used by the egress beforeStart backstop hook).
+func (c *Controller) TimerRemainingSec() int64 {
+   return submit(c, (*Controller).timerRemainingSec)
 }
 
 func (c *Controller) WaitForOps() { c.ops.Wait() }
@@ -342,6 +679,9 @@ func (c *Controller) Teardown() {
          stage.Status.Desired, stage.Status.Actual = Stopped, Stopped
          stage.InFlightSince = time.Time{}
       }
+      // The backstop must not survive a controller shutdown: a stale target
+      // could cut the next stream short. Remove after stages were stopped.
+      removeBackstopFiles()
       c.notifyListeners()
       return struct{}{}
    })

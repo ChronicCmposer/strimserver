@@ -3,6 +3,7 @@ package main
 import (
    "errors"
    "fmt"
+   "os"
    "path"
 )
 
@@ -18,7 +19,20 @@ const (
    ctrVideoDir     = "/video-files"
    ctrResolvConf   = "/etc/resolv.conf"
    ctrTmp          = "/tmp"
+
+   // ctrEgressTimeout is the shared in-container ffmpeg `-t` backstop file. It
+   // lives on host /tmp, which is bind-mounted rw into the controller and every
+   // ffmpeg stage container. It holds the effective egress target in whole
+   // seconds (decimal ASCII, optional newline, mode 0644).
+   ctrEgressTimeout = "/tmp/strimserver-egress-timeout"
 )
+
+// removeBackstopFiles removes the egress backstop file and its atomic-write
+// sibling. It is best-effort: a missing file (the common case) is not an error.
+func removeBackstopFiles() {
+   _ = os.Remove(ctrEgressTimeout)
+   _ = os.Remove(ctrEgressTimeout + ".tmp")
+}
 
 type Layout struct {
    Env, Transcode, Notify, MediaMTXTmpl, SrtPass, VideoDir, ResolvConf, Tmp string

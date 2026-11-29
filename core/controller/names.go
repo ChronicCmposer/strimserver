@@ -13,11 +13,14 @@ const (
 
 const (
    ComponentEgress ControlComponent = "egress"
+   ComponentTimer  ControlComponent = "timer"
 )
 
 const (
    ActionStart ControlAction = "start"
    ActionStop  ControlAction = "stop"
+   ActionArm   ControlAction = "arm"
+   ActionClear ControlAction = "clear"
 )
 
 var (
@@ -25,8 +28,9 @@ var (
    AllStageNames        = []StageName{StageMediaMTX, StageNormalize, StageScaleAndEgress, StageSingleStageEgress}
    AllPathStatuses      = []PathStatus{Unknown, Ready, NotReady}
    AllStageStates       = []StageState{Running, Stopped} // NoTarget excluded by intent
-   AllControlComponents = []ControlComponent{ComponentEgress}
-   AllControlActions    = []ControlAction{ActionStart, ActionStop}
+   AllTimerStates       = []TimerState{TimerIdle, TimerArmed, TimerRunning, TimerExpired}
+   AllControlComponents = []ControlComponent{ComponentEgress, ComponentTimer}
+   AllControlActions    = []ControlAction{ActionStart, ActionStop, ActionArm, ActionClear}
 )
 
 func toStrings[T ~string](in []T) []string {

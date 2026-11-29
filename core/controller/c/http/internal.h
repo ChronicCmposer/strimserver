@@ -35,6 +35,13 @@ extern "C" {
 
 #define STRIM_HTTP_ERR_BADJSON (-100)
 
+/* STRIM_HTTP_ERR_BADREQUEST — the sentinel the controller lane's
+ * handle_control returns for invalid client parameters (timer durationSec
+ * outside [1,604800], negative durationSec on egress start). http_server.c
+ * maps both this and BADJSON to HTTP 400 (design §6.1). Distinct from the
+ * controller error range (-1..-6) so it never collides with a handler error. */
+#define STRIM_HTTP_ERR_BADREQUEST (-101)
+
 /* The 1-deep drop-oldest/latest-wins ws outbound slot (main.go:251-259).
  * Called by the controller lane's notify path, possibly from another thread.
  * See strim_http_ws_send_fn in http_server.h for the semantics. */

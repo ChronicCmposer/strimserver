@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 /* Internal bounds (not part of the public contract; fail loud if exceeded).
  * The worker pool is sized one worker per stage: at most one op per stage can
@@ -45,6 +46,7 @@ typedef enum strim_action_kind {
     ACTION_RECONCILE,
     ACTION_CLEAR_INFLIGHT,
     ACTION_OP_COMPLETE,
+    ACTION_TIMER_REMAINING,
     ACTION_TEARDOWN,
 } strim_action_kind;
 
@@ -64,6 +66,7 @@ typedef struct strim_action {
     uint64_t clear_generation;  /* fire generation stamped at enqueue
                                  * (ACTION_CLEAR_INFLIGHT / OP_COMPLETE)  */
     strim_stage_state        complete_target; /* ACTION_OP_COMPLETE       */
+    int64_t                 *timer_remaining_out; /* ACTION_TIMER_REMAINING */
 
     /* blocking-reply handshake (all ACTION_* submits) */
     int  reply_result;
@@ -134,6 +137,20 @@ struct strim_controller {
     int64_t (*now_ms)(void);
     int64_t  inflight_timeout_ms;
     size_t   actions_buffer_size;
+
+    /* Timer model (design §5.1). timer_started_at_ms is meaningful only while
+     * state == RUNNING; target_ms is a multiple of 1000. egress_stop_route
+     * points into the copied control_routes array and is valid for the
+     * controller's lifetime. have_egress_stage is false when no valid
+     * {egress,start}/{egress,stop} pair was resolved (timer unavailable). */
+    strim_timer_state  timer_state;
+    int64_t            timer_target_ms;
+    int64_t            timer_started_at_ms;
+    int64_t            default_target_ms;
+    bool               default_suppressed;
+    strim_stage_name   egress_stage;
+    bool               have_egress_stage;
+    const strim_route *egress_stop_route;
 
     /* The action queue. All fields below are guarded by q_lock except the
      * handler-visible controller state (paths/stages/listeners), which is
@@ -507,11 +524,21 @@ static const char *const k_stage_name_strs[STRIM_STAGE_NAME_COUNT] = {
 
 static const char *const k_control_component_strs[STRIM_COMPONENT_COUNT] = {
     [STRIM_COMPONENT_EGRESS] = STRIM_COMPONENT_EGRESS_STR,
+    [STRIM_COMPONENT_TIMER]  = STRIM_COMPONENT_TIMER_STR,
 };
 
 static const char *const k_control_action_strs[STRIM_ACTION_COUNT] = {
     [STRIM_ACTION_START] = STRIM_ACTION_START_STR,
     [STRIM_ACTION_STOP]  = STRIM_ACTION_STOP_STR,
+    [STRIM_ACTION_ARM]   = STRIM_ACTION_ARM_STR,
+    [STRIM_ACTION_CLEAR] = STRIM_ACTION_CLEAR_STR,
+};
+
+static const char *const k_timer_state_strs[STRIM_TIMER_STATE_COUNT] = {
+    [STRIM_TIMER_IDLE]    = STRIM_TIMER_IDLE_STR,
+    [STRIM_TIMER_ARMED]   = STRIM_TIMER_ARMED_STR,
+    [STRIM_TIMER_RUNNING] = STRIM_TIMER_RUNNING_STR,
+    [STRIM_TIMER_EXPIRED] = STRIM_TIMER_EXPIRED_STR,
 };
 
 /* Generic lookup over the tables above. Returns the enum index, or -1 for an
@@ -620,6 +647,19 @@ const char *strim_control_action_to_string(strim_control_action v) {
     return enum_to_string((int)v, STRIM_ACTION_COUNT, k_control_action_strs);
 }
 
+int strim_timer_state_from_string(const char *s, strim_timer_state *out) {
+    int v = enum_from_string(s, STRIM_TIMER_STATE_COUNT, k_timer_state_strs);
+    if (v < 0 || out == NULL) {
+        return -1;
+    }
+    *out = (strim_timer_state)v;
+    return 0;
+}
+
+const char *strim_timer_state_to_string(strim_timer_state v) {
+    return enum_to_string((int)v, STRIM_TIMER_STATE_COUNT, k_timer_state_strs);
+}
+
 /* -------------------------------------------------------------------------
  * Construction
  * ------------------------------------------------------------------------- */
@@ -710,6 +750,11 @@ int strim_controller_new(const strim_controller_config *cfg,
     if (cfg->actions_buffer_size == 0) {
         return STRIM_CTRL_ERR_BADARG; /* Go: must be > 0 */
     }
+    if (cfg->default_target_ms < 0 ||
+        cfg->default_target_ms % 1000 != 0) {
+        /* Go: negative or sub-second defaultTarget is a construction error. */
+        return STRIM_CTRL_ERR_BADARG;
+    }
     for (size_t i = 0; i < STRIM_PATH_NAME_COUNT; i++) {
         if (!valid_path_status(cfg->initial_paths[i])) {
             return STRIM_CTRL_ERR_BADARG; /* Go: seeded invalid status */
@@ -765,6 +810,36 @@ int strim_controller_new(const strim_controller_config *cfg,
         goto cleanup;
     }
     c->n_control_routes = cfg->n_control_routes;
+
+    /* Resolve the egress stage identity from the {egress,start}/{egress,stop}
+     * routes (design §5.5 / Go NewController). A valid pair enables the timer;
+     * any other shape leaves have_egress_stage = false (a lone route still
+     * works as an ordinary control route). A configured default without a
+     * valid pair is a loud misconfiguration. */
+    c->default_target_ms = cfg->default_target_ms;
+    c->timer_state = STRIM_TIMER_IDLE;
+    if (c->default_target_ms > 0) {
+        c->timer_state = STRIM_TIMER_ARMED;
+        c->timer_target_ms = c->default_target_ms;
+    }
+    {
+        const strim_route *start =
+            find_control_route(c, STRIM_COMPONENT_EGRESS, STRIM_ACTION_START);
+        const strim_route *stop =
+            find_control_route(c, STRIM_COMPONENT_EGRESS, STRIM_ACTION_STOP);
+        if (start != NULL && stop != NULL &&
+            start->target_stage == stop->target_stage &&
+            start->target_state == STRIM_STAGE_RUNNING &&
+            stop->target_state == STRIM_STAGE_STOPPED) {
+            c->egress_stage = start->target_stage;
+            c->egress_stop_route = stop;
+            c->have_egress_stage = true;
+        }
+    }
+    if (c->default_target_ms > 0 && !c->have_egress_stage) {
+        rc = STRIM_CTRL_ERR_BADARG;
+        goto cleanup;
+    }
 
     rc = workerpool_init(&c->pool);
     if (rc != 0) {
@@ -872,6 +947,68 @@ void strim_controller_destroy(strim_controller *c) {
  * Status snapshot + listener dispatch
  * ------------------------------------------------------------------------- */
 
+/* Fill the wire timer snapshot (design §6.2). remaining_sec is integer-
+ * truncated from integer milliseconds at snapshot time and is 0 when
+ * idle/expired; target_sec retains the expired target. */
+static void fill_timer_status(const strim_controller *c,
+                              strim_timer_status *out) {
+    switch (c->timer_state) {
+    case STRIM_TIMER_ARMED: {
+        int64_t target = c->timer_target_ms / 1000;
+        out->state = STRIM_TIMER_ARMED;
+        out->target_sec = target;
+        out->remaining_sec = target;
+        break;
+    }
+    case STRIM_TIMER_RUNNING: {
+        int64_t remaining_ms = c->timer_target_ms -
+                               (c->now_ms() - c->timer_started_at_ms);
+        if (remaining_ms < 0) {
+            remaining_ms = 0;
+        }
+        out->state = STRIM_TIMER_RUNNING;
+        out->target_sec = c->timer_target_ms / 1000;
+        out->remaining_sec = remaining_ms / 1000;
+        break;
+    }
+    case STRIM_TIMER_EXPIRED:
+        out->state = STRIM_TIMER_EXPIRED;
+        out->target_sec = c->timer_target_ms / 1000;
+        out->remaining_sec = 0;
+        break;
+    default: /* STRIM_TIMER_IDLE */
+        out->state = STRIM_TIMER_IDLE;
+        out->target_sec = 0;
+        out->remaining_sec = 0;
+        break;
+    }
+}
+
+/* Effective whole-second target for the in-container backstop (design §8.2):
+ * running -> ceil(remaining), armed -> target, idle + unsuppressed default ->
+ * default, otherwise 0. */
+static int64_t timer_remaining_sec(const strim_controller *c) {
+    switch (c->timer_state) {
+    case STRIM_TIMER_RUNNING: {
+        int64_t remaining_ms = c->timer_target_ms -
+                               (c->now_ms() - c->timer_started_at_ms);
+        if (remaining_ms <= 0) {
+            return 0;
+        }
+        return (remaining_ms + 999) / 1000;
+    }
+    case STRIM_TIMER_ARMED:
+        return c->timer_target_ms / 1000;
+    case STRIM_TIMER_IDLE:
+        if (c->default_target_ms > 0 && !c->default_suppressed) {
+            return c->default_target_ms / 1000;
+        }
+        return 0;
+    default: /* STRIM_TIMER_EXPIRED */
+        return 0;
+    }
+}
+
 int strim_controller_handle_status(strim_controller *c,
                                    strim_controller_status *out) {
     if (c == NULL || out == NULL) {
@@ -883,6 +1020,7 @@ int strim_controller_handle_status(strim_controller *c,
     for (size_t i = 0; i < STRIM_STAGE_NAME_COUNT; i++) {
         out->stages[i] = c->stages[i].status;
     }
+    fill_timer_status(c, &out->timer);
     return 0;
 }
 
@@ -948,11 +1086,171 @@ int strim_controller_handle_path_event(strim_controller *c,
     return apply_desired_stage_target(c, route);
 }
 
+/* Validate a timer duration in whole seconds (design §6.1): [1, 604800]. */
+static int validate_timer_duration(int64_t duration_sec) {
+    if (duration_sec <= 0 || duration_sec > 604800) {
+        return STRIM_CTRL_ERR_BADREQUEST;
+    }
+    return 0;
+}
+
+/* Arm the timer (design §5.3). Callers have validated duration and
+ * have_egress_stage. On an expired-timer override failure the timer and
+ * default_suppressed are left unchanged. */
+static int arm_timer(strim_controller *c, int64_t duration_sec) {
+    strim_stage *stage = &c->stages[c->egress_stage];
+
+    if (c->timer_state == STRIM_TIMER_EXPIRED) {
+        if (stage->status.actual == STRIM_STAGE_RUNNING) {
+            /* Re-assert the start route to cancel the committed stop. */
+            const strim_route *start = find_control_route(
+                c, STRIM_COMPONENT_EGRESS, STRIM_ACTION_START);
+            if (start == NULL) {
+                return STRIM_CTRL_ERR_UNKNOWN;
+            }
+            int rc = apply_desired_stage_target(c, start);
+            if (rc != 0) {
+                return rc;
+            }
+        } else {
+            /* Never start a stopped container from arm; go idle and let the
+             * next explicit egress start (or TaskStart) arm the new target. */
+            c->timer_state = STRIM_TIMER_IDLE;
+            c->timer_target_ms = 0;
+            c->timer_started_at_ms = 0;
+        }
+    }
+
+    /* Explicit arm re-enables the env default for later auto-arms, but only
+     * after every validation/override step above has succeeded. */
+    c->default_suppressed = false;
+    c->timer_target_ms = duration_sec * 1000;
+    if (stage->status.actual == STRIM_STAGE_RUNNING) {
+        c->timer_state = STRIM_TIMER_RUNNING;
+        c->timer_started_at_ms = c->now_ms();
+    } else {
+        c->timer_state = STRIM_TIMER_ARMED;
+        c->timer_started_at_ms = 0;
+    }
+    notify_listeners(c);
+    return 0;
+}
+
+/* Clear the timer to idle and re-enable the env default (design §5.3: manual
+ * egress stop / expiry close). */
+static void clear_timer(strim_controller *c) {
+    bool changed = (c->timer_state != STRIM_TIMER_IDLE ||
+                    c->timer_target_ms != 0);
+    c->timer_state = STRIM_TIMER_IDLE;
+    c->timer_target_ms = 0;
+    c->timer_started_at_ms = 0;
+    c->default_suppressed = false;
+    if (changed) {
+        notify_listeners(c);
+    }
+}
+
+static int handle_timer_arm(strim_controller *c, int64_t duration_sec) {
+    if (!c->have_egress_stage) {
+        return STRIM_CTRL_ERR_UNKNOWN; /* timer unavailable */
+    }
+    int rc = validate_timer_duration(duration_sec);
+    if (rc != 0) {
+        return rc;
+    }
+    return arm_timer(c, duration_sec);
+}
+
+static int handle_timer_clear(strim_controller *c) {
+    if (!c->have_egress_stage) {
+        return STRIM_CTRL_ERR_UNKNOWN; /* timer unavailable */
+    }
+    bool changed = (c->timer_state != STRIM_TIMER_IDLE ||
+                    c->timer_target_ms != 0);
+    c->timer_state = STRIM_TIMER_IDLE;
+    c->timer_target_ms = 0;
+    c->timer_started_at_ms = 0;
+    c->default_suppressed = true;
+    if (changed) {
+        notify_listeners(c);
+    }
+    return 0;
+}
+
+/* Apply the start route, arming the timer first when the command carries a
+ * positive duration_sec. An arm/validation failure aborts before the route is
+ * applied (design §5.3). */
+static int handle_egress_start(strim_controller *c, int64_t duration_sec,
+                               const strim_route *target) {
+    if (duration_sec > 0) {
+        if (!c->have_egress_stage) {
+            return STRIM_CTRL_ERR_UNKNOWN;
+        }
+        int rc = validate_timer_duration(duration_sec);
+        if (rc != 0) {
+            return rc;
+        }
+        rc = arm_timer(c, duration_sec);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+
+    if (c->have_egress_stage) {
+        /* An explicit start is a new run intent: leave a committed expiry and
+         * re-enable the env default for later automatic arms. */
+        if (c->timer_state == STRIM_TIMER_EXPIRED) {
+            c->timer_state = STRIM_TIMER_IDLE;
+            c->timer_target_ms = 0;
+            c->timer_started_at_ms = 0;
+        }
+        c->default_suppressed = false;
+    }
+
+    int rc = apply_desired_stage_target(c, target);
+    if (rc != 0) {
+        return rc;
+    }
+
+    /* If egress is already running when the command is processed, resolve an
+     * armed/idle timer to running now (fixes "start while running never
+     * re-arms"). */
+    if (c->have_egress_stage &&
+        c->stages[c->egress_stage].status.actual == STRIM_STAGE_RUNNING) {
+        if (c->timer_state == STRIM_TIMER_ARMED) {
+            c->timer_state = STRIM_TIMER_RUNNING;
+            c->timer_started_at_ms = c->now_ms();
+            notify_listeners(c);
+        } else if (c->timer_state == STRIM_TIMER_IDLE &&
+                   c->default_target_ms > 0 && !c->default_suppressed) {
+            c->timer_state = STRIM_TIMER_RUNNING;
+            c->timer_target_ms = c->default_target_ms;
+            c->timer_started_at_ms = c->now_ms();
+            notify_listeners(c);
+        }
+    }
+    return 0;
+}
+
 int strim_controller_handle_control(strim_controller *c,
                                     const strim_control_command *cmd) {
     if (c == NULL || cmd == NULL) {
         return STRIM_CTRL_ERR_BADARG;
     }
+
+    /* The timer is handled before the stage-route lookup and consumes no stage
+     * route. Route lookup in general is keyed on (component, action) only:
+     * duration_sec never participates in the key. */
+    if (cmd->component == STRIM_COMPONENT_TIMER) {
+        if (cmd->action == STRIM_ACTION_ARM) {
+            return handle_timer_arm(c, cmd->duration_sec);
+        }
+        if (cmd->action == STRIM_ACTION_CLEAR) {
+            return handle_timer_clear(c);
+        }
+        return STRIM_CTRL_ERR_UNKNOWN; /* Go: control not implemented */
+    }
+
     if ((unsigned)cmd->component >= (unsigned)STRIM_COMPONENT_COUNT) {
         return STRIM_CTRL_ERR_UNKNOWN; /* Go: control not implemented */
     }
@@ -965,7 +1263,58 @@ int strim_controller_handle_control(strim_controller *c,
     if (route == NULL) {
         return STRIM_CTRL_ERR_UNKNOWN; /* Go: control not implemented */
     }
+
+    if (cmd->component == STRIM_COMPONENT_EGRESS &&
+        cmd->action == STRIM_ACTION_START) {
+        if (cmd->duration_sec < 0) {
+            return STRIM_CTRL_ERR_BADREQUEST;
+        }
+        return handle_egress_start(c, cmd->duration_sec, route);
+    }
+
+    if (cmd->component == STRIM_COMPONENT_EGRESS &&
+        cmd->action == STRIM_ACTION_STOP) {
+        int rc = apply_desired_stage_target(c, route);
+        if (rc == 0 && c->have_egress_stage) {
+            clear_timer(c);
+        }
+        return rc;
+    }
+
+    /* duration_sec on any other non-arm command is parsed/routed but has no
+     * semantic effect. */
     return apply_desired_stage_target(c, route);
+}
+
+/* Apply the egress-actual -> running/stopped timer transitions (design §5.3).
+ * Only called for the resolved egress stage; mediamtx, normalize, and the
+ * inactive egress variant never move the timer. Returns true on a timer state
+ * change. */
+static bool on_egress_actual(strim_controller *c, strim_stage_state state) {
+    if (state == STRIM_STAGE_RUNNING) {
+        if (c->timer_state == STRIM_TIMER_ARMED) {
+            c->timer_state = STRIM_TIMER_RUNNING;
+            c->timer_started_at_ms = c->now_ms();
+            return true;
+        }
+        if (c->timer_state == STRIM_TIMER_IDLE &&
+            c->default_target_ms > 0 && !c->default_suppressed) {
+            c->timer_state = STRIM_TIMER_RUNNING;
+            c->timer_target_ms = c->default_target_ms;
+            c->timer_started_at_ms = c->now_ms();
+            return true;
+        }
+    } else if (state == STRIM_STAGE_STOPPED) {
+        if (c->timer_state == STRIM_TIMER_EXPIRED) {
+            /* The enforced stop landed; the timer cannot stick expired. */
+            c->timer_state = STRIM_TIMER_IDLE;
+            c->timer_target_ms = 0;
+            c->timer_started_at_ms = 0;
+            c->default_suppressed = false;
+            return true;
+        }
+    }
+    return false;
 }
 
 int strim_controller_handle_stage_event(strim_controller *c,
@@ -984,10 +1333,62 @@ int strim_controller_handle_stage_event(strim_controller *c,
     bool changed = (stage->status.actual != e->state);
     stage->status.actual = e->state;
     stage->in_flight_since = 0; /* Go: controller.go:245 */
-    if (changed) {
+    bool timer_changed = false;
+    if (c->have_egress_stage && e->stage == c->egress_stage) {
+        timer_changed = on_egress_actual(c, e->state);
+    }
+    if (changed || timer_changed) {
         notify_listeners(c);
     }
     return 0;
+}
+
+/* Advance/expire the timer and enforce a committed stop (design §5.3). Runs at
+ * the top of the pass, before the stage loop, so the stop intent it sets is
+ * converged by the same pass. */
+static void reconcile_timer(strim_controller *c) {
+    if (!c->have_egress_stage) {
+        return;
+    }
+    strim_stage *stage = &c->stages[c->egress_stage];
+
+    switch (c->timer_state) {
+    case STRIM_TIMER_RUNNING: {
+        int64_t elapsed_ms = c->now_ms() - c->timer_started_at_ms;
+        if (elapsed_ms < c->timer_target_ms) {
+            return;
+        }
+        c->timer_state = STRIM_TIMER_EXPIRED;
+        notify_listeners(c);
+        (void)apply_desired_stage_target(c, c->egress_stop_route);
+        /* If egress is already stopped, close straight to idle instead of
+         * sticking in expired. */
+        if (stage->status.actual == STRIM_STAGE_STOPPED) {
+            c->timer_state = STRIM_TIMER_IDLE;
+            c->timer_target_ms = 0;
+            c->timer_started_at_ms = 0;
+            c->default_suppressed = false;
+            notify_listeners(c);
+        }
+        break;
+    }
+    case STRIM_TIMER_EXPIRED:
+        /* Sticky enforcement: re-apply the stop if a superseded stop or a
+         * slipped-in start moved desired away from stopped. */
+        if (stage->status.desired != STRIM_STAGE_STOPPED) {
+            (void)apply_desired_stage_target(c, c->egress_stop_route);
+        }
+        if (stage->status.actual == STRIM_STAGE_STOPPED) {
+            c->timer_state = STRIM_TIMER_IDLE;
+            c->timer_target_ms = 0;
+            c->timer_started_at_ms = 0;
+            c->default_suppressed = false;
+            notify_listeners(c);
+        }
+        break;
+    default:
+        break;
+    }
 }
 
 void strim_controller_handle_reconcile(strim_controller *c) {
@@ -1000,6 +1401,10 @@ void strim_controller_handle_reconcile(strim_controller *c) {
     if (atomic_load(&c->shutting_down)) {
         return;
     }
+
+    /* Timer expiry runs at the top of the pass, before the stage loop. */
+    reconcile_timer(c);
+
     for (size_t i = 0; i < STRIM_STAGE_NAME_COUNT; i++) {
         strim_stage *stage = &c->stages[i];
 
@@ -1136,6 +1541,14 @@ static int handle_remove_listener(strim_controller *c,
  * every running stage, then marks desired/actual == Stopped and notifies.
  * ------------------------------------------------------------------------- */
 
+/* Remove the in-container backstop and its .tmp sibling (design §8.2). The
+ * egress stop hook does the same; teardown repeats it after stages were
+ * stopped so a stale target cannot survive a controller shutdown. */
+static void remove_backstop_files(void) {
+    (void)unlink(STRIM_EGRESS_TIMEOUT_PATH);
+    (void)unlink(STRIM_EGRESS_TIMEOUT_PATH ".tmp");
+}
+
 static void teardown_inner(strim_controller *c) {
     for (size_t i = 0; i < STRIM_STAGE_NAME_COUNT; i++) {
         strim_stage *stage = &c->stages[i];
@@ -1157,6 +1570,9 @@ static void teardown_inner(strim_controller *c) {
         stage->status.actual = STRIM_STAGE_STOPPED;
         stage->in_flight_since = 0;
     }
+    /* A stale backstop target could cut the next stream short. Remove after
+     * stages were stopped. */
+    remove_backstop_files();
     notify_listeners(c);
 }
 
@@ -1222,6 +1638,11 @@ static void run_action(strim_controller *c, strim_action *act) {
             }
             break;
         }
+        case ACTION_TIMER_REMAINING:
+            if (act->timer_remaining_out != NULL) {
+                *act->timer_remaining_out = timer_remaining_sec(c);
+            }
+            break;
         case ACTION_TEARDOWN:
             teardown_inner(c);
             break;
@@ -1278,6 +1699,22 @@ int strim_controller_submit_status(strim_controller *c,
     }
     strim_action act = {.kind = ACTION_STATUS, .status_out = out};
     return queue_submit(c, &act);
+}
+
+int64_t strim_controller_submit_timer_remaining(strim_controller *c) {
+    int64_t remaining = 0;
+    if (c == NULL) {
+        return 0;
+    }
+    strim_action act = {
+        .kind = ACTION_TIMER_REMAINING,
+        .timer_remaining_out = &remaining,
+    };
+    /* A closed queue (shutdown) has no timer to read; report 0. */
+    if (queue_submit(c, &act) != 0) {
+        return 0;
+    }
+    return remaining;
 }
 
 int strim_controller_submit_add_listener(strim_controller *c,

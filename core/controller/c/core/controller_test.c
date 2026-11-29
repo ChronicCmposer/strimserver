@@ -1269,6 +1269,23 @@ static void test_wire_strings(void) {
     CHECK(strcmp(strim_control_action_to_string(STRIM_ACTION_START),
                  "start") == 0);
     CHECK(strcmp(strim_control_action_to_string(STRIM_ACTION_STOP), "stop") == 0);
+    CHECK(strcmp(strim_control_component_to_string(STRIM_COMPONENT_TIMER),
+                 "timer") == 0);
+    CHECK(strcmp(strim_control_action_to_string(STRIM_ACTION_ARM), "arm") == 0);
+    CHECK(strcmp(strim_control_action_to_string(STRIM_ACTION_CLEAR),
+                 "clear") == 0);
+    CHECK(strcmp(strim_timer_state_to_string(STRIM_TIMER_IDLE), "idle") == 0);
+    CHECK(strcmp(strim_timer_state_to_string(STRIM_TIMER_ARMED), "armed") == 0);
+    CHECK(strcmp(strim_timer_state_to_string(STRIM_TIMER_RUNNING),
+                 "running") == 0);
+    CHECK(strcmp(strim_timer_state_to_string(STRIM_TIMER_EXPIRED),
+                 "expired") == 0);
+    {
+        strim_timer_state ts;
+        CHECK(strim_timer_state_from_string("running", &ts) == 0 &&
+              ts == STRIM_TIMER_RUNNING);
+        CHECK(strim_timer_state_from_string("bogus", &ts) == -1);
+    }
 
     strim_path_status ps;
     CHECK(strim_path_status_from_string("ready", &ps) == 0 &&
@@ -1677,6 +1694,563 @@ static void test_construction_validation(void) {
     CHECK(strim_controller_new(&s.cfg, &c) == STRIM_CTRL_ERR_BADARG);
 }
 
+/* =========================================================================
+ * Timer parity (mirrors Go controller_test.go cases 1-19; case 20, the
+ * durationSec JSON shapes, is covered in http_server_test.c). These drive the
+ * handlers directly on one thread like the Go oracle.
+ * ========================================================================= */
+
+typedef struct timer_fixture {
+    test_setup s;
+    recording_op start_op;
+    recording_op stop_op;
+    strim_controller *c;
+} timer_fixture;
+
+static void timer_fixture_init(timer_fixture *f, int64_t default_target_ms) {
+    memset(f, 0, sizeof *f);
+    base_setup(&f->s);
+    g_now_ms = 0;
+    recording_op_init(&f->start_op);
+    recording_op_init(&f->stop_op);
+
+    f->s.cfg.initial_paths[STRIM_PATH_INGRESS0] = STRIM_PATH_READY;
+    f->s.cfg.initial_paths[STRIM_PATH_NORMALIZED] = STRIM_PATH_READY;
+    f->s.cfg.default_target_ms = default_target_ms;
+
+    /* strim_stage_config has one op_ctx shared by both ops, so both point at
+     * the same recorder. Every fired op (start or stop) increments start_op. */
+    f->s.cfg.stages[STRIM_STAGE_SCALE_AND_EGRESS].start_op = recording_op_fn;
+    f->s.cfg.stages[STRIM_STAGE_SCALE_AND_EGRESS].stop_op = recording_op_fn;
+    f->s.cfg.stages[STRIM_STAGE_SCALE_AND_EGRESS].op_ctx = &f->start_op;
+
+    f->s.control_routes[0] = (strim_route){
+        .kind = STRIM_ROUTE_CONTROL,
+        .component = STRIM_COMPONENT_EGRESS,
+        .action = STRIM_ACTION_START,
+        .target_stage = STRIM_STAGE_SCALE_AND_EGRESS,
+        .target_state = STRIM_STAGE_RUNNING,
+    };
+    f->s.control_routes[1] = (strim_route){
+        .kind = STRIM_ROUTE_CONTROL,
+        .component = STRIM_COMPONENT_EGRESS,
+        .action = STRIM_ACTION_STOP,
+        .target_stage = STRIM_STAGE_SCALE_AND_EGRESS,
+        .target_state = STRIM_STAGE_STOPPED,
+    };
+    /* A path-event route that moves egress desired -> running WITHOUT touching
+     * the timer (used to simulate a slipped-in start for sticky expiry). */
+    f->s.path_routes[0] = (strim_route){
+        .kind = STRIM_ROUTE_PATH_EVENT,
+        .path = STRIM_PATH_INGRESS0,
+        .path_status = STRIM_PATH_READY,
+        .target_stage = STRIM_STAGE_SCALE_AND_EGRESS,
+        .target_state = STRIM_STAGE_RUNNING,
+    };
+
+    f->c = build_controller(&f->s);
+}
+
+static void timer_fixture_destroy(timer_fixture *f) {
+    if (f->c != NULL) {
+        strim_controller_destroy(f->c);
+        f->c = NULL;
+    }
+    recording_op_destroy(&f->start_op);
+    recording_op_destroy(&f->stop_op);
+}
+
+static strim_timer_status fixture_timer(timer_fixture *f) {
+    strim_controller_status st;
+    memset(&st, 0, sizeof st);
+    CHECK(strim_controller_handle_status(f->c, &st) == 0);
+    return st.timer;
+}
+
+static void assert_timer(timer_fixture *f, strim_timer_state state,
+                         int64_t target_sec, int64_t remaining_sec) {
+    strim_timer_status t = fixture_timer(f);
+    CHECK(t.state == state);
+    CHECK(t.target_sec == target_sec);
+    CHECK(t.remaining_sec == remaining_sec);
+}
+
+static void fixture_control(timer_fixture *f, strim_control_component comp,
+                            strim_control_action act, int64_t duration_sec) {
+    strim_control_command cmd = {
+        .component = comp,
+        .action = act,
+        .duration_sec = duration_sec,
+    };
+    int rc = strim_controller_handle_control(f->c, &cmd);
+    CHECK(rc == 0);
+}
+
+static void fixture_egress_start(timer_fixture *f) {
+    fixture_control(f, STRIM_COMPONENT_EGRESS, STRIM_ACTION_START, 0);
+}
+
+static void fixture_stage(timer_fixture *f, strim_stage_state state) {
+    strim_stage_event e = {
+        .stage = STRIM_STAGE_SCALE_AND_EGRESS,
+        .state = state,
+    };
+    CHECK(strim_controller_handle_stage_event(f->c, &e) == 0);
+}
+
+static strim_stage_state fixture_desired(timer_fixture *f) {
+    strim_controller_status st;
+    CHECK(strim_controller_handle_status(f->c, &st) == 0);
+    return st.stages[STRIM_STAGE_SCALE_AND_EGRESS].desired;
+}
+
+static strim_stage_state fixture_actual(timer_fixture *f) {
+    strim_controller_status st;
+    CHECK(strim_controller_handle_status(f->c, &st) == 0);
+    return st.stages[STRIM_STAGE_SCALE_AND_EGRESS].actual;
+}
+
+/* Case 1. */
+static void test_timer_arm_before_start(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 0);
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 7200);
+    assert_timer(&f, STRIM_TIMER_ARMED, 7200, 7200);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    assert_timer(&f, STRIM_TIMER_RUNNING, 7200, 7200);
+    g_now_ms += 10 * 1000;
+    assert_timer(&f, STRIM_TIMER_RUNNING, 7200, 7190);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 2. */
+static void test_timer_expiry_fires_stop_once(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 0);
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 7200);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    g_now_ms += 7200 * 1000;
+    strim_controller_handle_reconcile(f.c);
+    await_fire(&f.start_op); /* shared recorder */
+    CHECK(recording_op_calls(&f.start_op) == 1);
+    assert_timer(&f, STRIM_TIMER_EXPIRED, 7200, 0);
+    CHECK(fixture_desired(&f) == STRIM_STAGE_STOPPED);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 3. */
+static void test_timer_sticky_expiry(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 0);
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 7200);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    g_now_ms += 7200 * 1000;
+    strim_controller_handle_reconcile(f.c);
+    await_fire(&f.start_op);
+
+    /* A duplicate running event while expired keeps it expired. */
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    assert_timer(&f, STRIM_TIMER_EXPIRED, 7200, 0);
+
+    /* A slipped-in start (desired running without an explicit egress start)
+     * is re-stopped by the sticky-expiry branch on the next reconcile. */
+    {
+        strim_path_event pe = { .path = STRIM_PATH_INGRESS0,
+                                .status = STRIM_PATH_READY };
+        CHECK(strim_controller_handle_path_event(f.c, &pe) == 0);
+    }
+    strim_controller_handle_reconcile(f.c);
+    await_calls(&f.start_op, 2);
+    CHECK(fixture_desired(&f) == STRIM_STAGE_STOPPED);
+    CHECK(recording_op_calls(&f.start_op) == 2);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 4. */
+static void test_timer_arm_during_running_restarts(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 0);
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 7200);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    g_now_ms += 100 * 1000;
+    assert_timer(&f, STRIM_TIMER_RUNNING, 7200, 7100);
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 600);
+    assert_timer(&f, STRIM_TIMER_RUNNING, 600, 600);
+    g_now_ms += 50 * 1000;
+    assert_timer(&f, STRIM_TIMER_RUNNING, 600, 550);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 5. */
+static void test_timer_clear(void) {
+    {
+        timer_fixture f;
+        timer_fixture_init(&f, 0);
+        fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 7200);
+        fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_CLEAR, 0);
+        assert_timer(&f, STRIM_TIMER_IDLE, 0, 0);
+        CHECK(recording_op_calls(&f.start_op) == 0);
+        timer_fixture_destroy(&f);
+    }
+    {
+        timer_fixture f;
+        timer_fixture_init(&f, 0);
+        fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 60);
+        fixture_stage(&f, STRIM_STAGE_RUNNING);
+        g_now_ms += 60 * 1000;
+        strim_controller_handle_reconcile(f.c);
+        await_fire(&f.start_op);
+        fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_CLEAR, 0);
+        assert_timer(&f, STRIM_TIMER_IDLE, 0, 0);
+        CHECK(fixture_desired(&f) == STRIM_STAGE_STOPPED);
+        timer_fixture_destroy(&f);
+    }
+}
+
+/* Case 6. */
+static void test_timer_manual_stop_vs_crash(void) {
+    {
+        timer_fixture f;
+        timer_fixture_init(&f, 0);
+        fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 7200);
+        fixture_egress_start(&f);
+        fixture_stage(&f, STRIM_STAGE_RUNNING);
+        fixture_control(&f, STRIM_COMPONENT_EGRESS, STRIM_ACTION_STOP, 0);
+        assert_timer(&f, STRIM_TIMER_IDLE, 0, 0);
+        CHECK(fixture_desired(&f) == STRIM_STAGE_STOPPED);
+        timer_fixture_destroy(&f);
+    }
+    {
+        timer_fixture f;
+        timer_fixture_init(&f, 0);
+        fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 7200);
+        fixture_egress_start(&f);
+        fixture_stage(&f, STRIM_STAGE_RUNNING);
+        fixture_stage(&f, STRIM_STAGE_STOPPED); /* TaskExit: does NOT clear */
+        assert_timer(&f, STRIM_TIMER_RUNNING, 7200, 7200);
+        timer_fixture_destroy(&f);
+    }
+}
+
+/* Case 7. */
+static void test_timer_crash_restart_before_deadline(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 0);
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 7200);
+    fixture_egress_start(&f);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    g_now_ms += 100 * 1000;
+    assert_timer(&f, STRIM_TIMER_RUNNING, 7200, 7100);
+    fixture_stage(&f, STRIM_STAGE_STOPPED);
+    assert_timer(&f, STRIM_TIMER_RUNNING, 7200, 7100);
+    g_now_ms += 10 * 1000;
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    assert_timer(&f, STRIM_TIMER_RUNNING, 7200, 7090);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 8. */
+static void test_timer_expired_stopped_goes_idle_then_default_rearms(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 600 * 1000);
+    assert_timer(&f, STRIM_TIMER_ARMED, 600, 600);
+    fixture_egress_start(&f);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    assert_timer(&f, STRIM_TIMER_RUNNING, 600, 600);
+    g_now_ms += 600 * 1000;
+    strim_controller_handle_reconcile(f.c);
+    await_fire(&f.start_op);
+    assert_timer(&f, STRIM_TIMER_EXPIRED, 600, 0);
+    fixture_stage(&f, STRIM_STAGE_STOPPED);
+    assert_timer(&f, STRIM_TIMER_IDLE, 0, 0);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    assert_timer(&f, STRIM_TIMER_RUNNING, 600, 600);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 9 (regression C2). */
+static void test_timer_stopped_before_deadline_not_stuck_expired(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 0);
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 7200);
+    fixture_egress_start(&f);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    g_now_ms += 10 * 1000;
+    fixture_stage(&f, STRIM_STAGE_STOPPED);
+    g_now_ms += 8000 * 1000;
+    strim_controller_handle_reconcile(f.c);
+    assert_timer(&f, STRIM_TIMER_IDLE, 0, 0);
+    CHECK(recording_op_calls(&f.start_op) == 0);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 10 (gating C1). */
+static void test_timer_gating_only_egress_stage(void) {
+    timer_fixture f;
+    strim_stage_event ev;
+    timer_fixture_init(&f, 0);
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 7200);
+
+    ev = (strim_stage_event){ STRIM_STAGE_MEDIA_MTX, STRIM_STAGE_RUNNING };
+    CHECK(strim_controller_handle_stage_event(f.c, &ev) == 0);
+    ev = (strim_stage_event){ STRIM_STAGE_NORMALIZE, STRIM_STAGE_RUNNING };
+    CHECK(strim_controller_handle_stage_event(f.c, &ev) == 0);
+    ev = (strim_stage_event){ STRIM_STAGE_NORMALIZE, STRIM_STAGE_STOPPED };
+    CHECK(strim_controller_handle_stage_event(f.c, &ev) == 0);
+    assert_timer(&f, STRIM_TIMER_ARMED, 7200, 7200);
+
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    assert_timer(&f, STRIM_TIMER_RUNNING, 7200, 7200);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 11. */
+static void test_timer_env_default(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 3600 * 1000);
+    assert_timer(&f, STRIM_TIMER_ARMED, 3600, 3600);
+    fixture_egress_start(&f);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    assert_timer(&f, STRIM_TIMER_RUNNING, 3600, 3600);
+    g_now_ms += 60 * 1000;
+    assert_timer(&f, STRIM_TIMER_RUNNING, 3600, 3540);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 12. */
+static void test_timer_status_snapshot_all_states(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 0);
+    assert_timer(&f, STRIM_TIMER_IDLE, 0, 0);
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 100);
+    assert_timer(&f, STRIM_TIMER_ARMED, 100, 100);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    g_now_ms += 40 * 1000;
+    assert_timer(&f, STRIM_TIMER_RUNNING, 100, 60);
+    g_now_ms += 60 * 1000;
+    strim_controller_handle_reconcile(f.c);
+    assert_timer(&f, STRIM_TIMER_EXPIRED, 100, 0);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 13. */
+static void test_timer_arm_validation_bad_request(void) {
+    timer_fixture f;
+    static const int64_t bad[] = { 0, -1, -7200, 604801, (int64_t)1 << 40 };
+    size_t i;
+    timer_fixture_init(&f, 0);
+
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        strim_control_command cmd = {
+            .component = STRIM_COMPONENT_TIMER,
+            .action = STRIM_ACTION_ARM,
+            .duration_sec = bad[i],
+        };
+        CHECK(strim_controller_handle_control(f.c, &cmd) ==
+              STRIM_CTRL_ERR_BADREQUEST);
+    }
+    {
+        strim_control_command cmd = {
+            .component = STRIM_COMPONENT_EGRESS,
+            .action = STRIM_ACTION_START,
+            .duration_sec = -5,
+        };
+        CHECK(strim_controller_handle_control(f.c, &cmd) ==
+              STRIM_CTRL_ERR_BADREQUEST);
+    }
+    {
+        strim_control_command cmd = {
+            .component = STRIM_COMPONENT_EGRESS,
+            .action = STRIM_ACTION_START,
+            .duration_sec = 604801,
+        };
+        CHECK(strim_controller_handle_control(f.c, &cmd) ==
+              STRIM_CTRL_ERR_BADREQUEST);
+    }
+    timer_fixture_destroy(&f);
+}
+
+/* Case 14. */
+static void test_timer_route_key_ignores_duration(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 0);
+
+    fixture_egress_start(&f);
+    CHECK(fixture_desired(&f) == STRIM_STAGE_RUNNING);
+
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 300);
+    fixture_control(&f, STRIM_COMPONENT_EGRESS, STRIM_ACTION_STOP, 999);
+    CHECK(fixture_desired(&f) == STRIM_STAGE_STOPPED);
+    assert_timer(&f, STRIM_TIMER_IDLE, 0, 0);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 15. */
+static void test_timer_start_while_running_and_arm_while_expired(void) {
+    {
+        /* idle + default + egress already running + start arms from now. Reach
+         * idle + suppressed, make egress running without auto-arming, then an
+         * explicit start re-enables the default and arms from now. */
+        timer_fixture f;
+        timer_fixture_init(&f, 600 * 1000);
+        fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_CLEAR, 0);
+        assert_timer(&f, STRIM_TIMER_IDLE, 0, 0);
+        fixture_stage(&f, STRIM_STAGE_RUNNING);
+        assert_timer(&f, STRIM_TIMER_IDLE, 0, 0); /* suppressed default */
+        fixture_egress_start(&f);
+        assert_timer(&f, STRIM_TIMER_RUNNING, 600, 600);
+        timer_fixture_destroy(&f);
+    }
+    {
+        timer_fixture f;
+        timer_fixture_init(&f, 0);
+        fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 60);
+        fixture_egress_start(&f);
+        fixture_stage(&f, STRIM_STAGE_RUNNING);
+        g_now_ms += 60 * 1000;
+        strim_controller_handle_reconcile(f.c);
+        await_fire(&f.start_op);
+        assert_timer(&f, STRIM_TIMER_EXPIRED, 60, 0);
+
+        fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 300);
+        CHECK(fixture_desired(&f) == STRIM_STAGE_RUNNING);
+        assert_timer(&f, STRIM_TIMER_RUNNING, 300, 300);
+        timer_fixture_destroy(&f);
+    }
+}
+
+/* Case 17. */
+static void test_timer_clear_suppresses_env_default(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 600 * 1000);
+    fixture_egress_start(&f);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_CLEAR, 0);
+    assert_timer(&f, STRIM_TIMER_IDLE, 0, 0);
+
+    /* Crash/restart must not silently re-arm the suppressed default. */
+    fixture_stage(&f, STRIM_STAGE_STOPPED);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    assert_timer(&f, STRIM_TIMER_IDLE, 0, 0);
+
+    /* An explicit egress start re-enables the default and re-arms. */
+    fixture_egress_start(&f);
+    assert_timer(&f, STRIM_TIMER_RUNNING, 600, 600);
+    timer_fixture_destroy(&f);
+}
+
+/* Case 18. */
+static void test_timer_partial_route_pair_degrades(void) {
+    test_setup s;
+    strim_controller *c = NULL;
+    int rc;
+    base_setup(&s);
+    s.cfg.stages[STRIM_STAGE_SCALE_AND_EGRESS].start_op = recording_op_fn;
+    s.cfg.stages[STRIM_STAGE_SCALE_AND_EGRESS].op_ctx = &s; /* any valid ptr */
+    s.control_routes[0] = (strim_route){
+        .kind = STRIM_ROUTE_CONTROL,
+        .component = STRIM_COMPONENT_EGRESS,
+        .action = STRIM_ACTION_START,
+        .target_stage = STRIM_STAGE_SCALE_AND_EGRESS,
+        .target_state = STRIM_STAGE_RUNNING,
+    };
+    s.cfg.n_path_routes = 0;
+
+    s.cfg.n_control_routes = 1;
+    rc = strim_controller_new(&s.cfg, &c);
+    CHECK(rc == 0);
+    if (rc != 0) {
+        return;
+    }
+
+    /* The lone route still works as an ordinary control route. */
+    {
+        strim_control_command cmd = {
+            .component = STRIM_COMPONENT_EGRESS,
+            .action = STRIM_ACTION_START,
+        };
+        CHECK(strim_controller_handle_control(c, &cmd) == 0);
+    }
+    {
+        strim_controller_status st;
+        CHECK(strim_controller_handle_status(c, &st) == 0);
+        CHECK(st.stages[STRIM_STAGE_SCALE_AND_EGRESS].desired ==
+              STRIM_STAGE_RUNNING);
+    }
+    /* Timer commands are unavailable (no valid pair). */
+    {
+        strim_control_command cmd = {
+            .component = STRIM_COMPONENT_TIMER,
+            .action = STRIM_ACTION_ARM,
+            .duration_sec = 60,
+        };
+        CHECK(strim_controller_handle_control(c, &cmd) != 0);
+    }
+    strim_controller_destroy(c);
+}
+
+/* Case 19. */
+static void test_timer_construction_default_armed(void) {
+    timer_fixture f;
+    timer_fixture_init(&f, 7200 * 1000);
+    assert_timer(&f, STRIM_TIMER_ARMED, 7200, 7200);
+    timer_fixture_destroy(&f);
+}
+
+/* Construction rejects a default without a valid pair. */
+static void test_timer_default_without_pair_rejected(void) {
+    test_setup s;
+    strim_controller *c = NULL;
+    base_setup(&s);
+    s.cfg.default_target_ms = 600 * 1000;
+    CHECK(strim_controller_new(&s.cfg, &c) == STRIM_CTRL_ERR_BADARG);
+}
+
+/* SubmitTimerRemaining (design §8.2 seam): the whole-second effective target
+ * the egress before_start hook writes. Uses a live queue for the round-trip. */
+static void test_timer_submit_remaining(void) {
+    timer_fixture f;
+    pthread_t tid;
+    timer_fixture_init(&f, 0);
+    CHECK(f.c != NULL);
+    if (f.c == NULL) {
+        return;
+    }
+    CHECK(pthread_create(&tid, NULL, run_thread, f.c) == 0);
+
+    /* armed -> targetSec */
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 7200);
+    CHECK(strim_controller_submit_timer_remaining(f.c) == 7200);
+
+    /* running -> ceil(remaining): target 600s, 10s elapsed -> 590. */
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_ARM, 600);
+    fixture_stage(&f, STRIM_STAGE_RUNNING);
+    g_now_ms += 10 * 1000;
+    CHECK(strim_controller_submit_timer_remaining(f.c) == 590);
+
+    /* idle, no default -> 0 */
+    fixture_control(&f, STRIM_COMPONENT_TIMER, STRIM_ACTION_CLEAR, 0);
+    CHECK(strim_controller_submit_timer_remaining(f.c) == 0);
+
+    strim_controller_close(f.c);
+    pthread_join(tid, NULL);
+    timer_fixture_destroy(&f);
+
+    /* Suppressed default -> 0 (clear while armed, then read). */
+    {
+        timer_fixture g;
+        pthread_t gtid;
+        timer_fixture_init(&g, 900 * 1000);
+        CHECK(pthread_create(&gtid, NULL, run_thread, g.c) == 0);
+        fixture_control(&g, STRIM_COMPONENT_TIMER, STRIM_ACTION_CLEAR, 0);
+        CHECK(strim_controller_submit_timer_remaining(g.c) == 0);
+        strim_controller_close(g.c);
+        pthread_join(gtid, NULL);
+        timer_fixture_destroy(&g);
+    }
+}
+
 /* -------------------------------------------------------------------------
  * main
  * ------------------------------------------------------------------------- */
@@ -1720,6 +2294,47 @@ int main(void) {
     printf("[ok] test_teardown_skips_non_running_stage\n");
     test_construction_validation();
     printf("[ok] test_construction_validation\n");
+
+    test_timer_arm_before_start();
+    printf("[ok] test_timer_arm_before_start\n");
+    test_timer_expiry_fires_stop_once();
+    printf("[ok] test_timer_expiry_fires_stop_once\n");
+    test_timer_sticky_expiry();
+    printf("[ok] test_timer_sticky_expiry\n");
+    test_timer_arm_during_running_restarts();
+    printf("[ok] test_timer_arm_during_running_restarts\n");
+    test_timer_clear();
+    printf("[ok] test_timer_clear\n");
+    test_timer_manual_stop_vs_crash();
+    printf("[ok] test_timer_manual_stop_vs_crash\n");
+    test_timer_crash_restart_before_deadline();
+    printf("[ok] test_timer_crash_restart_before_deadline\n");
+    test_timer_expired_stopped_goes_idle_then_default_rearms();
+    printf("[ok] test_timer_expired_stopped_goes_idle_then_default_rearms\n");
+    test_timer_stopped_before_deadline_not_stuck_expired();
+    printf("[ok] test_timer_stopped_before_deadline_not_stuck_expired\n");
+    test_timer_gating_only_egress_stage();
+    printf("[ok] test_timer_gating_only_egress_stage\n");
+    test_timer_env_default();
+    printf("[ok] test_timer_env_default\n");
+    test_timer_status_snapshot_all_states();
+    printf("[ok] test_timer_status_snapshot_all_states\n");
+    test_timer_arm_validation_bad_request();
+    printf("[ok] test_timer_arm_validation_bad_request\n");
+    test_timer_route_key_ignores_duration();
+    printf("[ok] test_timer_route_key_ignores_duration\n");
+    test_timer_start_while_running_and_arm_while_expired();
+    printf("[ok] test_timer_start_while_running_and_arm_while_expired\n");
+    test_timer_clear_suppresses_env_default();
+    printf("[ok] test_timer_clear_suppresses_env_default\n");
+    test_timer_partial_route_pair_degrades();
+    printf("[ok] test_timer_partial_route_pair_degrades\n");
+    test_timer_construction_default_armed();
+    printf("[ok] test_timer_construction_default_armed\n");
+    test_timer_default_without_pair_rejected();
+    printf("[ok] test_timer_default_without_pair_rejected\n");
+    test_timer_submit_remaining();
+    printf("[ok] test_timer_submit_remaining\n");
 
     if (g_failures == 0) {
         printf("ALL PASS\n");

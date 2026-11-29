@@ -169,12 +169,23 @@ func (f *ContainerFactory) CreateTask(
    return task, nil
 }
 
+// StageHooks are optional callbacks for the egress stage's start/stop path.
+// The zero value is a no-op set (non-egress stages pass zero). Ordering is a
+// contract: start runs its internal pre-start stop (including AfterStop), then
+// BeforeStart, then creates/starts the container; stop runs AfterStop after the
+// stop attempt, even when the container/task was not found.
+type StageHooks struct {
+   BeforeStart func(context.Context) error
+   AfterStop   func(context.Context) error
+}
+
 func (f *ContainerFactory) CreateContainerOps(
    name        StageName,
    createFunc  func(context.Context) (containerd.Container, string, error),
    lookupFunc  func(context.Context) (containerd.Container, error),
+   hooks       StageHooks,
 ) map[StageState]func(context.Context) error {
-   stop := func(ctx context.Context) error {
+   stopContainer := func(ctx context.Context) error {
       container, err := lookupFunc(ctx)
       if err != nil {
          if !errdefs.IsNotFound(err) { return fmt.Errorf("could not load %q container for deletion: %w", name, err) }
@@ -246,9 +257,30 @@ func (f *ContainerFactory) CreateContainerOps(
       return nil
    }
 
+   // stop always runs the AfterStop hook at the end, even when the container or
+   // task was not found (a stale backstop file must be removed either way).
+   stop := func(ctx context.Context) error {
+      err := stopContainer(ctx)
+      if hooks.AfterStop != nil {
+         if hookErr := hooks.AfterStop(ctx); hookErr != nil {
+            log.Printf("%q afterStop hook failed: %v", name, hookErr)
+         }
+      }
+      return err
+   }
+
    start := func(ctx context.Context) error {
+      // Pre-start cleanup (and its afterStop) must run BEFORE BeforeStart, which
+      // in turn must run before container creation.
       err := stop(ctx)
       if err != nil { return fmt.Errorf("could not clean up %q before start: %w", name, err) }
+
+      if hooks.BeforeStart != nil {
+         if hookErr := hooks.BeforeStart(ctx); hookErr != nil {
+            // The backstop is best-effort; a write failure warns and continues.
+            log.Printf("%q beforeStart hook failed: %v", name, hookErr)
+         }
+      }
 
       container, logfile, err := createFunc(ctx)
       if err != nil { return fmt.Errorf("could not create %q container: %w", name, err) }
@@ -276,7 +308,7 @@ func (f *ContainerFactory) stageArgv(containerConfig ContainerConfig) []string {
    return []string{ctrTranscode, string(stageName)}
 }
 
-func (f *ContainerFactory) CreateStageOps(containerConfig ContainerConfig) map[StageState]func(context.Context) error {
+func (f *ContainerFactory) CreateStageOps(containerConfig ContainerConfig, hooks StageHooks) map[StageState]func(context.Context) error {
    stageName, ok := f.stageNames[containerConfig.ContainerID]
    if !ok { stageName = StageName(containerConfig.ContainerID) }
 
@@ -291,7 +323,7 @@ func (f *ContainerFactory) CreateStageOps(containerConfig ContainerConfig) map[S
       return f.client.LoadContainer(ctx, containerConfig.ContainerID)
    }
 
-   return f.CreateContainerOps(stageName, createFunc, lookupFunc)
+   return f.CreateContainerOps(stageName, createFunc, lookupFunc, hooks)
 }
 
 func (f ContainerFactory) CreateContainerdEventListener(

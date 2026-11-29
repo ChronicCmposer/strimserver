@@ -1,6 +1,7 @@
 package main
 
 import (
+   "fmt"
    "strconv"
    "time"
 )
@@ -49,6 +50,21 @@ func bindBool(field func(*Config) *bool) func(*Config, string) error {
    return func(c *Config, s string) error {
       b, err := strconv.ParseBool(s)
       if err != nil { return err }; *field(c) = b; return nil
+   }
+}
+
+// bindTimerDuration parses the egress timer default: empty/0s = disabled;
+// positive values round UP to the next whole second and must not exceed 7 days;
+// negative values are errors. The stored value is always whole seconds.
+func bindTimerDuration(field func(*Config) *time.Duration) func(*Config, string) error {
+   return func(c *Config, s string) error {
+      d, err := time.ParseDuration(s)
+      if err != nil { return err }
+      if d == 0 { *field(c) = 0; return nil }
+      if d < 0 { return fmt.Errorf("must not be negative: %q", s) }
+      if d > 604800*time.Second { return fmt.Errorf("must be <= 168h (7 days): %q", s) }
+      *field(c) = ((d + time.Second - 1) / time.Second) * time.Second
+      return nil
    }
 }
 
@@ -119,6 +135,12 @@ func envSpec() []EnvVar {
          Example: "false",
          Comment: "feature toggle to enable single_stage_egress",
          Bind:    bindBool(func(c *Config) *bool { return &c.EnableSingleStagePipeline }),
+      },
+      {
+         Name: "STREAM_TARGET_DURATION", Group: GroupController, Required: false,
+         Example: "0s",
+         Comment: "optional default egress stream limit (Go duration; rounded up to whole seconds; 0s disables)",
+         Bind: bindTimerDuration(func(c *Config) *time.Duration { return &c.StreamTargetDuration }),
       },
 
       // ----------------------------------------------------------- Stage containers

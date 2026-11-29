@@ -182,6 +182,27 @@ scale_and_egress() {
    INPUT_RTSP_URL="$NORMALIZED_READ_URL"
    TWITCH_RTMP_URL="rtmp://${TWITCH_INGEST_SERVER}/app/${TWITCH_STREAM_KEY}${BW_PARAM}"
 
+   # In-container backstop: a decimal-seconds file shared through /tmp. Missing,
+   # empty, "0", or any non-digit content (including internal whitespace such as
+   # "12 34"/"12\n34") leaves the backstop disabled.
+   EGRESS_TIMEOUT_FILE="${EGRESS_TIMEOUT_FILE:-/tmp/strimserver-egress-timeout}"
+   BACKSTOP_ARGS=""
+   if [ -r "$EGRESS_TIMEOUT_FILE" ]; then
+      # Drop CR, trim leading/trailing spaces and tabs per line. Command
+      # substitution drops the trailing newline(s); internal whitespace/newlines
+      # stay put so a corrupt "12 34" or "12\n34" is rejected below.
+      backstop_secs="$(tr -d '\r' < "$EGRESS_TIMEOUT_FILE" 2>/dev/null \
+         | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' || true)"
+      case "$backstop_secs" in
+         ''|*[!0-9]*) : ;;
+         0)           : ;;
+         *)           BACKSTOP_ARGS="-t $backstop_secs" ;;
+      esac
+   fi
+   # run_ffmpeg passes $BACKSTOP_ARGS unquoted immediately before the RTMP URL:
+   # it expands to either nothing or exactly "-t <seconds>" (two words) -- never
+   # shell text, and no eval is used.
+
    : "${SCALED_VIDEO_HEIGHT_PIXELS:?SCALED_VIDEO_HEIGHT_PIXELS is not set}"
 
    : "${EGRESS_VIDEO_BITRATE:?EGRESS_VIDEO_BITRATE is not set}"
@@ -242,6 +263,7 @@ scale_and_egress() {
      -flush_packets 1 \
      -avioflags direct \
      -f flv \
+     $BACKSTOP_ARGS \
      "$TWITCH_RTMP_URL"
 }
 
@@ -266,6 +288,27 @@ single_stage_egress() {
 
    INPUT_RTSP_URL="$INGRESS0_READ_URL"
    TWITCH_RTMP_URL="rtmp://${TWITCH_INGEST_SERVER}/app/${TWITCH_STREAM_KEY}${BW_PARAM}"
+
+   # In-container backstop: a decimal-seconds file shared through /tmp. Missing,
+   # empty, "0", or any non-digit content (including internal whitespace such as
+   # "12 34"/"12\n34") leaves the backstop disabled.
+   EGRESS_TIMEOUT_FILE="${EGRESS_TIMEOUT_FILE:-/tmp/strimserver-egress-timeout}"
+   BACKSTOP_ARGS=""
+   if [ -r "$EGRESS_TIMEOUT_FILE" ]; then
+      # Drop CR, trim leading/trailing spaces and tabs per line. Command
+      # substitution drops the trailing newline(s); internal whitespace/newlines
+      # stay put so a corrupt "12 34" or "12\n34" is rejected below.
+      backstop_secs="$(tr -d '\r' < "$EGRESS_TIMEOUT_FILE" 2>/dev/null \
+         | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' || true)"
+      case "$backstop_secs" in
+         ''|*[!0-9]*) : ;;
+         0)           : ;;
+         *)           BACKSTOP_ARGS="-t $backstop_secs" ;;
+      esac
+   fi
+   # run_ffmpeg passes $BACKSTOP_ARGS unquoted immediately before the RTMP URL:
+   # it expands to either nothing or exactly "-t <seconds>" (two words) -- never
+   # shell text, and no eval is used.
 
    : "${SCALED_VIDEO_HEIGHT_PIXELS:?SCALED_VIDEO_HEIGHT_PIXELS is not set}"
 
@@ -324,6 +367,7 @@ single_stage_egress() {
      -flush_packets 1 \
      -avioflags direct \
      -f flv \
+     $BACKSTOP_ARGS \
      "$TWITCH_RTMP_URL"
 
      # -zerolatency 1 \

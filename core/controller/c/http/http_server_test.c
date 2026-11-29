@@ -157,6 +157,22 @@ static const char *stage_state_str(strim_stage_state v) {
   }
 }
 
+static const char *timer_state_str(strim_timer_state v) {
+  switch (v)
+  {
+    case STRIM_TIMER_IDLE:
+      return STRIM_TIMER_IDLE_STR;
+    case STRIM_TIMER_ARMED:
+      return STRIM_TIMER_ARMED_STR;
+    case STRIM_TIMER_RUNNING:
+      return STRIM_TIMER_RUNNING_STR;
+    case STRIM_TIMER_EXPIRED:
+      return STRIM_TIMER_EXPIRED_STR;
+    default:
+      return NULL;
+  }
+}
+
 static const char *stage_name_str(strim_stage_name v) {
   switch (v)
   {
@@ -178,6 +194,8 @@ static int component_from_str(const char *s, strim_control_component *out) {
     return -1;
   if (strcmp(s, STRIM_COMPONENT_EGRESS_STR) == 0)
     *out = STRIM_COMPONENT_EGRESS;
+  else if (strcmp(s, STRIM_COMPONENT_TIMER_STR) == 0)
+    *out = STRIM_COMPONENT_TIMER;
   else
     return -1;
   return 0;
@@ -190,6 +208,10 @@ static int action_from_str(const char *s, strim_control_action *out) {
     *out = STRIM_ACTION_START;
   else if (strcmp(s, STRIM_ACTION_STOP_STR) == 0)
     *out = STRIM_ACTION_STOP;
+  else if (strcmp(s, STRIM_ACTION_ARM_STR) == 0)
+    *out = STRIM_ACTION_ARM;
+  else if (strcmp(s, STRIM_ACTION_CLEAR_STR) == 0)
+    *out = STRIM_ACTION_CLEAR;
   else
     return -1;
   return 0;
@@ -202,6 +224,7 @@ static int action_from_str(const char *s, strim_control_action *out) {
 struct stub_controller {
   strim_path_status paths[STRIM_PATH_NAME_COUNT];
   strim_stage_status stages[STRIM_STAGE_NAME_COUNT];
+  strim_timer_status timer;
   const strim_http_callbacks *cbs;
   void *userdata;
   int reconcile_calls;
@@ -218,16 +241,22 @@ static void stub_reset(struct stub_controller *stub) {
   stub->paths[STRIM_PATH_NORMALIZED] = STRIM_PATH_UNKNOWN;
   stub->stages[STRIM_STAGE_MEDIA_MTX].desired = STRIM_STAGE_RUNNING;
   stub->stages[STRIM_STAGE_MEDIA_MTX].actual = STRIM_STAGE_STOPPED;
+  stub->timer.state = STRIM_TIMER_IDLE;
+  stub->timer.target_sec = 0;
+  stub->timer.remaining_sec = 0;
 }
 
-/* Serialize the stub snapshot exactly like Go's json.NewEncoder(ControllerStatus)
- * (controller.go:46-49): {"paths":{...},"stages":{...}} + '\n'. */
+/* Serialize the stub snapshot exactly like Go's encoding/json(ControllerStatus):
+ * {"paths":{...},"stages":{...},"timer":{...}}. `newline` appends the
+ * json.Encoder '\n' for /status; ws pushes pass 0 (Go wsjson.Write emits no
+ * trailing newline, design §6.2). */
 static void stub_serialize(struct stub_controller *stub, uint8_t *out,
-                           size_t cap, size_t *out_len) {
+                           size_t cap, size_t *out_len, int newline) {
   yyjson_mut_doc *doc;
   yyjson_mut_val *root;
   yyjson_mut_val *paths;
   yyjson_mut_val *stages;
+  yyjson_mut_val *timer;
   size_t len;
   char *json;
   int i;
@@ -250,16 +279,24 @@ static void stub_serialize(struct stub_controller *stub, uint8_t *out,
     yyjson_mut_obj_add_str(doc, ss, "actual",
                            stage_state_str(stub->stages[i].actual));
   }
+  timer = yyjson_mut_obj_add_obj(doc, root, "timer");
+  yyjson_mut_obj_add_str(doc, timer, "state",
+                         timer_state_str(stub->timer.state));
+  yyjson_mut_obj_add_int(doc, timer, "targetSec", stub->timer.target_sec);
+  yyjson_mut_obj_add_int(doc, timer, "remainingSec",
+                         stub->timer.remaining_sec);
 
   json = yyjson_mut_write(doc, 0, &len);
   *out_len = 0;
   if (json != NULL)
   {
-    if (len + 1 <= cap) /* Go's Encoder.Encode appends '\n' */
+    size_t extra = newline ? 1 : 0;
+    if (len + extra <= cap)
     {
       memcpy(out, json, len);
-      out[len] = '\n';
-      *out_len = len + 1;
+      if (newline)
+        out[len] = '\n';
+      *out_len = len + extra;
     }
     free(json);
   }
@@ -271,7 +308,7 @@ static void stub_push_all(struct stub_controller *stub) {
   size_t json_len = 0;
   int i;
 
-  stub_serialize(stub, json, sizeof(json), &json_len);
+  stub_serialize(stub, json, sizeof(json), &json_len, 0);
   for (i = 0; i < STRIM_HTTP_MAX_WS_CLIENTS; i++)
   {
     if (stub->subscribed[i])
@@ -337,6 +374,8 @@ static int stub_handle_control(void *userdata, const uint8_t *body, size_t len,
   char action_buf[64];
   strim_control_component component;
   strim_control_action action;
+  yyjson_val *dv;
+  int64_t duration_sec = 0;
 
   (void) userdata;
 
@@ -355,6 +394,22 @@ static int stub_handle_control(void *userdata, const uint8_t *body, size_t len,
     snprintf(err, err_cap, "invalid control command");
     return STRIM_HTTP_ERR_BADJSON;
   }
+  /* durationSec parse per the Go/C contract table: missing/null = 0, an
+   * integer within int64 = value, anything else = 400. */
+  dv = yyjson_obj_get(root, "durationSec");
+  if (dv != NULL && !yyjson_is_null(dv))
+  {
+    if (!yyjson_is_int(dv)
+        || (yyjson_is_uint(dv)
+            && yyjson_get_uint(dv) > (uint64_t) INT64_MAX))
+    {
+      yyjson_doc_free(doc);
+      snprintf(err, err_cap, "durationSec must be an integer number of seconds");
+      return STRIM_HTTP_ERR_BADREQUEST;
+    }
+    duration_sec = yyjson_is_uint(dv) ? (int64_t) yyjson_get_uint(dv)
+                                      : (int64_t) yyjson_get_sint(dv);
+  }
   /* Copy before freeing the doc: the strings point into its allocation. */
   snprintf(component_buf, sizeof(component_buf), "%s", component_s);
   snprintf(action_buf, sizeof(action_buf), "%s", action_s);
@@ -368,13 +423,28 @@ static int stub_handle_control(void *userdata, const uint8_t *body, size_t len,
     snprintf(err, err_cap, "control not implemented: %s", component_buf);
     return -1;
   }
+
+  /* Mirror the handler's own timer validation so the 400 mapping is covered:
+   * arm requires [1,604800]; a negative durationSec on egress start is 400. */
+  if (component == STRIM_COMPONENT_TIMER && action == STRIM_ACTION_ARM
+      && (duration_sec <= 0 || duration_sec > 604800))
+  {
+    snprintf(err, err_cap, "durationSec must be in [1,604800]");
+    return STRIM_HTTP_ERR_BADREQUEST;
+  }
+  if (component == STRIM_COMPONENT_EGRESS && action == STRIM_ACTION_START
+      && duration_sec < 0)
+  {
+    snprintf(err, err_cap, "durationSec must not be negative");
+    return STRIM_HTTP_ERR_BADREQUEST;
+  }
   return 0;
 }
 
 static int stub_handle_status(void *userdata, uint8_t *out, size_t cap,
                               size_t *out_len) {
   struct stub_controller *stub = userdata;
-  stub_serialize(stub, out, cap, out_len);
+  stub_serialize(stub, out, cap, out_len, 1);
   return (*out_len > 0) ? 0 : -1;
 }
 
@@ -395,7 +465,7 @@ static int stub_ws_subscribe(void *userdata, int client_idx) {
   /* Go's handleAddListener fires the listener immediately with the current
    * status (controller.go:253) — the client receives it right after
    * connecting. */
-  stub_serialize(stub, json, sizeof(json), &json_len);
+  stub_serialize(stub, json, sizeof(json), &json_len, 0);
   stub->cbs->ws_send(stub->userdata, client_idx, json, json_len);
   return 0;
 }
@@ -1027,7 +1097,8 @@ static void test_status(struct strim_http_server *srv) {
       "\"actual\":\"stopped\"},\"normalize\":{\"desired\":\"stopped\","
       "\"actual\":\"stopped\"},\"scale_and_egress\":{\"desired\":\"stopped\","
       "\"actual\":\"stopped\"},\"single_stage_egress\":"
-      "{\"desired\":\"stopped\",\"actual\":\"stopped\"}}}\n";
+      "{\"desired\":\"stopped\",\"actual\":\"stopped\"}},"
+      "\"timer\":{\"state\":\"idle\",\"targetSec\":0,\"remainingSec\":0}}\n";
 
   CHECK(http_exchange(srv, strim_http_server_bound_port(srv), "GET", "/status", NULL,
                       NULL, resp, sizeof(resp)) == 0,
@@ -1117,6 +1188,74 @@ static void test_control_ok(struct strim_http_server *srv,
         stub->reconcile_calls, rc_before);
 }
 
+static void test_control_duration_ok(struct strim_http_server *srv,
+                                     struct stub_controller *stub) {
+  char resp[2048];
+  int rc_before = stub->reconcile_calls;
+
+  CHECK(http_exchange(srv, strim_http_server_bound_port(srv), "POST", "/control",
+                      NULL,
+                      "{\"component\":\"timer\",\"action\":\"arm\","
+                      "\"durationSec\":7200}",
+                      resp, sizeof(resp)) == 0,
+        "control duration exchange");
+  CHECK(resp_status(resp) == 204, "control duration status (resp:\n%s\n)", resp);
+  CHECK(stub->reconcile_calls == rc_before + 1,
+        "control duration reconcile fired");
+}
+
+static void test_control_bad_duration(struct strim_http_server *srv) {
+  char resp[2048];
+  char body[1024];
+  static const char *const bad_bodies[] = {
+      "{\"component\":\"timer\",\"action\":\"arm\",\"durationSec\":7200.0}",
+      "{\"component\":\"timer\",\"action\":\"arm\",\"durationSec\":\"7200\"}",
+      "{\"component\":\"timer\",\"action\":\"arm\",\"durationSec\":true}",
+      "{\"component\":\"timer\",\"action\":\"arm\",\"durationSec\":[7200]}",
+      "{\"component\":\"timer\",\"action\":\"arm\",\"durationSec\":{}}",
+      ("{\"component\":\"timer\",\"action\":\"arm\","
+       "\"durationSec\":9223372036854775808}"),
+  };
+  size_t i;
+
+  for (i = 0; i < sizeof(bad_bodies) / sizeof(bad_bodies[0]); i++)
+  {
+    CHECK(http_exchange(srv, strim_http_server_bound_port(srv), "POST",
+                        "/control", NULL, bad_bodies[i], resp, sizeof(resp)) == 0,
+          "control bad-duration exchange %zu", i);
+    CHECK(resp_status(resp) == 400, "control bad-duration status %zu (resp:\n%s\n)",
+          i, resp);
+    CHECK(resp_body(resp, body, sizeof(body)) != NULL,
+          "control bad-duration body %zu", i);
+  }
+}
+
+static void test_control_bad_range(struct strim_http_server *srv) {
+  char resp[2048];
+  char body[1024];
+
+  /* arm requires [1,604800]. */
+  CHECK(http_exchange(srv, strim_http_server_bound_port(srv), "POST", "/control",
+                      NULL,
+                      "{\"component\":\"timer\",\"action\":\"arm\","
+                      "\"durationSec\":0}",
+                      resp, sizeof(resp)) == 0,
+        "control range exchange");
+  CHECK(resp_status(resp) == 400, "control range status (resp:\n%s\n)", resp);
+  CHECK(strstr(resp_body(resp, body, sizeof(body)),
+               "durationSec must be in [1,604800]") != NULL,
+        "control range body: %s", body);
+
+  /* negative durationSec on egress start is 400. */
+  CHECK(http_exchange(srv, strim_http_server_bound_port(srv), "POST", "/control",
+                      NULL,
+                      "{\"component\":\"egress\",\"action\":\"start\","
+                      "\"durationSec\":-5}",
+                      resp, sizeof(resp)) == 0,
+        "control negative exchange");
+  CHECK(resp_status(resp) == 400, "control negative status (resp:\n%s\n)", resp);
+}
+
 static void test_status_after_event(struct strim_http_server *srv) {
   char resp[4096];
   char body[2048];
@@ -1151,6 +1290,9 @@ static void test_ws_cycle(struct strim_http_server *srv,
   CHECK(cl.status_frames >= 1, "ws initial status frame");
   CHECK(cl.last_msg_len > 0 && strstr((char *) cl.last_msg, "\"paths\"") != NULL,
         "ws initial frame is status JSON");
+  /* Go wsjson.Write emits no trailing newline (design §6.2). */
+  CHECK(cl.last_msg_len > 0 && cl.last_msg[cl.last_msg_len - 1] != '\n',
+        "ws push has no trailing newline");
 
   /* Change the stub state and push (Go notifyListeners on a status change). */
   stub->paths[STRIM_PATH_INGRESS0] = STRIM_PATH_READY;
@@ -1402,6 +1544,9 @@ int main(void) {
   RUN(test_event_bad_path, "event-500", srv);
   RUN(test_event_wrong_method, "event-405", srv);
   RUN(test_control_ok, "control-204", srv, &g_stub);
+  RUN(test_control_duration_ok, "control-duration-204", srv, &g_stub);
+  RUN(test_control_bad_duration, "control-bad-duration-400", srv);
+  RUN(test_control_bad_range, "control-bad-range-400", srv);
   RUN(test_status_after_event, "status-after-event", srv);
   RUN(test_ws_reject_no_upgrade, "subscribe-426", srv);
   RUN(test_ws_reject_bad_method, "subscribe-405", srv);

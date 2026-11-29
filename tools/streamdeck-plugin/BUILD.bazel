@@ -100,11 +100,14 @@ sh_test(
     args = [
         "$(rootpath :host_node)",
         "$(rootpath //tools/streamdeck-plugin/src/client:version.test.ts)",
+        "$(rootpath //tools/streamdeck-plugin/src/client:timer.test.ts)",
     ],
     data = [
         ":host_node",
         "//tools/streamdeck-plugin/src/client:version.ts",
         "//tools/streamdeck-plugin/src/client:version.test.ts",
+        "//tools/streamdeck-plugin/src/client:timer.ts",
+        "//tools/streamdeck-plugin/src/client:timer.test.ts",
     ],
 )
 

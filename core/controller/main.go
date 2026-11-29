@@ -35,6 +35,7 @@ type Config struct {
    WebsocketWriteTimeout time.Duration
    ControllerActionsBufferSize uint8
    EnableSingleStagePipeline bool
+   StreamTargetDuration time.Duration
    MediaMTX, Normalize, ScaleAndEgress, SingleStageEgress ContainerConfig
 }
 
@@ -87,9 +88,16 @@ func printTSTypes(w io.Writer) {
    p("export type StageName = %s;", union(toStrings(AllStageNames)))
    p("")
    p("export interface StageStatus { desired: StageState; actual: StageState; }")
+   p("export type TimerState = %s;", union(toStrings(AllTimerStates)))
+   p("export interface TimerStatus {")
+   p("   state: TimerState;")
+   p("   targetSec: number;")
+   p("   remainingSec: number;")
+   p("}")
    p("export interface ControllerStatus {")
    p("   paths: Record<PathName, PathStatus>;")
    p("   stages: Record<StageName, StageStatus>;")
+   p("   timer: TimerStatus;")
    p("}")
    p("")
    stageTSKeys := map[StageName]string{
@@ -107,6 +115,33 @@ func printTSTypes(w io.Writer) {
    p("export const Stages = { %s } as const;", strings.Join(stagePairs, ", "))
    p("export type ControlComponent = %s;", union(toStrings(AllControlComponents)))
    p("export type ControlAction    = %s;", union(toStrings(AllControlActions)))
+}
+
+// writeBackstopFromController synchronously reads the effective whole-second
+// target from the controller and atomically writes the in-container backstop
+// file. Failure only warns: the controller timer remains authoritative.
+func writeBackstopFromController(c *Controller) {
+   if err := writeBackstopSecs(c.TimerRemainingSec()); err != nil {
+      log.Printf("warning: could not write egress backstop %s: %v (is host /tmp bind-mounted at /tmp?)", ctrEgressTimeout, err)
+   }
+}
+
+func writeBackstopSecs(secs int64) error {
+   tmp := ctrEgressTimeout + ".tmp"
+   _ = os.Remove(tmp) // drop any stale sibling before writing
+   if err := os.WriteFile(tmp, []byte(strconv.FormatInt(secs, 10)), 0644); err != nil { return err }
+   return os.Rename(tmp, ctrEgressTimeout)
+}
+
+// probeBackstopWritable creates then removes the backstop path at startup so a
+// missing/unwritable /tmp is surfaced as a warning rather than a silent failure
+// at first egress start.
+func probeBackstopWritable() {
+   if err := os.WriteFile(ctrEgressTimeout, []byte("0"), 0644); err != nil {
+      log.Printf("warning: egress backstop path %s is not writable: %v (is host /tmp bind-mounted at /tmp?)", ctrEgressTimeout, err)
+      return
+   }
+   _ = os.Remove(ctrEgressTimeout)
 }
 
 func LoadConfig() (Config, error) {
@@ -146,6 +181,11 @@ func run() error {
    config, err := LoadConfig()
    if err != nil { return fmt.Errorf("could not load config: %w", err) }
 
+   // Remove any stale backstop left by a hard crash, then probe writability of
+   // the shared path. A stale target could otherwise cut a new stream short.
+   removeBackstopFiles()
+   probeBackstopWritable()
+
    rootContext, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
    nsCtx := namespaces.WithNamespace(rootContext, config.ContainerdNamespace)
 
@@ -181,7 +221,7 @@ func run() error {
       return containerFactory.client.LoadContainer(ctx, config.MediaMTX.ContainerID)
    }
 
-   mediamtxOps := containerFactory.CreateContainerOps(StageMediaMTX, createFunc, lookupFunc)
+    mediamtxOps := containerFactory.CreateContainerOps(StageMediaMTX, createFunc, lookupFunc, StageHooks{})
 
    // build the controller
    paths := map[PathName]PathStatus { PathIngress0: Unknown, PathNormalized: Unknown }
@@ -214,21 +254,35 @@ func run() error {
       }
    }
 
+   // The egress backstop hooks are built before NewController returns, so they
+   // capture a late-bound slot rather than a concrete controller.
+   var controllerRef *Controller
+   egressHooks := StageHooks{
+      BeforeStart: func(context.Context) error {
+         if controllerRef != nil { writeBackstopFromController(controllerRef) }
+         return nil
+      },
+      AfterStop: func(context.Context) error {
+         removeBackstopFiles()
+         return nil
+      },
+   }
+
    stages := map[StageName]*Stage{
       StageMediaMTX: {
          Status: StageStatus{ Desired: Running, Actual: Stopped }, Ops: mediamtxOps,
       },
       StageNormalize: {
          Status: StageStatus{ Desired: Stopped, Actual: Stopped },
-         Ops: containerFactory.CreateStageOps(config.Normalize),
+         Ops: containerFactory.CreateStageOps(config.Normalize, StageHooks{}),
       },
       StageScaleAndEgress: {
          Status: StageStatus{ Desired: Stopped, Actual: Stopped },
-         Ops: containerFactory.CreateStageOps(config.ScaleAndEgress),
+         Ops: containerFactory.CreateStageOps(config.ScaleAndEgress, egressHooks),
       },
       StageSingleStageEgress: {
          Status: StageStatus{ Desired: Stopped, Actual: Stopped },
-         Ops: containerFactory.CreateStageOps(config.SingleStageEgress),
+         Ops: containerFactory.CreateStageOps(config.SingleStageEgress, egressHooks),
       },
    }
 
@@ -238,9 +292,15 @@ func run() error {
 
    controller, err := NewController(
       nsCtx, paths, stages, pathEventRoutes, commandRoutes,
+      config.StreamTargetDuration,
       now, inflightTimeout, actionsBufferSize,
    )
    if err != nil { return fmt.Errorf("error constructing controller: %w", err) }
+
+   // Late-bind the controller captured by the egress backstop hooks. The hooks
+   // are constructed before NewController returns; assignment must happen
+   // before Run() starts so the first egress start sees a non-nil controller.
+   controllerRef = controller
 
    log.Printf("%+v", controller)
 
@@ -393,7 +453,12 @@ func postJSON[T any](c *Controller, handle func(*Controller, T) error) http.Hand
       }
 
       err = handle(c, message)
-      if err != nil { http.Error(w, err.Error(), http.StatusInternalServerError); return }
+      if err != nil {
+         if errors.Is(err, errBadRequest) {
+            http.Error(w, err.Error(), http.StatusBadRequest); return
+         }
+         http.Error(w, err.Error(), http.StatusInternalServerError); return
+      }
       c.RequestReconcile(); w.WriteHeader(http.StatusNoContent)
    }
 }

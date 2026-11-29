@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Runs the pure version-helper unit tests under Node's built-in test runner.
+# Runs the pure client-helper unit tests under Node's built-in test runner.
 # The node binary is supplied as $1 by the sh_test (selected for the host arch;
-# see the host_node filegroup in BUILD.bazel) and the test file as $2.
+# see the host_node filegroup in BUILD.bazel); the remaining arguments are one
+# or more test files.
 set -euo pipefail
 
-NODE="${1:?usage: version_test.sh <node> <test-file>}"
-TEST_FILE="${2:?usage: version_test.sh <node> <test-file>}"
+if [ "$#" -lt 2 ]; then
+    echo "usage: version_test.sh <node> <test-file>..." >&2
+    exit 2
+fi
 
-exec "${NODE}" --test "${TEST_FILE}"
+NODE="$1"
+
+exec "${NODE}" --test "${@:2}"

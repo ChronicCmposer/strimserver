@@ -43,7 +43,7 @@
  * Cross-lane notes honored here:
  *   - Core lane: strim_controller_new rejects bad configs; submit_status fills
  *     the fixed arrays; submit_add_listener fires the listener immediately on
- *     the controller thread; now_ms NULL = monotonic wall clock.
+ *     the controller thread; now_ms NULL = real monotonic clock.
  *   - HTTP lane: ws_send = strim_http_ws_send (internal.h singleton).
  *     handle_event/handle_control return 0 → 204 + request_reconcile,
  *     STRIM_HTTP_ERR_BADJSON → 400, other non-zero → 500. handle_status must
@@ -67,6 +67,7 @@
 #include "yyjson.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <signal.h>
@@ -152,6 +153,8 @@ typedef struct strim_config {
     int64_t websocket_write_timeout_ms;
     uint8_t actions_buffer_size;
     bool    enable_single_stage_pipeline;
+    /* STREAM_TARGET_DURATION: always whole seconds, stored in ms (0 = none). */
+    int64_t stream_target_duration_ms;
 
     strim_container_config mediamtx;
     strim_container_config normalize;
@@ -277,6 +280,34 @@ static int bind_duration_ms(int64_t *dst, const char *raw, char *err,
     } else {
         *dst = (ns + 500000) / 1000000;
     }
+    return 0;
+}
+
+/* Dedicated STREAM_TARGET_DURATION binder (design §7.1): empty/0s disables;
+ * positive values round UP to the next whole second and must be <= 7 days;
+ * negative values are errors. The stored value is always whole seconds in ms.
+ * This must not reuse bind_duration_ms (nearest-ms), which would truncate. */
+static int bind_timer_duration_ms(int64_t *dst, const char *raw, char *err,
+                                  size_t err_cap) {
+    int64_t ns;
+    if (parse_go_duration(raw, &ns) != 0) {
+        snprintf(err, err_cap, "invalid Go duration %s", raw);
+        return -1;
+    }
+    if (ns == 0) {
+        *dst = 0;
+        return 0;
+    }
+    if (ns < 0) {
+        snprintf(err, err_cap, "must not be negative: %s", raw);
+        return -1;
+    }
+    if (ns > (int64_t)604800 * 1000000000LL) {
+        snprintf(err, err_cap, "must be <= 168h (7 days): %s", raw);
+        return -1;
+    }
+    /* Round UP to the next whole second, then convert to ms. */
+    *dst = ((ns + 999999999LL) / 1000000000LL) * 1000LL;
     return 0;
 }
 
@@ -481,6 +512,11 @@ static int env_single_stage(strim_config *c, const char *raw, char *err,
                             size_t err_cap) {
     return bind_bool(&c->enable_single_stage_pipeline, raw, err, err_cap);
 }
+static int env_stream_target_duration(strim_config *c, const char *raw,
+                                      char *err, size_t err_cap) {
+    return bind_timer_duration_ms(&c->stream_target_duration_ms, raw, err,
+                                  err_cap);
+}
 static int env_mediamtx_id(strim_config *c, const char *raw, char *err,
                            size_t err_cap) {
     return bind_str(c->mediamtx.container_id, sizeof c->mediamtx.container_id,
@@ -594,6 +630,10 @@ static const strim_env_var g_env_spec[] = {
      "buffered capacity of the actions channel (0-255)", env_actions_buffer},
     {"ENABLE_SINGLE_STAGE_PIPELINE", "Controller", false, "false",
      "feature toggle to enable single_stage_egress", env_single_stage},
+    {"STREAM_TARGET_DURATION", "Controller", false, "0s",
+     "optional default egress stream limit (Go duration; rounded up to whole "
+     "seconds; 0s disables)",
+     env_stream_target_duration},
 
     /* ---------------- Stage containers */
     {"MEDIAMTX_CONTAINER_ID", "Stage containers", true, "mediamtx", NULL,
@@ -798,9 +838,18 @@ static void print_ts_types(void) {
     printf("\n");
     printf("export interface StageStatus { desired: StageState; actual: "
            "StageState; }\n");
+    printf("export type TimerState = \"%s\" | \"%s\" | \"%s\" | \"%s\";\n",
+           STRIM_TIMER_IDLE_STR, STRIM_TIMER_ARMED_STR,
+           STRIM_TIMER_RUNNING_STR, STRIM_TIMER_EXPIRED_STR);
+    printf("export interface TimerStatus {\n");
+    printf("   state: TimerState;\n");
+    printf("   targetSec: number;\n");
+    printf("   remainingSec: number;\n");
+    printf("}\n");
     printf("export interface ControllerStatus {\n");
     printf("   paths: Record<PathName, PathStatus>;\n");
     printf("   stages: Record<StageName, StageStatus>;\n");
+    printf("   timer: TimerStatus;\n");
     printf("}\n");
     printf("\n");
     printf("export const Stages = { MediaMTX: \"%s\", Normalize: \"%s\", "
@@ -808,10 +857,11 @@ static void print_ts_types(void) {
            STRIM_STAGE_MEDIA_MTX_STR, STRIM_STAGE_NORMALIZE_STR,
            STRIM_STAGE_SCALE_AND_EGRESS_STR,
            STRIM_STAGE_SINGLE_STAGE_EGRESS_STR);
-    printf("export type ControlComponent = \"%s\";\n",
-           STRIM_COMPONENT_EGRESS_STR);
-    printf("export type ControlAction    = \"%s\" | \"%s\";\n",
-           STRIM_ACTION_START_STR, STRIM_ACTION_STOP_STR);
+    printf("export type ControlComponent = \"%s\" | \"%s\";\n",
+           STRIM_COMPONENT_EGRESS_STR, STRIM_COMPONENT_TIMER_STR);
+    printf("export type ControlAction    = \"%s\" | \"%s\" | \"%s\" | \"%s\";\n",
+           STRIM_ACTION_START_STR, STRIM_ACTION_STOP_STR,
+           STRIM_ACTION_ARM_STR, STRIM_ACTION_CLEAR_STR);
 }
 
 /* -------------------------------------------------------------------------
@@ -855,9 +905,10 @@ static int load_config(strim_config *cfg, char *err, size_t err_cap) {
 
 /* Serialize the controller status the way Go's encoding/json emits the
  * ControllerStatus map (keys sorted: ingress0, normalized; mediamtx,
- * normalize, scale_and_egress, single_stage_egress). No trailing newline —
- * the caller decides (handle_status appends '\n' like json.NewEncoder; the
- * ws listener mirrors the HTTP lane's stub which pushes the same bytes). */
+ * normalize, scale_and_egress, single_stage_egress) followed by the timer
+ * object (state, targetSec, remainingSec). No trailing newline — the caller
+ * decides: /status appends '\n' like json.NewEncoder, ws pushes none (Go
+ * wsjson.Write). */
 static int serialize_status(const strim_controller_status *st, char *buf,
                             size_t cap, size_t *out_len) {
     int n;
@@ -872,7 +923,9 @@ static int serialize_status(const strim_controller_status *st, char *buf,
         "\"%s\":{\"desired\":\"%s\",\"actual\":\"%s\"},"
         "\"%s\":{\"desired\":\"%s\",\"actual\":\"%s\"},"
         "\"%s\":{\"desired\":\"%s\",\"actual\":\"%s\"},"
-        "\"%s\":{\"desired\":\"%s\",\"actual\":\"%s\"}}}",
+        "\"%s\":{\"desired\":\"%s\",\"actual\":\"%s\"}},"
+        "\"timer\":{\"state\":\"%s\",\"targetSec\":%" PRId64
+        ",\"remainingSec\":%" PRId64 "}}",
         STRIM_PATH_INGRESS0_STR,
         strim_path_status_to_string(st->paths[STRIM_PATH_INGRESS0]),
         STRIM_PATH_NORMALIZED_STR,
@@ -892,7 +945,10 @@ static int serialize_status(const strim_controller_status *st, char *buf,
         strim_stage_state_to_string(
             st->stages[STRIM_STAGE_SINGLE_STAGE_EGRESS].desired),
         strim_stage_state_to_string(
-            st->stages[STRIM_STAGE_SINGLE_STAGE_EGRESS].actual));
+            st->stages[STRIM_STAGE_SINGLE_STAGE_EGRESS].actual),
+        strim_timer_state_to_string(st->timer.state),
+        st->timer.target_sec,
+        st->timer.remaining_sec);
     if (n < 0 || (size_t)n >= cap) {
         return -1;
     }
@@ -920,6 +976,32 @@ static int json_obj_string(yyjson_val *root, const char *key, const char **out) 
     }
     *out = yyjson_get_str(v);
     return 1;
+}
+
+/* Parse an optional int64 member the way Go encoding/json decodes into int64
+ * (design §6.1): missing/null = 0; an integer literal within int64 = value;
+ * real (incl. 7200.0/exponent), string/bool/array/object, or an integer
+ * outside int64 = reject. Never cast a real or wrap an unsigned value above
+ * INT64_MAX. Returns 0 + *out on success, -1 on a type/range error. */
+static int json_obj_int64(yyjson_val *root, const char *key, int64_t *out) {
+    yyjson_val *v = yyjson_obj_get(root, key);
+    if (v == NULL || yyjson_is_null(v)) {
+        *out = 0;
+        return 0;
+    }
+    if (!yyjson_is_int(v)) {
+        return -1; /* real / string / bool / array / object */
+    }
+    if (yyjson_is_uint(v)) {
+        uint64_t u = yyjson_get_uint(v);
+        if (u > (uint64_t)INT64_MAX) {
+            return -1;
+        }
+        *out = (int64_t)u;
+        return 0;
+    }
+    *out = (int64_t)yyjson_get_sint(v);
+    return 0;
 }
 
 /* Parse + apply a /event body (main.go postJSON SubmitPathEvent). Returns 0
@@ -1008,6 +1090,7 @@ static int http_handle_control(void *userdata, const uint8_t *body, size_t len,
 
     cmd.component = (strim_control_component)(-1);
     cmd.action = (strim_control_action)(-1);
+    cmd.duration_sec = 0;
 
     have = json_obj_string(root, "component", &s);
     if (have < 0) {
@@ -1032,10 +1115,22 @@ static int http_handle_control(void *userdata, const uint8_t *body, size_t len,
         snprintf(err, err_cap, "unknown control action: %s", s);
         return -1;
     }
+
+    if (json_obj_int64(root, "durationSec", &cmd.duration_sec) != 0) {
+        yyjson_doc_free(doc);
+        snprintf(err, err_cap,
+                 "durationSec must be an integer number of seconds");
+        return STRIM_HTTP_ERR_BADREQUEST;
+    }
     yyjson_doc_free(doc);
 
     {
         int rc = strim_controller_submit_control(hctx->controller, &cmd);
+        if (rc == STRIM_CTRL_ERR_BADREQUEST) {
+            snprintf(err, err_cap,
+                     "durationSec must be in [1,604800]");
+            return STRIM_HTTP_ERR_BADREQUEST;
+        }
         if (rc != 0) {
             snprintf(err, err_cap, "could not handle control");
             return rc;
@@ -1073,7 +1168,9 @@ static void http_request_reconcile(void *userdata) {
 }
 
 /* The ws listener the controller invokes on status changes (main.go:251-259):
- * serialize + push through the HTTP lane's 1-deep slot (latest-wins). */
+ * serialize + push through the HTTP lane's 1-deep slot (latest-wins). Go's
+ * wsjson.Write appends NO trailing newline (unlike /status' json.Encoder), so
+ * neither do we (design §6.2). */
 static void ws_status_listener(const strim_controller_status *status,
                                void *userdata) {
     int client_idx = (int)(intptr_t)userdata;
@@ -1083,10 +1180,6 @@ static void ws_status_listener(const strim_controller_status *status,
     if (serialize_status(status, json, sizeof json, &len) != 0) {
         return;
     }
-    if (len + 1 >= sizeof json) {
-        return;
-    }
-    json[len++] = '\n';
     strim_http_ws_send(userdata, client_idx, (const uint8_t *)json, len);
 }
 
@@ -1124,6 +1217,69 @@ static void fill_http_callbacks(strim_http_callbacks *cbs) {
  * (container_factory.go:151). */
 #define STRIM_FFMPEG_CDI_DEVICE "nvidia.com/gpu=0"
 
+/* -------------------------------------------------------------------------
+ * In-container -t backstop (design §8.2). The egress start hook writes the
+ * effective remaining seconds here after the internal pre-start stop and
+ * before container creation; the stop hook removes it (even when not found).
+ * ------------------------------------------------------------------------- */
+
+static void remove_backstop_files(void) {
+    (void)unlink(STRIM_EGRESS_TIMEOUT_PATH);
+    (void)unlink(STRIM_EGRESS_TIMEOUT_PATH ".tmp");
+}
+
+/* Atomic write: path.tmp then rename. Failure is non-fatal (the controller
+ * timer remains authoritative) — the caller logs a warning. */
+static int write_backstop_secs(int64_t secs) {
+    char tmp[sizeof STRIM_EGRESS_TIMEOUT_PATH + 8];
+    char buf[32];
+    int n;
+    int fd;
+    ssize_t w;
+
+    snprintf(tmp, sizeof tmp, "%s.tmp", STRIM_EGRESS_TIMEOUT_PATH);
+    (void)unlink(tmp); /* drop any stale sibling before writing */
+    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        return -1;
+    }
+    n = snprintf(buf, sizeof buf, "%" PRId64, secs);
+    w = write(fd, buf, (size_t)n);
+    (void)close(fd);
+    if (w != (ssize_t)n) {
+        (void)unlink(tmp);
+        return -1;
+    }
+    if (rename(tmp, STRIM_EGRESS_TIMEOUT_PATH) != 0) {
+        (void)unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+static void write_backstop_from_controller(strim_controller *c) {
+    int64_t secs = strim_controller_submit_timer_remaining(c);
+    if (write_backstop_secs(secs) != 0) {
+        logmsg("warning: could not write egress backstop %s: %s (is host /tmp "
+               "bind-mounted at /tmp?)",
+               STRIM_EGRESS_TIMEOUT_PATH, strerror(errno));
+    }
+}
+
+/* Create then remove the backstop path at startup so a missing/unwritable
+ * /tmp is surfaced as a warning rather than a silent failure at first start. */
+static void probe_backstop_writable(void) {
+    int fd = open(STRIM_EGRESS_TIMEOUT_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        logmsg("warning: egress backstop path %s is not writable: %s (is host "
+               "/tmp bind-mounted at /tmp?)",
+               STRIM_EGRESS_TIMEOUT_PATH, strerror(errno));
+        return;
+    }
+    (void)close(fd);
+    (void)unlink(STRIM_EGRESS_TIMEOUT_PATH);
+}
+
 /* One stage's op context — the fixed-arity stand-in for the Go closures
  * (createFunc / lookupFunc / stageNames / layout). Self-contained: strings
  * are copied in at init, so it outlives the config object. */
@@ -1139,6 +1295,11 @@ typedef struct strim_stage_ops {
     const strim_stage_table_entry *stage_table;
     size_t n_stage_table;
     int64_t stage_stop_timeout_ms;
+    /* Egress backstop hooks: set only for the two egress stage op contexts.
+     * `controller` is late-bound after strim_controller_new returns and before
+     * the queue/ticker threads start (design §8.2). */
+    bool egress_hooks;
+    strim_controller *controller;
 } strim_stage_ops;
 
 static void init_stage_ops(strim_stage_ops *ops, strim_containerd_client *client,
@@ -1208,8 +1369,8 @@ static void *task_wait_thread(void *arg) {
  * timeout; finally delete the container with snapshot cleanup. The op aborts
  * as a no-op at safe points when a timed-out retry superseded it, and bounds
  * the grace period by the fire's remaining deadline. */
-static int stage_stop_op(void *op_ctx, int64_t timeout_ms,
-                         const strim_stage_op_cancel *cancel) {
+static int stage_stop_op_inner(void *op_ctx, int64_t timeout_ms,
+                               const strim_stage_op_cancel *cancel) {
     strim_stage_ops *ops = op_ctx;
     strim_container *container = NULL;
     strim_task *task = NULL;
@@ -1363,6 +1524,19 @@ static int stage_stop_op(void *op_ctx, int64_t timeout_ms,
     return 0;
 }
 
+/* The stop op with the egress after_stop hook: remove the backstop
+ * unconditionally after the stop attempt (including not-found), matching Go's
+ * stop() invoking afterStop at the end (design §8.2). */
+static int stage_stop_op(void *op_ctx, int64_t timeout_ms,
+                         const strim_stage_op_cancel *cancel) {
+    strim_stage_ops *ops = op_ctx;
+    int rc = stage_stop_op_inner(op_ctx, timeout_ms, cancel);
+    if (ops != NULL && ops->egress_hooks) {
+        remove_backstop_files();
+    }
+    return rc;
+}
+
 /* Resolve + stage the ffmpeg CDI device so the NEXT new_container call picks
  * up the pending edits (cdi.WithCDIDevices, container_factory.go:151). */
 static int prepare_ffmpeg_cdi(const strim_spec *spec) {
@@ -1430,6 +1604,13 @@ static int stage_start_op(void *op_ctx, int64_t timeout_ms,
 
     if (op_superseded_abort(ops, cancel)) {
         return 0;
+    }
+
+    /* Egress before_start hook: after the internal pre-start stop/afterStop
+     * cleanup and before container creation, so transcode.sh reads the
+     * effective remaining target during startup (design §8.2). */
+    if (ops->egress_hooks && ops->controller != NULL) {
+        write_backstop_from_controller(ops->controller);
     }
 
     memset(&spec, 0, sizeof spec);
@@ -1740,6 +1921,12 @@ static int run(void) {
         return 1;
     }
 
+    /* Remove any stale backstop left by a hard crash, then probe writability
+     * of the shared path. A stale target could otherwise cut a new stream
+     * short (design §8.2). */
+    remove_backstop_files();
+    probe_backstop_writable();
+
     install_signal_handlers();
 
     /* -- containerd client (Go containerd.New). strim_containerd_connect is
@@ -1787,6 +1974,11 @@ static int run(void) {
     init_stage_ops(&single_ops, client, &cfg.single_stage_egress,
                    STRIM_STAGE_SINGLE_STAGE_EGRESS, true, &layout,
                    stage_table, n_stage_table, cfg.stage_stop_timeout_ms);
+
+    /* Only the two egress op contexts carry the backstop hooks; the controller
+     * handle is late-bound after construction (below). */
+    egress_ops.egress_hooks = true;
+    single_ops.egress_hooks = true;
 
     /* -- routes (main.go:176-202): path-event routes in the two-stage
      *    pipeline; command routes in both. */
@@ -1870,7 +2062,8 @@ static int run(void) {
     cc.n_path_routes = n_path_routes;
     cc.control_routes = control_routes;
     cc.n_control_routes = n_control_routes;
-    cc.now_ms = NULL; /* wall clock */
+    cc.default_target_ms = cfg.stream_target_duration_ms;
+    cc.now_ms = NULL; /* NULL = real monotonic clock */
     cc.inflight_timeout_ms = cfg.inflight_timeout_ms;
     cc.actions_buffer_size = cfg.actions_buffer_size;
 
@@ -1882,6 +2075,12 @@ static int run(void) {
         }
         return 1;
     }
+
+    /* Late-bind the controller captured by the egress backstop hooks. This
+     * must happen before the queue/ticker threads start so the first egress
+     * start sees a non-nil controller (design §8.2). */
+    egress_ops.controller = controller;
+    single_ops.controller = controller;
 
     /* -- HTTP callbacks (main.go:235-299) */
     hctx.controller = controller;

@@ -12,9 +12,12 @@ import (
    "bytes"
    "context"
    "encoding/json"
+   "fmt"
+   "os"
    "path/filepath"
    "reflect"
    "slices"
+   "syscall"
    "testing"
    "time"
 
@@ -23,6 +26,7 @@ import (
    "github.com/containerd/containerd/v2/core/containers"
    "github.com/containerd/containerd/v2/core/events"
    "github.com/containerd/containerd/v2/core/snapshots"
+   "github.com/containerd/containerd/v2/pkg/cio"
    "github.com/containerd/containerd/v2/pkg/oci"
    ocispec "github.com/opencontainers/image-spec/specs-go/v1"
    "github.com/opencontainers/runtime-spec/specs-go"
@@ -471,5 +475,154 @@ func TestNewContainerFactoryValidation(t *testing.T) {
    if _, err := NewContainerFactory(
       &containerd.Client{}, map[string]StageName{"id": ""}, time.Minute, DefaultLayout("/mnt/nvme")); err == nil {
       t.Error("NewContainerFactory with empty stage name: expected error, got nil")
+   }
+}
+
+// ---------------------------------------------------------------------------
+// Egress backstop hooks — ordering is a contract: the pre-start internal stop
+// (and its AfterStop) runs first, then BeforeStart, then container creation /
+// task start. AfterStop runs after a stop even when the container is absent.
+// ---------------------------------------------------------------------------
+
+// fakeTask embeds the (never-fully-used) Task interface and overrides only the
+// methods the factory's start/stop paths call.
+type fakeTask struct {
+   containerd.Task
+   order *[]string
+}
+
+func (t *fakeTask) Wait(context.Context) (<-chan containerd.ExitStatus, error) {
+   ch := make(chan containerd.ExitStatus, 1)
+   ch <- *containerd.NewExitStatus(0, time.Time{}, nil)
+   close(ch)
+   return ch, nil
+}
+
+func (t *fakeTask) Kill(context.Context, syscall.Signal, ...containerd.KillOpts) error { return nil }
+
+func (t *fakeTask) Delete(context.Context, ...containerd.ProcessDeleteOpts) (*containerd.ExitStatus, error) {
+   return containerd.NewExitStatus(0, time.Time{}, nil), nil
+}
+
+func (t *fakeTask) Start(context.Context) error {
+   *t.order = append(*t.order, "task.Start")
+   // The backstop file must already exist, with the effective target, at the
+   // moment the task starts (i.e. the hooks wrote it before container creation).
+   data, err := os.ReadFile(ctrEgressTimeout)
+   if err != nil { return fmt.Errorf("backstop missing at task.Start: %w", err) }
+   if string(data) != "7200" { return fmt.Errorf("backstop = %q at task.Start; want \"7200\"", data) }
+   return nil
+}
+
+type fakeContainer struct {
+   containerd.Container
+   task *fakeTask
+}
+
+func (c *fakeContainer) NewTask(context.Context, cio.Creator, ...containerd.NewTaskOpts) (containerd.Task, error) {
+   return c.task, nil
+}
+
+func (c *fakeContainer) Task(context.Context, cio.Attach) (containerd.Task, error) {
+   return c.task, nil
+}
+
+func (c *fakeContainer) Delete(context.Context, ...containerd.DeleteOpts) error { return nil }
+
+func TestCreateContainerOpsHookOrdering(t *testing.T) {
+   removeBackstopFiles()
+   t.Cleanup(removeBackstopFiles)
+
+   f := newTestFactory(nil)
+   var order []string
+   container := &fakeContainer{task: &fakeTask{order: &order}}
+
+   hooks := StageHooks{
+      BeforeStart: func(context.Context) error {
+         order = append(order, "beforeStart")
+         return writeBackstopSecs(7200)
+      },
+      AfterStop: func(context.Context) error {
+         order = append(order, "afterStop")
+         removeBackstopFiles()
+         return nil
+      },
+   }
+   createFunc := func(context.Context) (containerd.Container, string, error) {
+      order = append(order, "create")
+      return container, "", nil
+   }
+   lookupFunc := func(context.Context) (containerd.Container, error) { return container, nil }
+
+   ops := f.CreateContainerOps(StageScaleAndEgress, createFunc, lookupFunc, hooks)
+
+   if err := ops[Running](context.Background()); err != nil {
+      t.Fatalf("start op: %v", err)
+   }
+   want := []string{"afterStop", "beforeStart", "create", "task.Start"}
+   if !slices.Equal(order, want) {
+      t.Fatalf("start hook order = %v; want %v", order, want)
+   }
+   if _, err := os.Stat(ctrEgressTimeout); err != nil {
+      t.Fatalf("backstop should still exist after a successful start: %v", err)
+   }
+
+   if err := ops[Stopped](context.Background()); err != nil {
+      t.Fatalf("stop op: %v", err)
+   }
+   if _, err := os.Stat(ctrEgressTimeout); !os.IsNotExist(err) {
+      t.Fatalf("backstop should be removed after stop (stat err=%v)", err)
+   }
+   if got := order[len(order)-1]; got != "afterStop" {
+      t.Fatalf("last hook step = %q; want afterStop", got)
+   }
+}
+
+// TestCreateContainerOpsAfterStopOnAbsentContainer proves AfterStop still runs
+// when the stop attempt fails (container missing / lookup error).
+func TestCreateContainerOpsAfterStopOnAbsentContainer(t *testing.T) {
+   removeBackstopFiles()
+   t.Cleanup(removeBackstopFiles)
+   if err := writeBackstopSecs(600); err != nil { t.Fatalf("writeBackstopSecs: %v", err) }
+
+   f := newTestFactory(nil)
+   var afterStopCalled bool
+   hooks := StageHooks{
+      AfterStop: func(context.Context) error { afterStopCalled = true; removeBackstopFiles(); return nil },
+   }
+   lookupFunc := func(context.Context) (containerd.Container, error) {
+      return nil, fmt.Errorf("lookup failed")
+   }
+   ops := f.CreateContainerOps(StageScaleAndEgress, nil, lookupFunc, hooks)
+
+   if err := ops[Stopped](context.Background()); err == nil {
+      t.Fatal("stop op: expected lookup error, got nil")
+   }
+   if !afterStopCalled {
+      t.Fatal("AfterStop did not run after a failed stop attempt")
+   }
+   if _, err := os.Stat(ctrEgressTimeout); !os.IsNotExist(err) {
+      t.Fatalf("backstop should be removed even when stop failed (stat err=%v)", err)
+   }
+}
+
+// TestCreateContainerOpsBeforeStartSkippedWhenPreStopFails proves BeforeStart
+// is not invoked before the internal pre-start cleanup succeeds.
+func TestCreateContainerOpsBeforeStartSkippedWhenPreStopFails(t *testing.T) {
+   f := newTestFactory(nil)
+   var beforeStartCalled bool
+   hooks := StageHooks{
+      BeforeStart: func(context.Context) error { beforeStartCalled = true; return nil },
+   }
+   lookupFunc := func(context.Context) (containerd.Container, error) {
+      return nil, fmt.Errorf("lookup failed")
+   }
+   ops := f.CreateContainerOps(StageScaleAndEgress, nil, lookupFunc, hooks)
+
+   if err := ops[Running](context.Background()); err == nil {
+      t.Fatal("start op: expected pre-start cleanup error, got nil")
+   }
+   if beforeStartCalled {
+      t.Fatal("BeforeStart ran even though pre-start cleanup failed")
    }
 }

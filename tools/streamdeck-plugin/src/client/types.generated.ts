@@ -7,11 +7,18 @@ export type PathName  = "ingress0" | "normalized";
 export type StageName = "mediamtx" | "normalize" | "scale_and_egress" | "single_stage_egress";
 
 export interface StageStatus { desired: StageState; actual: StageState; }
+export type TimerState = "idle" | "armed" | "running" | "expired";
+export interface TimerStatus {
+   state: TimerState;
+   targetSec: number;
+   remainingSec: number;
+}
 export interface ControllerStatus {
    paths: Record<PathName, PathStatus>;
    stages: Record<StageName, StageStatus>;
+   timer: TimerStatus;
 }
 
 export const Stages = { MediaMTX: "mediamtx", Normalize: "normalize", ScaleAndEgress: "scale_and_egress", SingleStageEgress: "single_stage_egress" } as const;
-export type ControlComponent = "egress";
-export type ControlAction    = "start" | "stop";
+export type ControlComponent = "egress" | "timer";
+export type ControlAction    = "start" | "stop" | "arm" | "clear";

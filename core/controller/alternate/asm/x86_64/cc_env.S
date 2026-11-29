@@ -240,7 +240,7 @@ env_bool_false_False:
     .asciz "False"
 
 // ----------------------------------------------------------------------------
-// printEnvExample table (main.go:52-59).  46 entries, the FULL envSpec()
+// printEnvExample table (main.go:52-59).  47 entries, the FULL envSpec()
 // including the media/twitch/secrets vars the controller never parses.
 //  Entry (32 bytes):
 //    +0  group id     (1)  CC_GRP_*
@@ -255,7 +255,7 @@ env_bool_false_False:
 #define CC_GRP_MEDIA      2
 #define CC_GRP_TWITCH     3
 #define CC_GRP_SECRETS    4
-#define CC_ENV_EXAMPLE_COUNT 46
+#define CC_ENV_EXAMPLE_COUNT 47
 
     .macro ENV_EX_ENTRY group, comment, name, example
     .byte \group
@@ -278,6 +278,7 @@ env_example_table:
     ENV_EX_ENTRY CC_GRP_CONTROLLER, env_ex_c_ws_write, env_ex_n_ws_write, env_ex_e_ws_write
     ENV_EX_ENTRY CC_GRP_CONTROLLER, env_ex_c_actions_buf, env_ex_n_actions_buf, env_ex_e_actions_buf
     ENV_EX_ENTRY CC_GRP_CONTROLLER, env_ex_c_single_stage, env_ex_n_single_stage, env_ex_e_single_stage
+    ENV_EX_ENTRY CC_GRP_CONTROLLER, env_ex_c_stream_target_duration, env_ex_n_stream_target_duration, env_ex_e_stream_target_duration
     // -------------------------------------------------------- Stage containers
     ENV_EX_ENTRY CC_GRP_STAGE, 0, env_ex_n_mtx_cid, env_ex_e_mtx_cid
     ENV_EX_ENTRY CC_GRP_STAGE, 0, env_ex_n_mtx_sid, env_ex_e_mtx_sid
@@ -372,6 +373,8 @@ env_ex_n_actions_buf:
     .asciz "CONTROLLER_ACTIONS_BUFFER_SIZE"
 env_ex_n_single_stage:
     .asciz "ENABLE_SINGLE_STAGE_PIPELINE"
+env_ex_n_stream_target_duration:
+    .asciz "STREAM_TARGET_DURATION"
 env_ex_n_mtx_cid:
     .asciz "MEDIAMTX_CONTAINER_ID"
 env_ex_n_mtx_sid:
@@ -466,6 +469,8 @@ env_ex_e_actions_buf:
     .asciz "16"
 env_ex_e_single_stage:
     .asciz "false"
+env_ex_e_stream_target_duration:
+    .asciz "0s"
 env_ex_e_mtx_cid:
     .asciz "mediamtx"
 env_ex_e_mtx_sid:
@@ -558,6 +563,8 @@ env_ex_c_actions_buf:
     .asciz "buffered capacity of the actions channel (0-255)"
 env_ex_c_single_stage:
     .asciz "feature toggle to enable single_stage_egress"
+env_ex_c_stream_target_duration:
+    .asciz "optional default egress stream limit (Go duration; rounded up to whole seconds; 0s disables)"
 env_ex_c_ffmpeg_img:
     .asciz "shared by the normalize and scale_and_egress stages"
 env_ex_c_ffmpeg_nice:
@@ -596,14 +603,21 @@ env_ts_types_blob:
     .ascii "export type StageName = \"mediamtx\" | \"normalize\" | \"scale_and_egress\" | \"single_stage_egress\";\n"
     .ascii "\n"
     .ascii "export interface StageStatus { desired: StageState; actual: StageState; }\n"
+    .ascii "export type TimerState = \"idle\" | \"armed\" | \"running\" | \"expired\";\n"
+    .ascii "export interface TimerStatus {\n"
+    .ascii "   state: TimerState;\n"
+    .ascii "   targetSec: number;\n"
+    .ascii "   remainingSec: number;\n"
+    .ascii "}\n"
     .ascii "export interface ControllerStatus {\n"
     .ascii "   paths: Record<PathName, PathStatus>;\n"
     .ascii "   stages: Record<StageName, StageStatus>;\n"
+    .ascii "   timer: TimerStatus;\n"
     .ascii "}\n"
     .ascii "\n"
     .ascii "export const Stages = { MediaMTX: \"mediamtx\", Normalize: \"normalize\", ScaleAndEgress: \"scale_and_egress\", SingleStageEgress: \"single_stage_egress\" } as const;\n"
-    .ascii "export type ControlComponent = \"egress\";\n"
-    .asciz "export type ControlAction    = \"start\" | \"stop\";\n"
+    .ascii "export type ControlComponent = \"egress\" | \"timer\";\n"
+    .asciz "export type ControlAction    = \"start\" | \"stop\" | \"arm\" | \"clear\";\n"
 
 // ============================================================================
 // Typed parse helpers (module-local; preserve %rbx/%rbp/%r12-%r15; clobber

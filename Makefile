@@ -42,7 +42,7 @@ REPO_ENV := $(if $(STRIMSERVER_S3_BUCKET), \
 # the Bazel actions via --action_env.
 GIT_COMMIT ?= $(shell git rev-parse HEAD)
 
-.PHONY: prepare generate check-generated controller test-controller package package-arm64 package-all release \
+.PHONY: prepare generate check-generated controller test-controller test-controller-c package package-arm64 package-all release \
 	bump-version require-build-info check-no-twitch-key check-deps check-deps-json \
 	check-ffmpeg-dist-deps check-openssh-dist-deps \
 	publish-all publish-strimserver publish-iperf3 publish-streamdeck publish-ffmpeg-dist publish-openssh-dist
@@ -63,6 +63,18 @@ controller:
 
 test-controller:
 	bazel test $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //core/controller:all
+
+# Explicit C controller test labels (as opposed to test-controller's whole
+# //core/controller:all suite). Non-x86_64 hosts need qemu-user binfmt, as
+# noted at the top of this file.
+test-controller-c:
+	bazel test $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) \
+		//core/controller/c/core:controller_test \
+		//core/controller/c/core:spec_test \
+		//core/controller/c/http:http_lib_test \
+		//core/controller/c/containerd:containerd_client_test \
+		//core/controller/c/containerd:cdi_test \
+		//core/controller/c:codecs_roundtrip_test
 
 check-no-twitch-key:
 	bazel build $(REPO_ENV) //:check_no_twitch_key

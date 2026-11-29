@@ -97,14 +97,28 @@ typedef enum strim_stage_name {
 
 typedef enum strim_control_component {
     STRIM_COMPONENT_EGRESS = 0,  /* "egress" */
+    STRIM_COMPONENT_TIMER  = 1,  /* "timer"  */
     STRIM_COMPONENT_COUNT,
 } strim_control_component;
 
+/* start/stop keep their original wire values; arm/clear are appended after so
+ * an existing egress route is unaffected by the addition. */
 typedef enum strim_control_action {
     STRIM_ACTION_START = 0,      /* "start" */
     STRIM_ACTION_STOP  = 1,      /* "stop"  */
+    STRIM_ACTION_ARM   = 2,      /* "arm"   */
+    STRIM_ACTION_CLEAR = 3,      /* "clear" */
     STRIM_ACTION_COUNT,
 } strim_control_action;
+
+/* Timer states (design §5.2). Wire spellings are fixed. */
+typedef enum strim_timer_state {
+    STRIM_TIMER_IDLE    = 0,     /* "idle"    */
+    STRIM_TIMER_ARMED   = 1,     /* "armed"   */
+    STRIM_TIMER_RUNNING = 2,     /* "running" */
+    STRIM_TIMER_EXPIRED = 3,     /* "expired" */
+    STRIM_TIMER_STATE_COUNT,
+} strim_timer_state;
 
 /* Wire strings (exact JSON spellings; never change these without changing the
  * Go controller and the Stream Deck plugin's generated TS types). */
@@ -120,8 +134,19 @@ typedef enum strim_control_action {
 #define STRIM_STAGE_SCALE_AND_EGRESS_STR    "scale_and_egress"
 #define STRIM_STAGE_SINGLE_STAGE_EGRESS_STR "single_stage_egress"
 #define STRIM_COMPONENT_EGRESS_STR "egress"
+#define STRIM_COMPONENT_TIMER_STR  "timer"
 #define STRIM_ACTION_START_STR     "start"
 #define STRIM_ACTION_STOP_STR      "stop"
+#define STRIM_ACTION_ARM_STR       "arm"
+#define STRIM_ACTION_CLEAR_STR     "clear"
+#define STRIM_TIMER_IDLE_STR       "idle"
+#define STRIM_TIMER_ARMED_STR      "armed"
+#define STRIM_TIMER_RUNNING_STR    "running"
+#define STRIM_TIMER_EXPIRED_STR    "expired"
+
+/* In-container ffmpeg -t backstop file (design §8.2). Shared by the controller
+ * teardown cleanup and the egress start/stop hooks so there is one constant. */
+#define STRIM_EGRESS_TIMEOUT_PATH  "/tmp/strimserver-egress-timeout"
 
 /* Enum <-> wire-string helpers. strim_*_from_string returns -1 on an unknown
  * string; strim_*_to_string never returns NULL for a valid enum value. */
@@ -137,6 +162,8 @@ int  strim_control_component_from_string(const char *s, strim_control_component 
 const char *strim_control_component_to_string(strim_control_component v);
 int  strim_control_action_from_string(const char *s, strim_control_action *out);
 const char *strim_control_action_to_string(strim_control_action v);
+int  strim_timer_state_from_string(const char *s, strim_timer_state *out);
+const char *strim_timer_state_to_string(strim_timer_state v);
 
 /* =========================================================================
  * Controller data types (Go controller.go structs)
@@ -148,12 +175,23 @@ typedef struct strim_stage_status {
     strim_stage_state actual;
 } strim_stage_status;
 
+/* TimerStatus (Go TimerStatus) — the wire snapshot. remaining_sec is
+ * integer-truncated from integer milliseconds at snapshot time and is 0 when
+ * idle/expired; target_sec retains the expired target (0 when idle). */
+typedef struct strim_timer_status {
+    strim_timer_state state;
+    int64_t target_sec;
+    int64_t remaining_sec;
+} strim_timer_status;
+
 /* ControllerStatus — the object the HTTP lane serializes on /status and the
  * websocket lane pushes to subscribers. Fixed-size arrays (4 stages, 2 paths):
- * the JSON codec emits the "paths"/"stages" maps with exactly the Go keys. */
+ * the JSON codec emits the "paths"/"stages" maps with exactly the Go keys.
+ * `timer` is serialized AFTER `stages` (design §6.2). */
 typedef struct strim_controller_status {
     strim_path_status  paths[STRIM_PATH_NAME_COUNT];
     strim_stage_status stages[STRIM_STAGE_NAME_COUNT];
+    strim_timer_status timer;
 } strim_controller_status;
 
 /* PathEvent {path, status} — /event POST body. */
@@ -168,10 +206,13 @@ typedef struct strim_stage_event {
     strim_stage_state state;
 } strim_stage_event;
 
-/* ControlCommand {component, action} — /control POST body. */
+/* ControlCommand {component, action, durationSec} — /control POST body.
+ * duration_sec is 0 when the JSON member is missing/null; it never participates
+ * in route lookup (routes are keyed on (component, action) only). */
 typedef struct strim_control_command {
     strim_control_component component;
     strim_control_action    action;
+    int64_t                 duration_sec;
 } strim_control_command;
 
 /* Opaque controller handle. All state is owned by the implementation; the
@@ -306,7 +347,11 @@ typedef struct strim_controller_config {
     size_t                  n_path_routes;
     const strim_route      *control_routes;
     size_t                  n_control_routes;
-    int64_t               (*now_ms)(void);   /* NULL = wall clock */
+    /* Optional env-default egress stream limit, whole seconds in ms (0 = none).
+     * > 0 starts the controller `armed` and requires a valid {egress,start}/
+     * {egress,stop} route pair; a sub-second value is rejected. */
+    int64_t                 default_target_ms;
+    int64_t               (*now_ms)(void);   /* NULL = real monotonic clock */
     int64_t                 inflight_timeout_ms;
     size_t                  actions_buffer_size;
 } strim_controller_config;
@@ -364,7 +409,20 @@ void strim_controller_destroy(strim_controller *c);
 int strim_controller_submit_path_event(strim_controller *c,
                                        const strim_path_event *e);
 
-/* SubmitControl: /control handler. Applies the matching control route. */
+/* SubmitControl: /control handler. Applies the matching control route.
+ *
+ * Timer semantics (design §5; the model mirrors Go exactly):
+ *   - The `timer` component is handled BEFORE the stage-route lookup and
+ *     consumes no stage route. `arm` needs duration_sec in [1,604800];
+ *     `clear` is idempotent and ignores duration_sec.
+ *   - `{egress,start}` with duration_sec > 0 arms first, then applies the
+ *     start route; an arm failure leaves the route unapplied. A negative
+ *     duration_sec is a bad request. duration_sec on any other command is
+ *     ignored.
+ *   - A successful `{egress,stop}` clears the timer.
+ * The controller tracks `default_suppressed` internally (never on the wire):
+ * `clear` sets it so an automatic crash/restart TaskStart does not re-arm the
+ * env default; `arm`, an explicit egress start, and an egress stop clear it. */
 int strim_controller_submit_control(strim_controller *c,
                                     const strim_control_command *cmd);
 
@@ -377,6 +435,12 @@ int strim_controller_submit_stage_event(strim_controller *c,
  * Status()). The HTTP lane's /status handler calls this. */
 int strim_controller_submit_status(strim_controller *c,
                                    strim_controller_status *out);
+
+/* SubmitTimerRemaining: synchronously read the effective whole-second target
+ * used by the in-container backstop at egress start (design §8.2): running ->
+ * ceil(remaining), armed -> target, idle + unsuppressed default -> default,
+ * otherwise 0. Safe from op goroutines; returns 0 when the queue is closed. */
+int64_t strim_controller_submit_timer_remaining(strim_controller *c);
 
 /* SubmitAddListener / SubmitRemoveListener: register/unregister a status
  * listener (Go's SubmitAddListener/SubmitRemoveListener). The websocket lane
@@ -450,6 +514,10 @@ int strim_controller_handle_status(strim_controller *c,
 #define STRIM_CTRL_ERR_PREREQ    (-3) /* prerequisite rejected the transition */
 #define STRIM_CTRL_ERR_CLOSED    (-4) /* submit after Close                   */
 #define STRIM_CTRL_ERR_NOMEM     (-5) /* internal allocation failed           */
+/* Invalid client parameters (timer durationSec outside [1,604800], negative
+ * durationSec on egress start). The HTTP lane maps this to a 400 response; all
+ * other handler errors stay 500 (design §6.1). */
+#define STRIM_CTRL_ERR_BADREQUEST (-6)
 
 #ifdef __cplusplus
 }

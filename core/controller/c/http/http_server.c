@@ -858,6 +858,17 @@ static enum MHD_Result dispatch_post(struct strim_http_server *srv,
       return respond(srv, connection, MHD_HTTP_BAD_REQUEST,
                      "text/plain; charset=utf-8", 1, body, (size_t) bl, close);
     }
+    if (rc == STRIM_HTTP_ERR_BADREQUEST)
+    {
+      /* Go: errors.Is(err, errBadRequest) -> http.Error(w, err.Error(), 400). */
+      bl = snprintf(body, sizeof(body), "%s\n", err);
+      if (bl < 0)
+      {
+        bl = 0;
+      }
+      return respond(srv, connection, MHD_HTTP_BAD_REQUEST,
+                     "text/plain; charset=utf-8", 1, body, (size_t) bl, close);
+    }
     /* Go: http.Error(w, err.Error(), 500) — error text + trailing '\n'. */
     bl = (int) strlen(err);
     if (bl + 1 < (int) sizeof(err))

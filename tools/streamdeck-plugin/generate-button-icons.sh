@@ -30,6 +30,19 @@ cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/off.svg <<'EOF
 </svg>
 EOF
 
+# WARN — amber clock with red hub, on the same dark tile
+cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/warn.svg <<'EOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" width="72" height="72">
+  <rect width="72" height="72" rx="14" fill="#17171a"/>
+  <circle cx="36" cy="36" r="21" fill="none" stroke="#f5a623" stroke-width="5"/>
+  <g stroke="#f5a623" stroke-width="5" stroke-linecap="round">
+    <path d="M36 22 V36"/>
+    <path d="M36 36 L47 42"/>
+  </g>
+  <circle cx="36" cy="36" r="3.5" fill="#e01b24"/>
+</svg>
+EOF
+
 # Action-list icon (20x20 intent) — small tower
 cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/icon.svg <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" width="20" height="20">
@@ -68,7 +81,7 @@ EOF
 
 cd com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress
 
-for state in on off; do
+for state in on off warn; do
   rsvg-convert -w 72  -h 72  "$state.svg" -o "$state.png"
   rsvg-convert -w 144 -h 144 "$state.svg" -o "$state@2x.png"
 done

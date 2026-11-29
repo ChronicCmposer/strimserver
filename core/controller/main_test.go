@@ -77,3 +77,44 @@ func TestShortCommit(t *testing.T) {
       })
    }
 }
+
+// TestControlDurationSecJSONShapes covers the /control wire contract for
+// durationSec: missing/null/integer proceed, invalid parameters return 400 (via
+// errBadRequest or a JSON decode error), and unknown actions stay 500.
+func TestControlDurationSecJSONShapes(t *testing.T) {
+   cases := []struct {
+      name string
+      body string
+      want int
+   }{
+      {"egress start missing", `{"component":"egress","action":"start"}`, http.StatusNoContent},
+      {"egress start null", `{"component":"egress","action":"start","durationSec":null}`, http.StatusNoContent},
+      {"egress start integer", `{"component":"egress","action":"start","durationSec":600}`, http.StatusNoContent},
+      {"egress start negative", `{"component":"egress","action":"start","durationSec":-1}`, http.StatusBadRequest},
+      {"timer arm integer", `{"component":"timer","action":"arm","durationSec":7200}`, http.StatusNoContent},
+      {"timer arm zero", `{"component":"timer","action":"arm","durationSec":0}`, http.StatusBadRequest},
+      {"timer arm negative", `{"component":"timer","action":"arm","durationSec":-1}`, http.StatusBadRequest},
+      {"timer arm float", `{"component":"timer","action":"arm","durationSec":7200.0}`, http.StatusBadRequest},
+      {"timer arm string", `{"component":"timer","action":"arm","durationSec":"7200"}`, http.StatusBadRequest},
+      {"timer arm huge", `{"component":"timer","action":"arm","durationSec":99999999999999999999}`, http.StatusBadRequest},
+      {"timer clear", `{"component":"timer","action":"clear"}`, http.StatusNoContent},
+      {"unknown timer action", `{"component":"timer","action":"bogus"}`, http.StatusInternalServerError},
+   }
+
+   for _, tc := range cases {
+      t.Run(tc.name, func(t *testing.T) {
+         f := newTimerFixture(t, 0)
+         go f.c.Run()
+         defer f.c.Close()
+
+         handler := postJSON(f.c, (*Controller).SubmitControl)
+         rec := httptest.NewRecorder()
+         req := httptest.NewRequest(http.MethodPost, "/control", strings.NewReader(tc.body))
+         handler.ServeHTTP(rec, req)
+
+         if rec.Code != tc.want {
+            t.Fatalf("POST %s -> %d; want %d (body %q)", tc.body, rec.Code, tc.want, rec.Body.String())
+         }
+      })
+   }
+}

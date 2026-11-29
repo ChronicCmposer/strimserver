@@ -6,7 +6,7 @@
   "packageManager": "pnpm@12.23.0",
   "scripts": {
     "build": "rollup -c",
-    "test": "node --test src/client/version.test.ts",
+    "test": "node --test src/client/version.test.ts src/client/timer.test.ts",
     "watch": "rollup -c -w"
   },
   "engines": {
