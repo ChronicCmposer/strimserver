@@ -40,7 +40,7 @@ const (
 
 	// valuesTrackedTotal is the fixture's tracked_now total; a non-vacuous run
 	// must verify exactly this many rows.
-	valuesTrackedTotal = 93
+	valuesTrackedTotal = 115
 )
 
 // TestExtractionValuesMatchFixture is the GREEN value oracle: it runs the live
@@ -72,6 +72,8 @@ func TestExtractionValuesMatchFixture(t *testing.T) {
 	// last-wins, so a (file,name) with several values keeps them all.
 	moduleDeps, _ := extractorimpl.ExtractModuleBazel(root)
 	appendDeps(got, moduleDeps)
+	cudaDeps, _ := extractorimpl.ExtractCudaManifestPins(root)
+	appendDeps(got, cudaDeps)
 	toolchainDeps, _ := extractorimpl.ExtractToolchains(root)
 	appendDeps(got, toolchainDeps)
 	goModDeps, _ := extractorimpl.ExtractGoMod(root)
@@ -90,7 +92,7 @@ func TestExtractionValuesMatchFixture(t *testing.T) {
 		t.Fatalf("read %s: %v", valuesModuleFile, err)
 	}
 	injectHTTPFiles(got, string(moduleBazel))
-	injectTrackedIntegrity(got, doc, moduleDeps)
+	injectTrackedIntegrity(got, doc, append(moduleDeps, cudaDeps...))
 	if err := injectPackageJSON(got, root); err != nil {
 		t.Fatalf("package.json adapter: %v", err)
 	}

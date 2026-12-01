@@ -8,15 +8,15 @@ import (
 	"strimserver-check-deps/common"
 )
 
-// TestNormalizeLibwebsocketsTag pins libwebsockets's "v5.0.0" tag convention.
+// TestNormalizeLibwebsocketsTag pins libwebsockets's "v5.1.0" tag convention.
 func TestNormalizeLibwebsocketsTag(t *testing.T) {
 	cases := []struct {
 		tag     string
 		want    string
 		wantErr bool
 	}{
-		{"v5.0.0", "5.0.0", false},
-		{"5.0.0", "5.0.0", false},
+		{"v5.1.0", "5.1.0", false},
+		{"5.1.0", "5.1.0", false},
 		{"v", "", true},
 		{"", "", true},
 	}
@@ -39,13 +39,13 @@ func TestNormalizeLibwebsocketsTag(t *testing.T) {
 }
 
 func TestParseLibwebsocketsRelease(t *testing.T) {
-	const release = `{"tag_name": "v5.0.0", "published_at": "2025-11-01T00:00:00Z"}`
+	const release = `{"tag_name": "v5.1.0", "published_at": "2025-11-01T00:00:00Z"}`
 	vi, err := parseLibwebsocketsRelease([]byte(release))
 	if err != nil {
 		t.Fatalf("parseLibwebsocketsRelease: %v", err)
 	}
-	if vi.Version != "5.0.0" {
-		t.Errorf("parseLibwebsocketsRelease version = %q, want 5.0.0", vi.Version)
+	if vi.Version != "5.1.0" {
+		t.Errorf("parseLibwebsocketsRelease version = %q, want 5.1.0", vi.Version)
 	}
 }
 
@@ -58,16 +58,16 @@ func TestLibwebsocketsResolveHostRewrite(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Write([]byte(`{"tag_name":"v5.0.0","published_at":"2025-11-01T00:00:00Z"}`))
+		w.Write([]byte(`{"tag_name":"v5.1.0","published_at":"2025-11-01T00:00:00Z"}`))
 	}))
 	defer ts.Close()
 
 	f := newResolversTestFetcher(ts)
-	vi := LibwebsocketsResolve(f)(common.Dependency{Category: common.CategoryToolBinary, Name: "libwebsockets", Version: "5.0.0"})
+	vi := LibwebsocketsResolve(f)(common.Dependency{Category: common.CategoryToolBinary, Name: "libwebsockets", Version: "5.1.0"})
 	if vi.Err != nil {
 		t.Fatalf("LibwebsocketsResolve: %v", vi.Err)
 	}
-	if vi.Version != "5.0.0" {
-		t.Errorf("LibwebsocketsResolve version = %q, want 5.0.0", vi.Version)
+	if vi.Version != "5.1.0" {
+		t.Errorf("LibwebsocketsResolve version = %q, want 5.1.0", vi.Version)
 	}
 }

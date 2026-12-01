@@ -339,7 +339,11 @@ extra `timer` field, and the current plugin treats a missing
 | Go toolchain | `go 1.27.4` (rules_go `go_sdk` from `core/controller/go.mod`) | Controller build and test targets |
 | [Bazel](https://bazel.build) | `9.3.3` (pinned in `.bazelversion`; launched via Bazelisk) | Build system for every target; downloads the pinned Go, Node.js, and other toolchains |
 | [MediaMTX](https://github.com/bluenviron/mediamtx) | `v1.21.4`, Linux amd64 release tarball (`@mediamtx_dist` http_archive) | SRT ingest, RTSP routing, Unix MPEG-TS source, recording hooks, and process hooks |
-| `libfdk-aac` | `libfdk-aac2t64` (Debian trixie package from `@trixie`) | AAC encode support through FFmpeg (`libfdk-aac.so.2` in the ffmpeg image) |
+| Vendored SRT | `1.5.7` (`@libsrt` `http_archive`, sha256 `017cd1e4…`) | Vendored for the ARM C controller's `third_party` layer (phase-3a gate); not yet linked by a `core/` target |
+| Vendored FDK AAC | `3.0.0` (`@libfdk_aac` `http_archive`, sha256 `8538ea8f…`) | Vendored for the ARM C controller's `third_party` layer (phase-3a gate); not yet linked by a `core/` target |
+| Vendored nv-codec-headers | `n13.1.15.0` (`@nv_codec_headers` `http_archive`, sha256 `2255bc74…`) | FFmpeg NVENC/NVDEC/ffnvcodec headers for the out-of-band FFmpeg build; not linked by a `core/` target |
+| Vendored libav | `1a748fe` (`@libav` commit archive, sha256 `519e42c1…`) | FFmpeg `libav*` family (avutil/avcodec/avformat/avfilter/swresample/swscale) vendored for the ARM C controller's `third_party` layer (phase-3a gate); not linked by a `core/` target |
+| `libfdk-aac` | `libfdk-aac2t64` (Debian trixie package from `@trixie`) | AAC encode support through FFmpeg (`libfdk-aac.so.2` in the ffmpeg image); distinct from the vendored `@libfdk_aac` build above |
 | busybox / `gettext-base` (`envsubst`) | Debian trixie packages from `@trixie` | Shell + tools for the scratch ffmpeg runtime image |
 | iperf3 | `3.19.1-r1` `.apk` (`@iperf3_apk` http_file) on alpine `3.23.3` (digest-pinned `@alpine_linux_amd64` oci.pull) | Optional bandwidth-test image |
 | Node.js | `26.13.1` (from `tools/streamdeck-plugin/.nvmrc` via rules_nodejs `node_version_from_nvmrc`) | Stream Deck plugin build |

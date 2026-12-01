@@ -1,0 +1,25 @@
+NVIDIA CUDA Toolkit redistributables
+====================================
+
+These are prebuilt NVIDIA CUDA Toolkit redistributable components. In this
+repository they are a pinned provenance/audit surface: inert archive contents,
+not a runnable CUDA toolchain or a merged CUDA_HOME. The actual merge into one
+tree is done out of band by tools/ffmpeg-dist/build.sh, which reads the
+manifest itself and references no Bazel label.
+
+  cuda_nvcc    nvcc, ptxas, nvlink, cudafe++, fatbinary, bin2c
+  cuda_cudart  CUDA runtime headers, static/shared runtime libraries
+  cuda_crt     shared crt/ headers (host_config.h et al)
+  libnvvm      NVVM compiler shared library, cicc, libdevice.10.bc
+
+Release:          13.5.0 (CUDA redistrib manifest release_label)
+Component builds: 13.5.37
+Manifest:         https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.5.0.json
+SHA256 (manifest): 401529e951b845788177f999c0756c520c4d0db1cd4cd05c0a295e331884b596
+
+License:           NVIDIA CUDA Toolkit End User License Agreement (EULA)
+
+The committed third_party/cuda/LICENSE is the authoritative NVIDIA CUDA
+Toolkit EULA covering all four components; it is byte-identical to the LICENSE
+file shipped at the root of each fetched component archive. Redistribution of
+these components is governed by that EULA.

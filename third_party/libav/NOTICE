@@ -1,0 +1,41 @@
+libav (FFmpeg libav* family at commit 1a748fe)
+=============================================
+
+Upstream project : FFmpeg
+Pinned version   : commit 1a748fe2cd43e3ead22fafb1b5b7d77f153898a8
+Source archive   : https://github.com/FFmpeg/FFmpeg/archive/1a748fe2cd43e3ead22fafb1b5b7d77f153898a8.tar.gz
+SHA-256          : 519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477
+Pinned commit    : 1a748fe2cd43e3ead22fafb1b5b7d77f153898a8
+Bazel repo       : @libav
+Source directory : third_party/libav
+
+License posture
+---------------
+FFmpeg's core libavutil/libavcodec/libavformat/libavfilter/libswresample/
+libswscale sources are licensed under the GNU Lesser General Public License,
+version 2.1 or later. The upstream license texts are committed verbatim next
+to this NOTICE:
+
+    COPYING.LGPLv2.1
+    COPYING.LGPLv3
+
+A few individual files/optional components carry other licenses; only the
+minimal component set below is compiled here. One small build patch is
+applied (third_party/libav/patches/): an fdk-aac include-path adaptation for
+the vendored header layout. The pinned commit already contains the NVENC SDK
+13.1 counting-type compatibility change, so no nvenc source patch is used.
+
+NONFREE / libfdk_aac posture
+----------------------------
+This build reproduces tools/ffmpeg-dist/build.sh's configure contract, which
+enables --enable-nonfree and --enable-libfdk_aac. Enabling the Fraunhofer FDK
+AAC library via FFmpeg's libfdk_aac wrapper makes the combined FFmpeg work
+"nonfree and unredistributable" under FFmpeg's own license classification
+(configure prints: License: nonfree and unredistributable). The FDK AAC
+component itself is covered by its own Fraunhofer license; see
+third_party/libfdk_aac/NOTICE.
+
+No GPL components are enabled (no --enable-gpl). CUDA/NVENC/NVDEC headers come
+from @nv_codec_headers (MIT); the CUDA redistributables are used only as
+build-host tooling under NVIDIA's EULA and are not linked into the libraries
+(NVENC/NVDEC/CUVID are dlopen'ed at runtime).

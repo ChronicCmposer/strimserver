@@ -8,7 +8,8 @@ import (
 )
 
 // repoRuleFixture mirrors the MODULE.bazel repo-rule shapes the spec table must
-// handle: tarball_strip_symlinks (version from strip_prefix), deb_extract
+// handle: tarball_strip_symlinks (version from the explicit version attr, with
+// strip_prefix/url fallbacks), deb_extract
 // (Debian version from the .deb filename), amd64_sysroot (three url+sha pairs in
 // one call), apt.install (a comment-laced package list), s3_http_archive /
 // s3_http_file (self-published, sha-only), and the qemu_x86_64 use_repo_rule
@@ -19,9 +20,10 @@ tarball_strip_symlinks(
     build_file_content = """
 filegroup(name = "x", srcs = glob(["**/*"]))
 """,
-    sha256 = "f853c6582101cfcee3a5a9e28ae92ab19d9735c5f31f0bb2e9794b5106123962",
-    strip_prefix = "libwebsockets-5.0.0",
-    url = "https://github.com/warmcat/libwebsockets/archive/refs/tags/v5.0.0.tar.gz",
+    sha256 = "22d44a6440c424388e8a52aaf433cb519c631802d8f146e53eb346520c07376d",
+    strip_prefix = "libwebsockets-ded49e2feb7e159b0aecfd983172614516935b5f",
+    url = "https://github.com/warmcat/libwebsockets/archive/ded49e2feb7e159b0aecfd983172614516935b5f.tar.gz",
+    version = "5.1.0",
 )
 
 deb_extract(
@@ -153,7 +155,7 @@ func TestParseRepoRulesSpecTable(t *testing.T) {
 		version  string
 		role     string
 	}{
-		{common.CategoryToolBinary, "libwebsockets", "5.0.0", ""},
+		{common.CategoryToolBinary, "libwebsockets", "5.1.0", ""},
 		{common.CategoryToolBinary, "libprotobuf_dev_arm64", "3.21.12-11+deb13u1", ""},
 		{common.CategoryToolchain, "amd64_sysroot:libc6", "2.41-11cross1", ""},
 		{common.CategoryToolchain, "amd64_sysroot:libgcc", "14.2.0-19cross1", ""},

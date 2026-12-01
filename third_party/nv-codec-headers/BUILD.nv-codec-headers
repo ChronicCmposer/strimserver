@@ -1,0 +1,33 @@
+# Overlaid BUILD for the FFmpeg/nv-codec-headers repo (applied as BUILD.bazel
+# inside the fetched @nv_codec_headers repository).
+#
+# nv-codec-headers is headers-only: it ships the ffnvcodec headers (NVENC,
+# NVDEC, CUDA dynlink shims) that FFmpeg's --enable-nvenc/--enable-nvdec
+# configure checks consume. There is no compiled source and no runtime; this
+# target only exposes the headers and their include root.
+#
+# Deliberately arch-neutral: no target_compatible_with here. The out-of-band
+# FFmpeg pipeline (tools/ffmpeg-dist/build.sh) consumes these headers on both
+# amd64 and arm64. This is the documented exception to the "everything in
+# third_party is arm64-only" Phase-3a framing.
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# Header-only library. `includes = ["include"]` puts the archive's include/
+# directory on consumers' -I path so they write <ffnvcodec/nvEncodeAPI.h>,
+# matching how FFmpeg's own configure probes for the headers.
+cc_library(
+    name = "ffnvcodec",
+    hdrs = glob(["include/ffnvcodec/*.h"]),
+    includes = ["include"],
+)
+
+# Concrete header files for exec-config actions (the scale_cuda PTX codegen
+# sandbox) that need the ffnvcodec headers as declared inputs, not just through
+# the cc_library's CcInfo.
+filegroup(
+    name = "ffnvcodec_files",
+    srcs = glob(["include/**"]),
+)

@@ -14,6 +14,15 @@
 #   //third_party/containerd-api:codecs       generated containerd codecs
 #   //third_party/containerd-api:codegen      regeneration genrule (run
 #                                             //third_party/containerd-api:write_codecs)
+#   //third_party/containerd-api:codecs_roundtrip_test
+#                                             codec roundtrip test
+#   //third_party/libfdk_aac:libfdk_aac       static Fraunhofer FDK AAC library
+#   //third_party/libfdk_aac:fdk_aac_smoke_test
+#                                             encoder/decoder roundtrip test
+#   //third_party/libav:libav                 static FFmpeg libav* family
+#   //third_party/libav:libav_smoke_test      version/registry/parse test
+#   //third_party/libsrt:libsrt               static SRT media transport library
+#   //third_party/libsrt:srt_smoke_test       startup/version + encrypted loopback test
 #   //third_party/libwebsockets:libwebsockets_static
 #                                             server-only static libwebsockets.a
 #   //third_party/libwebsockets:lws_smoke_test
@@ -30,8 +39,13 @@ filegroup(
     name = "phase3a_gate",
     srcs = [
         "//third_party/containerd-api:codecs",
+        # Fraunhofer FDK AAC static library (classic cpp/ only).
+        "//third_party/libfdk_aac:libfdk_aac",
+        # FFmpeg 8.1 libav* family (static, pure C, per-arch configure trees).
+        "//third_party/libav:libav",
+        # SRT media transport static library (mbedTLS crypto backend).
+        "//third_party/libsrt:libsrt",
         "//third_party/libwebsockets:libwebsockets_static",
-        "//third_party/libwebsockets:lws_server",
         "//third_party/protobuf-c:runtime",
         "//third_party/protobuf-c:protoc_gen_c",
     ],
@@ -42,6 +56,12 @@ test_suite(
     name = "phase3a_tests",
     tests = [
         "//third_party/containerd-api:codecs_roundtrip_test",
+        # FDK AAC encoder/decoder roundtrip smoke test.
+        "//third_party/libfdk_aac:fdk_aac_smoke_test",
+        # FFmpeg libav* version/registry/parse smoke test.
+        "//third_party/libav:libav_smoke_test",
+        # SRT startup/version + encrypted loopback smoke test.
+        "//third_party/libsrt:srt_smoke_test",
         "//third_party/libwebsockets:lws_smoke_test",
     ],
     target_compatible_with = ["@platforms//cpu:aarch64"],

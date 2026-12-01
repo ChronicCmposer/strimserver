@@ -1,50 +1,201 @@
-# BUILD file for the @libwebsockets external repo (v5.0.0 source tree).
-# The whole tree is consumed by the cmake genrule in
-# //third_party/libwebsockets:BUILD.bazel; this file just exposes it.
+# BUILD file for the fetched @libwebsockets external repo (v5.1.0 source
+# tree), supplied by the tarball_strip_symlinks `build_file` attribute in
+# MODULE.bazel. It exposes the source filegroups and header libraries the
+# in-repo //third_party/libwebsockets package compiles against; it is not a
+# Bazel package of the main repository.
 
-# The upstream archive ships a self-referential symlink under
-# minimal-examples/ that loops back to the repo root, so a whole-tree glob is
-# impossible. The cmake build only needs the core library tree, so glob
-# precisely: everything except minimal-examples/, test-apps/, and contrib/
-# (which contains the looping esp32 example).
-# The upstream archive ships self-referential `libwebsockets` symlinks under
-# minimal-examples/embedded/ that loop back to the repo root, so a whole-tree
-# glob is impossible at analysis time. The genrule strips them from a copied
-# tree before cmake runs; here we glob only the directories the build needs
-# and exclude top-level directories entirely (the genrule copies files with
-# `cp -r`, so directory entries would drag the looping examples along).
+load("@rules_cc//cc:defs.bzl", "cc_library")
 filegroup(
     name = "srcs",
     srcs = glob(
-        [
-            "cmake/**",
-            "include/**",
-            "lib/**",
-            "lwsws/**",
-            "assets/**",
-            "doc-assets/**",
-            "contrib/**",
-            "*.txt",
-            "*.md",
-            "Kconfig",
-            "Makefile.projbuild",
-            "component.mk",
-            "libwebsockets.dox",
-            "lgtm.yml",
-            "bug_report.md",
-            "AGENTS.md",
-            "changelog",
-            "LICENSE",
-        ],
-        allow_empty = False,
+        ["**/*"],
+        exclude = [".github/**", ".gitignore", ".gitmodules", ".clangd", ".gitattributes"],
     ),
     visibility = ["//visibility:public"],
 )
-
-# A single known file so genrules can compute the source root with a dirname
-# chain instead of $(location) on the multi-file filegroup.
 filegroup(
     name = "root_anchor",
     srcs = ["CMakeLists.txt"],
+    visibility = ["//visibility:public"],
+)
+# The vendored public headers (libwebsockets.h + libwebsockets/*.h). Compile
+# consumers with -I<this repo>/include so `#include <libwebsockets.h>` works.
+cc_library(
+    name = "include",
+    hdrs = glob(["include/**/*.h"]),
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+# The 93 non-sansio core-library .c sources the control-plane build compiles.
+# Together with the 16 lib/sansio sources in the next filegroup
+# (libwebsockets_sansio_sources) that is the exact 109-file set taken from
+# upstream v5.1 cmake's compile_commands.json for the same feature set (static
+# only, no SSL/HTTP2/zlib/client, H1+WS roles) — the old v5.0 cmake genrule's
+# list, reorganized by upstream into lib/io + lib/sansio and extended with the
+# new misc/system sources. Listed explicitly rather than globbed because the
+# whole-tree glob would pull feature-gated sources the config disables (ssl,
+# client, mqtt, h2/h3, secure-streams, ...). Compiled by the target-platform
+# C++ toolchain via //third_party/libwebsockets.
+filegroup(
+    name = "libwebsockets_sources",
+    srcs = [
+        "lib/core-net/address.c",
+        "lib/core-net/async-queue.c",
+        "lib/core-net/proxy-v2.c",
+        "lib/core-net/roles.c",
+        "lib/core-net/sorted-usec-list.c",
+        "lib/core-net/txpacer.c",
+        "lib/core-net/wol.c",
+        "lib/core-net/wsi-timeout.c",
+        "lib/core/adapt.c",
+        "lib/core/alloc.c",
+        "lib/core/buflist.c",
+        "lib/core/context.c",
+        "lib/core/flow.c",
+        "lib/core/fragbuf.c",
+        "lib/core/libwebsockets.c",
+        "lib/core/logs.c",
+        "lib/core/lws_dll2.c",
+        "lib/core/lws_map.c",
+        "lib/core/region.c",
+        "lib/core/vfs.c",
+        "lib/event-libs/poll/poll.c",
+        "lib/io/adopt.c",
+        "lib/io/lejp-conf.c",
+        "lib/io/listen/ops-listen.c",
+        "lib/io/netlink/ops-netlink.c",
+        "lib/io/network.c",
+        "lib/io/output.c",
+        "lib/io/peer-stack.c",
+        "lib/io/pipe/ops-pipe.c",
+        "lib/io/pollfd.c",
+        "lib/io/raw-file/ops-raw-file.c",
+        "lib/io/roles.c",
+        "lib/io/route.c",
+        "lib/io/service.c",
+        "lib/io/sorted-usec-list.c",
+        "lib/io/vhost.c",
+        "lib/misc/base64-decode.c",
+        "lib/misc/cache-ttl/blob.c",
+        "lib/misc/cache-ttl/file.c",
+        "lib/misc/cache-ttl/heap.c",
+        "lib/misc/cache-ttl/lws-cache-ttl.c",
+        "lib/misc/dir-notify/dir-notify.c",
+        "lib/misc/dir.c",
+        "lib/misc/diskcache.c",
+        "lib/misc/dlo/dlo-font-mcufont.c",
+        "lib/misc/dlo/dlo-gif.c",
+        "lib/misc/dlo/dlo-hit.c",
+        "lib/misc/dlo/dlo-jpeg.c",
+        "lib/misc/dlo/dlo-png.c",
+        "lib/misc/dlo/dlo-rect.c",
+        "lib/misc/dlo/dlo-svg.c",
+        "lib/misc/dlo/dlo-text.c",
+        "lib/misc/dlo/dlo.c",
+        "lib/misc/gif.c",
+        "lib/misc/hl-c.c",
+        "lib/misc/hl-diff.c",
+        "lib/misc/hl-html.c",
+        "lib/misc/hl.c",
+        "lib/misc/jpeg.c",
+        "lib/misc/jrpc/jrpc.c",
+        "lib/misc/lejp.c",
+        "lib/misc/lws-crc32.c",
+        "lib/misc/lws-ring.c",
+        "lib/misc/lwsac/cached-file.c",
+        "lib/misc/lwsac/lwsac.c",
+        "lib/misc/md-html.c",
+        "lib/misc/md.c",
+        "lib/misc/prng.c",
+        "lib/misc/sha-1.c",
+        "lib/misc/svg-raster.c",
+        "lib/misc/svg.c",
+        "lib/misc/upng-gzip.c",
+        "lib/misc/upng.c",
+        "lib/plat/unix/unix-caps.c",
+        "lib/plat/unix/unix-fds.c",
+        "lib/plat/unix/unix-file.c",
+        "lib/plat/unix/unix-init.c",
+        "lib/plat/unix/unix-misc.c",
+        "lib/plat/unix/unix-pipe.c",
+        "lib/plat/unix/unix-resolv.c",
+        "lib/plat/unix/unix-service.c",
+        "lib/plat/unix/unix-sockets.c",
+        "lib/plat/unix/unix-spawn-tree.c",
+        "lib/plat/unix/unix-spawn.c",
+        "lib/plat/unix/unix-sysinfo.c",
+        "lib/system/async-dns/async-dns-direct.c",
+        "lib/system/async-dns/async-dns-parse.c",
+        "lib/system/async-dns/async-dns.c",
+        "lib/system/policy.c",
+        "lib/system/smd/smd.c",
+        "lib/system/stdin.c",
+        "lib/system/sysinfo/sysinfo.c",
+        "lib/system/system.c",
+    ],
+    visibility = ["//visibility:public"],
+)
+# The lib/sansio half of the v5.1 source set. Upstream compiles every source
+# under lib/sansio with LWS_SANSIO_CHECK (it hides IO's private prototypes so
+# a sansIO call past the seam fails to build); //third_party/libwebsockets
+# therefore compiles this filegroup in its own cc_library with that define.
+filegroup(
+    name = "libwebsockets_sansio_sources",
+    srcs = [
+        "lib/sansio/close.c",
+        "lib/sansio/dummy-callback.c",
+        "lib/sansio/h1/ops-h1.c",
+        "lib/sansio/http/date.c",
+        "lib/sansio/http/header.c",
+        "lib/sansio/http/parsers.c",
+        "lib/sansio/http/server/lws-spa.c",
+        "lib/sansio/http/server/server.c",
+        "lib/sansio/output.c",
+        "lib/sansio/raw-skt/ops-raw-skt.c",
+        "lib/sansio/state.c",
+        "lib/sansio/vhost.c",
+        "lib/sansio/ws/ops-ws.c",
+        "lib/sansio/ws/server-ws.c",
+        "lib/sansio/wsi-state.c",
+        "lib/sansio/wsi.c",
+    ],
+    visibility = ["//visibility:public"],
+)
+# The vendored internal headers (lib/**/*.h) with the -I dirs the sources
+# quote/include (mirrors the cmake C_INCLUDES list). Exposed as a cc_library
+# so the target-platform compile in //third_party/libwebsockets can resolve
+# `#include "private-lib-core.h"` etc. without staging the sources.
+cc_library(
+    name = "libwebsockets_internal_headers",
+    hdrs = glob(["lib/**/*.h"]),
+    includes = [
+        "lib",
+        "lib/core",
+        "lib/core-net",
+        "lib/event-libs",
+        "lib/event-libs/poll",
+        "lib/io",
+        "lib/io/listen",
+        "lib/io/netlink",
+        "lib/io/pipe",
+        "lib/io/raw-file",
+        "lib/media",
+        "lib/misc",
+        "lib/plat/unix",
+        "lib/sansio",
+        "lib/sansio/h1",
+        "lib/sansio/http",
+        "lib/sansio/http/compression",
+        "lib/sansio/http/server",
+        "lib/sansio/raw-skt",
+        "lib/sansio/ws",
+        "lib/secure-streams/serialized/client",
+        "lib/system",
+        "lib/system/async-dns",
+        "lib/system/dnssec-crypto",
+        "lib/system/metrics",
+        "lib/system/smd",
+        "lib/system/sysinfo",
+    ],
     visibility = ["//visibility:public"],
 )

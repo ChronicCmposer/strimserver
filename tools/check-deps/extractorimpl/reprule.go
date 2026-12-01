@@ -239,7 +239,7 @@ var repoRuleSpecs = []repoRuleSpec{
 		ruleName:     "tarball_strip_symlinks",
 		category:     common.CategoryToolBinary,
 		nameAttr:     "name",
-		versionAttrs: []string{"strip_prefix", "url"},
+		versionAttrs: []string{"version", "strip_prefix", "url"},
 		versionRe:    semverCaptureRe,
 		shaAttr:      "sha256",
 		sourceAttr:   "url",

@@ -1,0 +1,145 @@
+# In-repo package for the NVIDIA CUDA Toolkit redistributable archives
+# (cuda_nvcc, cuda_cudart, cuda_crt, libnvvm). The archives are fetched as
+# per-arch repos by the cuda_redist module extension from third_party/cuda/
+# manifest.json and described by the overlay BUILD.<component> files; this
+# package exposes one stable label per component plus the header-only compile
+# check.
+#
+# This package is a PINNED PROVENANCE / AUDIT SURFACE, not a runnable CUDA
+# toolchain or a merged CUDA_HOME. The archives are inert blobs split across
+# four separate repos: bin/nvcc.profile expects TOP/nvvm and TOP/lib next to
+# bin/, but nvvm/ lives in @libnvvm_linux_* and lib/ in @cuda_cudart_linux_*,
+# so no Bazel target here exposes a single working TOP directory. The actual
+# merge into one tree is done out of band by tools/ffmpeg-dist/build.sh, which
+# reads the manifest itself and references none of these labels. Nothing here
+# is compiled into or linked against the shipped controller, and no target is
+# added to //third_party:phase3a_gate or //third_party:phase3a_tests.
+#
+# Arch selection: the select()s below key on the TARGET arch config_settings,
+# which is correct for the default host build and the repo's --config=amd64 /
+# --config=arm64 target configs (this host is aarch64, so the default is
+# linux-sbsa). These archives are host tools; under a cross-target config a
+# genrule `tools` dependency would undergo an exec transition while a normal
+# dependency picks the target arch. That distinction is latent because this
+# package is scoped to a pin/audit surface with no Bazel execution consumer, so
+# it is documented here rather than wired (no exec-config select is added).
+
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load(":per_arch.bzl", "per_arch")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "BUILD.cuda_nvcc",
+    "BUILD.cuda_cudart",
+    "BUILD.cuda_crt",
+    "BUILD.libnvvm",
+    "pin.json",
+    "manifest.json",
+    "LICENSE",
+    "NOTICE",
+])
+
+# The redistributable glibc binaries are Linux-only. Every cc target in this
+# package carries this guard so a musl/zig target cannot depend on and link
+# them and fail far from the cause.
+_LINUX_ONLY = ["@platforms//os:linux"]
+
+# per_arch (from per_arch.bzl) builds the per-arch select() shared by every
+# component below: amd on amd64 targets, arm otherwise (including the default
+# sbsa host).
+
+# Inert pinned nvcc archive contents (bin/ + include/). A filegroup, not a cc
+# target: these are binaries that would run on a build host if a merged tree
+# were assembled, never compiled or linked by Bazel. See the package comment:
+# this is not a runnable toolchain.
+filegroup(
+    name = "cuda_nvcc",
+    srcs = per_arch(
+        ["@cuda_nvcc_linux_x86_64//:nvcc_files"],
+        ["@cuda_nvcc_linux_sbsa//:nvcc_files"],
+    ),
+)
+
+# Stable, composed CUDA runtime: depends on BOTH the cudart headers and the
+# shared crt/ headers, so <cuda_runtime.h> (which includes "crt/host_config.h")
+# compiles through this one label. This is the label a consumer should use.
+cc_library(
+    name = "cuda_cudart",
+    target_compatible_with = _LINUX_ONLY,
+    deps = per_arch(
+        [
+            "@cuda_cudart_linux_x86_64//:cudart_headers",
+            "@cuda_crt_linux_x86_64//:crt",
+        ],
+        [
+            "@cuda_cudart_linux_sbsa//:cudart_headers",
+            "@cuda_crt_linux_sbsa//:crt",
+        ],
+    ),
+)
+
+# The same composed runtime plus the prebuilt glibc runtime archives, for a
+# consumer that actually links libcudart. Not used by the smoke test.
+cc_library(
+    name = "cuda_cudart_libs",
+    target_compatible_with = _LINUX_ONLY,
+    deps = per_arch(
+        [
+            "@cuda_cudart_linux_x86_64//:cudart",
+            "@cuda_crt_linux_x86_64//:crt",
+        ],
+        [
+            "@cuda_cudart_linux_sbsa//:cudart",
+            "@cuda_crt_linux_sbsa//:crt",
+        ],
+    ),
+)
+
+# Header-only shared crt/ headers (<crt/host_config.h> et al). cuda_cudart
+# already composes this; the label is exposed for direct inclusion.
+cc_library(
+    name = "cuda_crt",
+    target_compatible_with = _LINUX_ONLY,
+    deps = per_arch(
+        ["@cuda_crt_linux_x86_64//:crt"],
+        ["@cuda_crt_linux_sbsa//:crt"],
+    ),
+)
+
+# Header-only view of <nvvm.h>; there is no compile-time NVVM version macro, so
+# the smoke test checks the nvvmVersion declaration signature instead.
+cc_library(
+    name = "libnvvm_headers",
+    target_compatible_with = _LINUX_ONLY,
+    deps = per_arch(
+        ["@libnvvm_linux_x86_64//:nvvm_headers"],
+        ["@libnvvm_linux_sbsa//:nvvm_headers"],
+    ),
+)
+
+# The libnvvm shared library (SONAME libnvvm.so.4) plus <nvvm.h>.
+cc_library(
+    name = "libnvvm",
+    target_compatible_with = _LINUX_ONLY,
+    deps = per_arch(
+        ["@libnvvm_linux_x86_64//:nvvm"],
+        ["@libnvvm_linux_sbsa//:nvvm"],
+    ),
+)
+
+# Header-only compile check: includes <cuda_runtime.h>, <crt/host_config.h> and
+# <nvvm.h> and asserts the pinned CUDA runtime version. It depends only on the
+# stable composed wrappers (:cuda_cudart and :libnvvm_headers), so it exercises
+# the same include roots a consumer gets and would catch a cudart/crt split. It
+# never links the glibc CUDA libraries. Deliberately NOT in
+# //third_party:phase3a_tests.
+cc_test(
+    name = "cuda_headers_smoke_test",
+    srcs = ["cuda_headers_smoke_test.cc"],
+    target_compatible_with = _LINUX_ONLY,
+    deps = [
+        ":cuda_cudart",
+        ":libnvvm_headers",
+    ],
+)

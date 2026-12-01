@@ -39,6 +39,9 @@ jobs:
       - name: Run pin oracle
         run: bazel test //tools/deps-pins:all
 
+      - name: Run vendored nv-codec-headers smoke test
+        run: bazel test //third_party/nv-codec-headers:all
+
       - name: Run deploy/aws tests
         run: bazel test //deploy/aws:all
 

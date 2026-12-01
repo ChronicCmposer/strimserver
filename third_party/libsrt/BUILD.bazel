@@ -1,0 +1,40 @@
+# In-repo package for libsrt (Haivision SRT). The library itself is built in
+# the fetched @libsrt repo by BUILD.srt; this package exposes the gate
+# filegroup and the startup/version + encrypted-loopback smoke test.
+
+load("@rules_cc//cc:defs.bzl", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(
+    ["BUILD.srt", "version.h", "pin.json"],
+    visibility = ["//visibility:public"],
+)
+
+# The gate wants a buildable artifact, not the raw cc_library; a filegroup
+# over the compiled library is the same "buildable artifact" convention used
+# by //third_party/libwebsockets:libwebsockets_static.
+filegroup(
+    name = "libsrt",
+    srcs = ["@libsrt//:srt"],
+    target_compatible_with = select({
+        "//tools/bazel:is_amd64_target": [],
+        "//tools/bazel:is_arm64_target": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//cpu:aarch64"],
+    }),
+)
+
+cc_test(
+    name = "srt_smoke_test",
+    srcs = ["srt_smoke_test.cpp"],
+    linkstatic = True,
+    # -lpthread comes from @libsrt//:srt's linkopts; only static linking is
+    # the test's own concern.
+    linkopts = ["-static"],
+    target_compatible_with = select({
+        "//tools/bazel:is_amd64_target": [],
+        "//tools/bazel:is_arm64_target": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//cpu:aarch64"],
+    }),
+    deps = ["@libsrt//:srt"],
+)

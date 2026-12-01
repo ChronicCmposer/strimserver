@@ -1,0 +1,65 @@
+# Overlaid BUILD for the NVIDIA cuda_cudart redistributable repo (applied as
+# BUILD.bazel inside the fetched @cuda_cudart_linux_* repositories).
+#
+# cuda_cudart ships the CUDA runtime headers plus glibc-linked prebuilt
+# libraries (static .a and versioned .so). The static archives are exposed
+# through `cudart` because a host tool that links the CUDA runtime wants a
+# self-contained binary without a runtime .so lookup; the shared objects are
+# additionally exported for consumers that prefer dynamic linking.
+#
+# These archives are built for the host libc, not this repo's musl/zig device
+# toolchain. The header-only `cudart_headers` target exists so a compile-only
+# check can include <cuda_runtime.h> without dragging the prebuilt glibc
+# archives into a musl link.
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "cudart",
+    srcs = [
+        "lib/libcudart_static.a",
+        "lib/libcudadevrt.a",
+    ],
+    # The runtime headers are a mix of *.h and *.hpp files plus a
+    # cooperative_groups/ subtree and some extensionless headers (e.g.
+    # include/nvfunctional), so glob the whole include tree.
+    hdrs = glob(["include/**"]),
+    includes = ["include"],
+    # libcudart_static and libcudadevrt need these at link time on Linux.
+    linkopts = [
+        "-lpthread",
+        "-ldl",
+        "-lrt",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# Header-only view of the same include tree: no srcs, so a compile-only target
+# that depends on it never links the prebuilt runtime archives.
+cc_library(
+    name = "cudart_headers",
+    hdrs = glob(["include/**"]),
+    includes = ["include"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# The dynamic runtime for consumers that link libcudart.so instead of the
+# static archive. glob covers libcudart.so, libcudart.so.13 and the fully
+# versioned libcudart.so.13.5.37 without hard-coding the SONAME.
+filegroup(
+    name = "cudart_shared",
+    srcs = glob(["lib/libcudart.so*"]),
+)
+
+exports_files(["LICENSE"])
+
+# Full header file set for exec-config actions (the scale_cuda PTX codegen
+# sandbox). The header-only cc_library above exposes the include root through
+# CcInfo, but a ctx.actions.run input needs the concrete files, so this
+# filegroup is the declared input set.
+filegroup(
+    name = "cudart_headers_files",
+    srcs = glob(["include/**"]),
+)

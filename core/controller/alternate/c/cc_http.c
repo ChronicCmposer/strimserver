@@ -1,7 +1,7 @@
 /*
  * cc_http.c — HTTP/1.1 + WebSocket serving layer (Phase 4.6).
  *
- * Thin C wrapper over the vendored libwebsockets v5.0.0 (server-only, H1+WS).
+ * Thin C wrapper over the vendored libwebsockets v5.1.0 (server-only, H1+WS).
  * Owns every libwebsockets call; delegates JSON/state/routing to the asm
  * module (core/controller/alternate/asm/cc_http.S) through the handler pointers passed
  * to cc_http_init. The wire contract is ported byte-for-byte from the Go

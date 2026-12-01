@@ -10,7 +10,7 @@
 #define LWS_INSTALL_LIBDIR "/usr/local/lib"
 #define LWS_PLUGIN_DIR "/usr/local/share/libwebsockets-test-server/plugins"
 #define LWS_LIBRARY_VERSION_MAJOR 5
-#define LWS_LIBRARY_VERSION_MINOR 0
+#define LWS_LIBRARY_VERSION_MINOR 1
 #define LWS_LIBRARY_VERSION_PATCH_ELABORATED 0-unknown
 #define LWS_LIBRARY_VERSION_PATCH 0
 
@@ -39,6 +39,7 @@
 /* #undef LWS_HAVE_BN_bn2binpad */
 #define LWS_HAVE_CLOCK_GETTIME
 /* #undef LWS_HAVE_EC_POINT_get_affine_coordinates */
+/* #undef LWS_HAVE_EC_POINT_is_on_curve */
 /* #undef LWS_HAVE_EC_KEY_new_by_curve_name */
 /* #undef LWS_HAVE_ECDSA_SIG_set0 */
 /* #undef LWS_HAVE_EVP_MD_CTX_free */
@@ -54,6 +55,9 @@
 /* #undef LWS_HAVE_EVP_aes_128_ctr */
 /* #undef LWS_HAVE_EVP_aes_128_ecb */
 /* #undef LWS_HAVE_EVP_PKEY_new_raw_private_key */
+/* #undef LWS_HAVE_EVP_PKEY_Q_KEYGEN */
+/* #undef LWS_HAVE_EVP_PKEY_GET_BN_PARAM */
+/* #undef LWS_HAVE_EVP_PKEY_CTX_set_rsa_oaep_md */
 #define LWS_HAVE_EXECVPE
 #define LWS_HAVE_LOCALTIME_R
 #define LWS_HAVE_GMTIME_R
@@ -62,11 +66,14 @@
 #define LWS_HAVE_GETGRNAM_R
 #define LWS_HAVE_GETPWUID_R
 #define LWS_HAVE_GETPWNAM_R
+#define LWS_HAVE_GETPPID
+#define LWS_HAVE_SIGACTION
 /* #undef LWS_HAVE_LIBCAP */
 /* #undef LWS_HAVE_HMAC_CTX_new */
 #define LWS_HAVE_MALLOC_H
 #define LWS_HAVE_MALLOC_TRIM
 #define LWS_HAVE_MALLOC_USABLE_SIZE
+/* #undef LWS_HAVE_BACKTRACE_SIZE_T */
 /* #undef LWS_HAVE_mbedtls_md_setup */
 /* #undef LWS_HAVE_mbedtls_ssl_export_keying_material */
 /* #undef LWS_HAVE_mbedtls_net_init */
@@ -92,14 +99,15 @@
 /* #undef LWS_HAVE_OPENSSL_ECDH_H */
 /* #undef LWS_HAVE_OPENSSL_STACK */
 #define LWS_HAVE_PIPE2
+#define LWS_HAVE_ACCEPT4
 #define LWS_HAVE_EVENTFD
 #define LWS_HAVE_PTHREAD_H
 /* #undef LWS_HAVE_RSA_SET0_KEY */
-/* #undef LWS_HAVE_RSA_verify_pss_mgf1 */
 /* #undef LWS_HAVE_SSL_CTX_get0_certificate */
 /* #undef LWS_HAVE_SSL_CTX_load_verify_file */
 /* #undef LWS_HAVE_SSL_CTX_load_verify_dir */
 /* #undef LWS_HAVE_SSL_CTX_set1_param */
+/* #undef LWS_HAVE_SSL_CTX_set1_groups_list */
 /* #undef LWS_HAVE_SSL_CTX_set_ciphersuites */
 /* #undef LWS_HAVE_SSL_CTX_set_keylog_callback */
 /* #undef LWS_HAVE_SSL_CTX_SET_ECDH_AUTO */
@@ -111,6 +119,7 @@
 /* #undef LWS_HAVE_SSL_SET_INFO_CALLBACK */
 /* #undef LWS_HAVE_SSL_SESSION_set_time */
 /* #undef LWS_HAVE_SSL_SESSION_up_ref */
+/* #undef LWS_HAVE_SSL_SESSION_set1_ticket_appdata */
 /* #undef LWS_HAVE__STAT32I64 */
 #define LWS_HAVE_STDINT_H
 #define LWS_HAVE_SYS_TYPES_H
@@ -123,7 +132,7 @@
 #define LWS_HAVE_VFORK
 /* #undef LWS_HAVE_X509_get_key_usage */
 /* #undef LWS_HAVE_X509_VERIFY_PARAM_set1_host */
-#define LWS_LIBRARY_VERSION "5.0.0-unknown"
+#define LWS_LIBRARY_VERSION "5.1.0-unknown"
 #define LWS_LOGGING_BITFIELD_CLEAR 0
 #define LWS_LOGGING_BITFIELD_SET 0
 #define LWS_LOG_TAG_LIFECYCLE
@@ -150,6 +159,8 @@
 #define LWS_ROLE_WS
 /* #undef LWS_ROLE_MQTT */
 /* #undef LWS_ROLE_QUIC */
+/* #undef LWS_WITH_QUIC_DEBUG_SET_KEYS */
+/* #undef LWS_WITH_FUZZERS */
 /* #undef LWS_ROLE_WT */
 /* #undef LWS_SHA1_USE_OPENSSL_NAME */
 #define LWS_SSL_CLIENT_USE_OS_CA_CERTS
@@ -157,7 +168,6 @@
 #define LWS_SUPPRESS_DEPRECATED_API_WARNINGS
 /* #undef LWS_TLS_LOG_PLAINTEXT_RX */
 /* #undef LWS_TLS_LOG_PLAINTEXT_TX */
-/* #undef LWS_WITH_ABSTRACT */
 /* #undef LWS_WITH_ACCESS_LOG */
 /* #undef LWS_WITH_ACME */
 /* #undef LWS_WITH_ALLOC_METADATA_LWS */
@@ -169,6 +179,7 @@
 /* #undef LWS_WITH_AWSLC */
 /* #undef LWS_WITH_CGI */
 /* #undef LWS_WITH_COMPRESSED_BACKTRACES */
+/* #undef LWS_WITH_CRASH_BACKTRACE */
 #define LWS_COMPRESSED_BACKTRACES_SNIP_PRE 2
 #define LWS_COMPRESSED_BACKTRACES_SNIP_POST 1
 #define LWS_WITH_CONMON
@@ -200,6 +211,7 @@
 /* #undef LWS_WITH_HTTP_BROTLI */
 /* #undef LWS_HTTP_HEADERS_ALL */
 /* #undef LWS_WITH_HTTP_PROXY */
+/* #undef LWS_WITH_TLS_PASSTHROUGH */
 /* #undef LWS_WITH_HTTP_STREAM_COMPRESSION */
 #define LWS_WITH_HTTP_UNCOMMON_HEADERS
 #define LWS_WITH_IPV4
@@ -211,6 +223,11 @@
 /* #undef LWS_WITH_STUB */
 #define LWS_WITH_LEJP
 /* #undef LWS_WITH_LHP */
+#define LWS_WITH_LHP_UA_FLASH
+#define LWS_WITH_HL
+#define LWS_WITH_HL_LANG_C
+#define LWS_WITH_HL_LANG_DIFF
+#define LWS_WITH_MD
 /* #undef LWS_WITH_LIBEV */
 /* #undef LWS_WITH_LIBEVENT */
 /* #undef LWS_WITH_LIBUV */
@@ -233,12 +250,15 @@
 /* #undef LWS_WITH_TRANSPORT_SEQUENCER */
 /* #undef LWS_WITH_OTA */
 #define LWS_WITH_CACHE_NSCOOKIEJAR
+#define LWS_WITH_CACHE_BLOB
 /* #undef LWS_WITH_CLIENT */
 #define LWS_WITHOUT_EXTENSIONS
 #define LWS_WITH_SERVER
 #define LWS_WITH_SPAWN
 /* #undef LWS_WITH_PEER_LIMITS */
 #define LWS_WITH_JPEG
+#define LWS_WITH_SVG
+#define LWS_WITH_GIF
 /* #undef LWS_WITH_PLUGINS */
 /* #undef LWS_WITH_PLUGINS_BUILTIN */
 /* #undef LWS_WITH_POLARSSL */
@@ -257,13 +277,15 @@
 /* #undef LWS_WITH_SEQUENCER */
 /* #undef LWS_WITH_SERVER_STATUS */
 #define LWS_WITH_SYS_SMD
-/* #undef LWS_WITH_SMTP */
 /* #undef LWS_WITH_SOCKS5 */
 /* #undef LWS_WITH_STATEFUL_URLDECODE */
 /* #undef LWS_WITH_STATS */
 /* #undef LWS_WITH_STRUCT_SQLITE3 */
 /* #undef LWS_WITH_STRUCT_JSON */
 /* #undef LWS_WITH_SUL_DEBUGGING */
+/* #undef LWS_WITH_STATE_TRACE */
+/* #undef LWS_WITH_STATE_CHECK */
+/* #undef LWS_WITH_SERVBUF_CHECK */
 /* #undef LWS_WITH_SQLITE3 */
 /* #undef LWS_WITH_SYS_DHCP_CLIENT */
 /* #undef LWS_WITH_EXTIP */
@@ -272,7 +294,10 @@
 /* #undef LWS_WITH_SYS_FAULT_INJECTION */
 /* #undef LWS_WITH_SYS_METRICS */
 /* #undef LWS_WITH_SYS_NTPCLIENT */
+#define LWS_WITH_SYS_INFO
 /* #undef LWS_WITH_SYS_WHOIS */
+/* #undef LWS_WITH_EMAIL */
+/* #undef LWS_WITH_LOG_SHIP */
 /* #undef LWS_WITH_LATENCY */
 #define LWS_WITH_UPNG
 #define LWS_WITH_SYS_STATE
@@ -288,7 +313,6 @@
 /* #undef LWS_WITH_DTLS */
 /* #undef LWS_WITH_ULOOP */
 #define LWS_WITH_UNIX_SOCK
-#define LWS_WITH_UPNG
 /* #undef LWS_WITH_ZIP_FOPS */
 /* #undef USE_OLD_CYASSL */
 /* #undef USE_WOLFSSL */

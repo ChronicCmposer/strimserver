@@ -1,0 +1,148 @@
+# Overlaid BUILD for the upstream Haivision SRT repo (applied as BUILD.bazel).
+#
+# This file executes inside the external @libsrt repository, so every
+# self-label is //:.... version.h is overlaid at the repo root by MODULE.bazel's
+# http_archive(files = ...), because SRT normally generates it at configure
+# time and srtcore/srt.h does `#include "version.h"`.
+#
+# Build shape:
+#   - Static C/C++ SRT core library with the mbedTLS crypto backend
+#     (cryspr-mbedtls), no ENABLE_BONDING (no group_*.cpp) and POSIX
+#     synchronization (sync_posix.cpp, not sync_cxx11.cpp). This matches
+#     upstream's Linux CMake Release configuration, including NDEBUG (below).
+#   - Source list from upstream srtcore/filelist.maf + haicrypt/
+#     filelist-mbedtls.maf (the non-bonding, non-STDCXX_SYNC, mbedTLS set).
+#   - version.h is the committed configure-generated header (target-arch
+#     independent), not upstream's srtcore/version.h.in.
+#   - Consumers link a C++ library: the SRT core is C++, so a C consumer (or
+#     cc_test) must link through the C++ driver or depend on a target that
+#     pulls in the C++ runtime.
+#
+# The Windows-only sources (srt_shared.rc), the ENABLE_BONDING group_*.cpp,
+# sync_cxx11.cpp and the other crypto backends are intentionally omitted.
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+config_setting(
+    name = "is_amd64_target",
+    constraint_values = ["@platforms//cpu:x86_64"],
+)
+
+config_setting(
+    name = "is_arm64_target",
+    constraint_values = ["@platforms//cpu:aarch64"],
+)
+
+# Private headers for the mbedTLS crypto backend (haicrypt/). SRT's own
+# sources include "hcrypt.h"/"haicrypt.h", but the public srt.h never includes
+# a haicrypt header, so this include path is an implementation detail.
+# Supplying it through implementation_deps gives SRT's own compile actions the
+# -I<haicrypt> path without ever leaking it to consumers of :srt.
+#
+# Note: "srtcore" remains a propagated include because the public srt.h
+# includes srtcore headers (platform_sys.h, logging_api.h). Those names are
+# generic, which is a known residual of upstream's flat include layout; fully
+# isolating them would require flattening the public header set.
+cc_library(
+    name = "haicrypt_headers",
+    hdrs = glob(["haicrypt/*.h"]),
+    includes = ["haicrypt"],
+    features = ["-supports_dynamic_linker"],
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "srt",
+    srcs = [
+        "haicrypt/cryspr.c",
+        "haicrypt/cryspr-mbedtls.c",
+        "haicrypt/hcrypt.c",
+        "haicrypt/hcrypt_ctx_rx.c",
+        "haicrypt/hcrypt_ctx_tx.c",
+        "haicrypt/hcrypt_rx.c",
+        "haicrypt/hcrypt_sa.c",
+        "haicrypt/hcrypt_tx.c",
+        "haicrypt/hcrypt_xpt_srt.c",
+        "haicrypt/haicrypt_log.cpp",
+        "srtcore/api.cpp",
+        "srtcore/buffer_rcv.cpp",
+        "srtcore/buffer_snd.cpp",
+        "srtcore/buffer_tools.cpp",
+        "srtcore/cache.cpp",
+        "srtcore/channel.cpp",
+        "srtcore/common.cpp",
+        "srtcore/congctl.cpp",
+        "srtcore/core.cpp",
+        "srtcore/crypto.cpp",
+        "srtcore/epoll.cpp",
+        "srtcore/fec.cpp",
+        "srtcore/handshake.cpp",
+        "srtcore/list.cpp",
+        "srtcore/logger_default.cpp",
+        "srtcore/logger_defs.cpp",
+        "srtcore/logging.cpp",
+        "srtcore/md5.cpp",
+        "srtcore/packet.cpp",
+        "srtcore/packetfilter.cpp",
+        "srtcore/queue.cpp",
+        "srtcore/socketconfig.cpp",
+        "srtcore/srt_c_api.cpp",
+        "srtcore/srt_compat.c",
+        "srtcore/strerror_defs.cpp",
+        "srtcore/sync.cpp",
+        "srtcore/sync_posix.cpp",
+        "srtcore/tsbpd_time.cpp",
+        "srtcore/window.cpp",
+    ] + glob(["srtcore/*.h"]),
+    hdrs = [
+        "srtcore/access_control.h",
+        "srtcore/logging_api.h",
+        "srtcore/srt.h",
+        "version.h",
+    ],
+    # "." exposes the overlaid version.h to SRT's own sources; "srtcore"
+    # exposes the public srt.h to consumers. "haicrypt" is deliberately NOT
+    # here: it is a private implementation include supplied to SRT's own
+    # compile actions via implementation_deps below.
+    includes = [
+        ".",
+        "srtcore",
+    ],
+    features = ["-supports_dynamic_linker"],
+    linkstatic = True,
+    # Mirrors the upstream Linux CMake Release configuration (MBEDTLS, no
+    # bonding, POSIX synchronization), including NDEBUG so SRT_ASSERT/assert
+    # behave the same under fastbuild and opt.
+    local_defines = [
+        "LINUX=1",
+        "_GNU_SOURCE",
+        "NDEBUG",
+        "HAI_PATCH=1",
+        "HAI_ENABLE_SRT=1",
+        'SRT_VERSION=\\"1.5.7\\"',
+        "SRT_ENABLE_BINDTODEVICE",
+        "SRT_ENABLE_APP_READER",
+        "SRT_ENABLE_CLOSE_SYNCH",
+        "SRT_ENABLE_ENCRYPTION",
+        "USE_MBEDTLS=1",
+        "ENABLE_LOGGING=1",
+        "ENABLE_SOCK_CLOEXEC=1",
+        "ENABLE_MONOTONIC_CLOCK=1",
+        "HAVE_INET_PTON=1",
+        "HAVE_CXX_STD_PUT_TIME=1",
+        "HAVE_PTHREAD_GETNAME_NP=1",
+        "HAVE_PTHREAD_SETNAME_NP=1",
+        "HAVE_PTHREAD_CONDATTR_SETCLOCK=1",
+        "HAVE_PTHREAD_ATFORK=1",
+    ],
+    linkopts = ["-lpthread"],
+    target_compatible_with = select({
+        "//:is_amd64_target": [],
+        "//:is_arm64_target": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//cpu:aarch64"],
+    }),
+    deps = ["@mbedtls//:mbedtls"],
+    implementation_deps = [":haicrypt_headers"],
+)

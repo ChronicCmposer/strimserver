@@ -1,4 +1,7 @@
-# Vendored libwebsockets v5.0.0 (MIT), static server-only build.
+# Vendored libwebsockets v5.1.0 (MIT), static server-only build.
+#
+# Pinned to the v5.1-stable branch HEAD by immutable commit
+# ded49e2feb7e159b0aecfd983172614516935b5f (see MODULE.bazel and pin.json).
 #
 # The vendored C sources are compiled directly by Bazel's C++ toolchain for
 # the TARGET platform — aarch64 via the native toolchain, x86-64 via the
@@ -29,49 +32,90 @@
 # (amd64: no constraint; arm64: aarch64) and keeps any third platform
 # arm64-only, matching the pre-amd64-port behavior.
 
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["pin.json"])
+exports_files([
+    "BUILD.libwebsockets",
+    "pin.json",
+])
 
-# The vendored .c files (the exact set the old cmake build compiled) plus the
-# vendored internal headers, both exposed from @libwebsockets (see the
-# build_file_content in MODULE.bazel). The lwsgen/ config headers are
-# committed source files in this package; consumers get -I lwsgen so the
-# `#include "lws_config.h"` inside libwebsockets.h resolves.
+# Same compile definitions the cmake build used (C_DEFINES = -DLWS_BUILDING_STATIC
+# plus the warning flags from flags.make). -Werror is deliberately dropped: the
+# old build ran only the host gcc; the amd64 build runs clang, which may warn
+# differently, so keeping -Werror would break the cross build.
+LWS_COPTS = [
+    "-DLWS_BUILDING_STATIC",
+    "-Wno-deprecated-declarations",
+    "-Wno-deprecated",
+    "-Wall",
+    "-Wextra",
+    "-Wno-unused-parameter",
+    "-Wconversion",
+    "-Wsign-compare",
+    "-Wstrict-aliasing",
+    "-Wundef",
+    "-Wuninitialized",
+    "-Wtype-limits",
+    "-Wignored-qualifiers",
+    "-fvisibility=hidden",
+]
+
+# The committed lwsgen/ config headers shared by both cc_libraries below, with
+# the -I lwsgen the sources' `#include "lws_config.h"` needs.
 cc_library(
-    name = "libwebsockets",
-    srcs = ["@libwebsockets//:libwebsockets_sources"],
+    name = "lwsgen_config",
     hdrs = [
         "lwsgen/lws_config.h",
         "lwsgen/lws_config_private.h",
     ],
     includes = ["lwsgen"],
+)
+
+# The vendored .c files (the exact set upstream v5.1 cmake compiles for this
+# feature set) plus the vendored internal headers, both exposed from
+# @libwebsockets (see BUILD.libwebsockets, the fetched repo's BUILD file). The
+# lwsgen/
+# config headers are committed source files in this package; consumers get
+# -I lwsgen so the `#include "lws_config.h"` inside libwebsockets.h resolves.
+cc_library(
+    name = "libwebsockets",
+    srcs = ["@libwebsockets//:libwebsockets_sources"],
     # Static-only (matches LWS_WITH_SHARED=OFF): disable the .so so the
     # amd64 clang toolchain doesn't try to link a shared object against the
     # static-only sysroot (it has no libgcc_s.so.1) and consumers never pick
     # a hidden-visibility .so.
     features = ["-supports_dynamic_linker"],
-    # Same compile definitions the cmake build used (C_DEFINES = -DLWS_BUILDING_STATIC
-    # plus the warning flags from flags.make). -Werror is deliberately dropped:
-    # the old build ran only the host gcc; the amd64 build runs clang, which may
-    # warn differently, so keeping -Werror would break the cross build.
-    copts = [
-        "-DLWS_BUILDING_STATIC",
-        "-Wno-deprecated-declarations",
-        "-Wno-deprecated",
-        "-Wall",
-        "-Wextra",
-        "-Wno-unused-parameter",
-        "-Wconversion",
-        "-Wsign-compare",
-        "-Wstrict-aliasing",
-        "-Wundef",
-        "-Wuninitialized",
-        "-Wtype-limits",
-        "-Wignored-qualifiers",
-        "-fvisibility=hidden",
+    copts = LWS_COPTS,
+    target_compatible_with = select({
+        "//tools/bazel:is_amd64_target": [],
+        "//tools/bazel:is_arm64_target": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//cpu:aarch64"],
+    }),
+    deps = [
+        ":libwebsockets_sansio",
+        ":lwsgen_config",
+        "@libwebsockets//:include",
+        "@libwebsockets//:libwebsockets_internal_headers",
+    ],
+)
+
+# The lib/sansio half (protocol state machines, parsers, framers, roles, wsi
+# lifecycle). Upstream compiles every source under lib/sansio with
+# LWS_SANSIO_CHECK, which hides IO's private prototypes behind the seam in
+# private-lib-sansio-seam.h; without the define the sansIO sources fail to
+# resolve seam calls (e.g. lws_io_peer_describe). A per-source copts split is
+# not expressible in one cc_library, so the sansio sources get their own.
+cc_library(
+    name = "libwebsockets_sansio",
+    srcs = ["@libwebsockets//:libwebsockets_sansio_sources"],
+    features = ["-supports_dynamic_linker"],
+    copts = LWS_COPTS + [
+        "-DLWS_SANSIO_CHECK",
+        # Upstream (lib/CMakeLists.txt) adds this to every lib/sansio source to
+        # enforce the IO/sansIO seam; keep it explicit for non-clang toolchains.
+        "-Werror=implicit-function-declaration",
     ],
     target_compatible_with = select({
         "//tools/bazel:is_amd64_target": [],
@@ -79,6 +123,7 @@ cc_library(
         "//conditions:default": ["@platforms//cpu:aarch64"],
     }),
     deps = [
+        ":lwsgen_config",
         "@libwebsockets//:include",
         "@libwebsockets//:libwebsockets_internal_headers",
     ],
@@ -105,27 +150,6 @@ cc_test(
     # static-only @amd64_sysroot, so there is no dynamic libc/libm to link).
     # Bazel would otherwise prefer the library's .so, whose symbols are hidden
     # by -fvisibility=hidden.
-    linkstatic = True,
-    linkopts = [
-        "-lm",
-        "-ldl",
-        "-lpthread",
-        "-static",
-    ],
-    target_compatible_with = select({
-        "//tools/bazel:is_amd64_target": [],
-        "//tools/bazel:is_arm64_target": ["@platforms//cpu:aarch64"],
-        "//conditions:default": ["@platforms//cpu:aarch64"],
-    }),
-    deps = [":libwebsockets"],
-)
-
-# The HTTP/ws server binary used by the smoke test (also useful standalone).
-cc_binary(
-    name = "lws_server",
-    srcs = ["lws_smoke_test.c"],
-    defines = ["STANDALONE_SERVER"],
-    # Static-only: same rationale as lws_smoke_test.
     linkstatic = True,
     linkopts = [
         "-lm",

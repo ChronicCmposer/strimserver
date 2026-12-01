@@ -1,0 +1,33 @@
+# In-repo package for nv-codec-headers (FFmpeg/nv-codec-headers). The headers
+# live in the fetched @nv_codec_headers repo via BUILD.nv-codec-headers; this
+# package exposes a stable label/filegroup and the header-only compile/version
+# smoke test.
+#
+# Arch-neutral by design: the out-of-band FFmpeg build consumes these headers
+# on both amd64 and arm64, so no target_compatible_with is set here. This is the
+# documented exception to the arm64-only Phase-3a third_party layer.
+
+load("@rules_cc//cc:defs.bzl", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(
+    ["BUILD.nv-codec-headers", "NOTICE", "pin.json"],
+    visibility = ["//visibility:public"],
+)
+
+# Stable label/marker for consumers and the gate convention, mirroring the
+# //third_party/libsrt and //third_party/libfdk_aac filegroup naming. A
+# filegroup over a header-only cc_library has no default outputs, so this
+# produces no compiled artifact (headers only); build it as a target marker,
+# not an artifact. It is NOT in //third_party:phase3a_gate.
+filegroup(
+    name = "nv_codec_headers",
+    srcs = ["@nv_codec_headers//:ffnvcodec"],
+)
+
+cc_test(
+    name = "nv_codec_headers_smoke_test",
+    srcs = ["nv_codec_headers_smoke_test.cpp"],
+    deps = ["@nv_codec_headers//:ffnvcodec"],
+)

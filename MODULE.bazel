@@ -115,6 +115,12 @@ use_repo(
 # target platform via --use_target_platform_for_tests).
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
+# The FFmpeg libav* family is fetched by a thin wrapper in overlays.bzl so the
+# 22-entry per-arch configure overlay (LIBAV_OVERLAYS) lives beside its files
+# instead of inline in MODULE.bazel. MODULE.bazel cannot `load` a dict, so the
+# wrapper repo rule is the bzlmod-native way to share that committed map.
+libav_archive = use_repo_rule("//third_party/libav:overlays.bzl", "libav_archive")
+
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
 s3_http_archive = use_repo_rule("//tools/bazel:s3_download.bzl", "s3_http_archive")
@@ -279,15 +285,24 @@ http_archive(
     url = "https://github.com/containerd/containerd/archive/refs/tags/api/v1.12.0.tar.gz",
 )
 
-# libwebsockets v5.0.0 (MIT), static server-only build. The vendored C
-# sources are compiled by Bazel's C++ toolchain for the TARGET platform
-# (aarch64 native on arm64, the clang cross-toolchain on amd64) — see
+# libwebsockets v5.1.0 (MIT), branch v5.1-stable HEAD pinned by immutable
+# commit ded49e2feb7e159b0aecfd983172614516935b5f, static server-only build.
+# The vendored C sources are compiled by Bazel's C++ toolchain for the TARGET
+# platform (aarch64 native on arm64, the clang cross-toolchain on amd64) — see
 # third_party/libwebsockets/BUILD.bazel; the image ships glibc (libc6 FROM
 # scratch), so the static lib links -lm -ldl -lpthread. The upstream archive
 # ships 12 self-referential `libwebsockets` symlinks under
 # minimal-examples/embedded/ that loop back to the repo root; the
 # tarball_strip_symlinks repo rule deletes them at fetch time (Bazel's
 # patches mechanism cannot delete symlinks).
+#
+# The pin is a commit archive because the requested v5.1-stable branch HEAD has
+# no tag; a commit strip_prefix/url carries no x.y.z, so `version = "5.1.0"` is
+# passed explicitly and read first by tools/check-deps (the branch reports
+# CPACK version 5.1.0). To refresh when the branch advances, resolve the new
+# v5.1-stable HEAD commit and bump the commit in `url`, the archive `sha256`,
+# the `strip_prefix` (libwebsockets-<commit>), the `version` attribute, and the
+# matching fields in third_party/libwebsockets/pin.json.
 tarball_strip_symlinks = use_repo_rule(
     "//tools/bazel:tarball_strip_symlinks.bzl",
     "tarball_strip_symlinks",
@@ -295,155 +310,11 @@ tarball_strip_symlinks = use_repo_rule(
 
 tarball_strip_symlinks(
     name = "libwebsockets",
-    build_file_content = """
-load("@rules_cc//cc:defs.bzl", "cc_library")
-filegroup(
-    name = "srcs",
-    srcs = glob(
-        ["**/*"],
-        exclude = [".github/**", ".gitignore", ".gitmodules", ".clangd", ".gitattributes"],
-    ),
-    visibility = ["//visibility:public"],
-)
-filegroup(
-    name = "root_anchor",
-    srcs = ["CMakeLists.txt"],
-    visibility = ["//visibility:public"],
-)
-# The vendored public headers (libwebsockets.h + libwebsockets/*.h). Compile
-# consumers with -I<this repo>/include so `#include <libwebsockets.h>` works.
-cc_library(
-    name = "include",
-    hdrs = glob(["include/**/*.h"]),
-    includes = ["include"],
-    visibility = ["//visibility:public"],
-)
-# The exact core-library .c sources the control-plane build compiles (the
-# same set the old cmake genrule built: static only, no SSL/HTTP2/zlib/
-# client, H1+WS roles). Listed explicitly rather than globbed because the
-# whole-tree glob would pull feature-gated sources the config disables
-# (ssl, client, mqtt, h2/h3, secure-streams, ...). Compiled by the
-# target-platform C++ toolchain via //third_party/libwebsockets.
-filegroup(
-    name = "libwebsockets_sources",
-    srcs = [
-        "lib/core/adapt.c",
-        "lib/core/alloc.c",
-        "lib/core/buflist.c",
-        "lib/core/context.c",
-        "lib/core/libwebsockets.c",
-        "lib/core/logs.c",
-        "lib/core/lws_dll2.c",
-        "lib/core/lws_map.c",
-        "lib/core-net/adopt.c",
-        "lib/core-net/close.c",
-        "lib/core-net/dummy-callback.c",
-        "lib/core-net/network.c",
-        "lib/core-net/output.c",
-        "lib/core-net/pollfd.c",
-        "lib/core-net/route.c",
-        "lib/core-net/service.c",
-        "lib/core-net/sorted-usec-list.c",
-        "lib/core-net/state.c",
-        "lib/core-net/txpacer.c",
-        "lib/core-net/vhost.c",
-        "lib/core-net/wol.c",
-        "lib/core-net/wsi.c",
-        "lib/core-net/wsi-timeout.c",
-        "lib/core/vfs.c",
-        "lib/event-libs/poll/poll.c",
-        "lib/misc/base64-decode.c",
-        "lib/misc/cache-ttl/file.c",
-        "lib/misc/cache-ttl/heap.c",
-        "lib/misc/cache-ttl/lws-cache-ttl.c",
-        "lib/misc/dir.c",
-        "lib/misc/dir-notify/dir-notify.c",
-        "lib/misc/dlo/dlo.c",
-        "lib/misc/dlo/dlo-font-mcufont.c",
-        "lib/misc/dlo/dlo-jpeg.c",
-        "lib/misc/dlo/dlo-png.c",
-        "lib/misc/dlo/dlo-rect.c",
-        "lib/misc/dlo/dlo-text.c",
-        "lib/misc/jpeg.c",
-        "lib/misc/jrpc/jrpc.c",
-        "lib/misc/lejp.c",
-        "lib/misc/lwsac/cached-file.c",
-        "lib/misc/lwsac/lwsac.c",
-        "lib/misc/lws-crc32.c",
-        "lib/misc/lws-ring.c",
-        "lib/misc/prng.c",
-        "lib/misc/sha-1.c",
-        "lib/misc/upng.c",
-        "lib/misc/upng-gzip.c",
-        "lib/plat/unix/unix-caps.c",
-        "lib/plat/unix/unix-fds.c",
-        "lib/plat/unix/unix-file.c",
-        "lib/plat/unix/unix-init.c",
-        "lib/plat/unix/unix-misc.c",
-        "lib/plat/unix/unix-pipe.c",
-        "lib/plat/unix/unix-resolv.c",
-        "lib/plat/unix/unix-service.c",
-        "lib/plat/unix/unix-sockets.c",
-        "lib/plat/unix/unix-spawn.c",
-        "lib/roles/h1/ops-h1.c",
-        "lib/roles/http/date.c",
-        "lib/roles/http/header.c",
-        "lib/roles/http/parsers.c",
-        "lib/roles/http/server/lejp-conf.c",
-        "lib/roles/http/server/lws-spa.c",
-        "lib/roles/http/server/server.c",
-        "lib/roles/listen/ops-listen.c",
-        "lib/roles/netlink/ops-netlink.c",
-        "lib/roles/pipe/ops-pipe.c",
-        "lib/roles/raw-file/ops-raw-file.c",
-        "lib/roles/raw-skt/ops-raw-skt.c",
-        "lib/roles/ws/ops-ws.c",
-        "lib/roles/ws/server-ws.c",
-        "lib/system/async-dns/async-dns.c",
-        "lib/system/async-dns/async-dns-parse.c",
-        "lib/system/policy.c",
-        "lib/system/smd/smd.c",
-        "lib/system/stdin.c",
-        "lib/system/system.c",
-    ],
-    visibility = ["//visibility:public"],
-)
-# The vendored internal headers (lib/**/*.h) with the -I dirs the sources
-# quote/include (mirrors the cmake C_INCLUDES list). Exposed as a cc_library
-# so the target-platform compile in //third_party/libwebsockets can resolve
-# `#include "private-lib-core.h"` etc. without staging the sources.
-cc_library(
-    name = "libwebsockets_internal_headers",
-    hdrs = glob(["lib/**/*.h"]),
-    includes = [
-        "lib",
-        "lib/core",
-        "lib/core-net",
-        "lib/event-libs",
-        "lib/event-libs/poll",
-        "lib/media",
-        "lib/misc",
-        "lib/plat/unix",
-        "lib/roles",
-        "lib/roles/h1",
-        "lib/roles/http",
-        "lib/roles/http/compression",
-        "lib/roles/listen",
-        "lib/roles/raw-file",
-        "lib/roles/raw-skt",
-        "lib/roles/ws",
-        "lib/secure-streams/serialized/client",
-        "lib/system",
-        "lib/system/async-dns",
-        "lib/system/metrics",
-        "lib/system/smd",
-    ],
-    visibility = ["//visibility:public"],
-)
-""",
-    sha256 = "f853c6582101cfcee3a5a9e28ae92ab19d9735c5f31f0bb2e9794b5106123962",
-    strip_prefix = "libwebsockets-5.0.0",
-    url = "https://github.com/warmcat/libwebsockets/archive/refs/tags/v5.0.0.tar.gz",
+    build_file = "//third_party/libwebsockets:BUILD.libwebsockets",
+    sha256 = "22d44a6440c424388e8a52aaf433cb519c631802d8f146e53eb346520c07376d",
+    strip_prefix = "libwebsockets-ded49e2feb7e159b0aecfd983172614516935b5f",
+    url = "https://github.com/warmcat/libwebsockets/archive/ded49e2feb7e159b0aecfd983172614516935b5f.tar.gz",
+    version = "5.1.0",
 )
 
 # --- strim-ddns: libcurl + mbedTLS (TLS backend) + c-ares (DNS) -------------
@@ -531,6 +402,115 @@ http_archive(
     sha256 = "90ce68c6dfd614722d44fbb14563a3f6dacc68b548b20ae382ac4f4952c55268",
     strip_prefix = "wslay-1.1.1",
     url = "https://github.com/tatsuhiro-t/wslay/releases/download/release-1.1.1/wslay-1.1.1.tar.gz",
+)
+
+# Haivision SRT 1.5.7 (MPL-2.0). Static C/C++ SRT core with the mbedTLS crypto
+# backend (cryspr-mbedtls), no bonding, POSIX sync; sources per upstream
+# srtcore/filelist.maf + haicrypt/filelist-mbedtls.maf. version.h is
+# configure-generated upstream, so the committed third_party/libsrt/version.h
+# is overlaid at the repo root (srtcore/srt.h includes it as "version.h").
+# The archive extracts to srt-1.5.7 (pin name "srt"), while the Bazel repo and
+# package are "libsrt".
+http_archive(
+    name = "libsrt",
+    build_file = "//third_party/libsrt:BUILD.srt",
+    files = {
+        "version.h": "//third_party/libsrt:version.h",
+    },
+    sha256 = "017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b",
+    strip_prefix = "srt-1.5.7",
+    url = "https://github.com/Haivision/srt/archive/refs/tags/v1.5.7.tar.gz",
+)
+
+# Fraunhofer FDK AAC 3.0.0 (custom FDK AAC license, see NOTICE). Only the
+# classic cpp/ fdk-aac library is built; the separate xhe-aac library that
+# v3.0.0 ships is omitted. The archive extracts to fdk-aac-3.0.0 (pin name
+# "fdk-aac"), while the Bazel repo and package are "libfdk_aac".
+http_archive(
+    name = "libfdk_aac",
+    build_file = "//third_party/libfdk_aac:BUILD.libfdk_aac",
+    sha256 = "8538ea8f0f9915e460c106a13e1866a9e13c7ee48c1b67d0b2cf7b4e8159bd1a",
+    strip_prefix = "fdk-aac-3.0.0",
+    url = "https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v3.0.0.tar.gz",
+)
+
+# FFmpeg libav* family (LGPL-2.1-or-later core; --enable-nonfree +
+# --enable-libfdk_aac makes the combined work nonfree, see third_party/libav/NOTICE).
+# Static C libraries for libavutil/libavcodec/libavformat/libavfilter/
+# libswresample/libswscale, built pure-C with --disable-asm by
+# third_party/libav/BUILD.libav. The source is the commit archive at
+# 1a748fe2cd43e3ead22fafb1b5b7d77f153898a8 -- the same FFMPEG_COMMIT that
+# tools/ffmpeg-dist/build.sh builds the shipped ffmpeg binary from, not the
+# n8.1 release tag. The configure-generated headers and *_list.c fragments are
+# committed per target arch and overlaid here; each is a real per-arch
+# ./configure result (the amd64 tree via a static x86_64 sysroot run under
+# qemu/binfmt), so gen/amd64 and gen/arm64 are not byte-identical.
+# The archive extracts to FFmpeg-1a748fe... (pin name "FFmpeg"), while the
+# Bazel repo and package are "libav".
+libav_archive(
+    name = "libav",
+    build_file = "//third_party/libav:BUILD.libav",
+    patch_strip = 1,
+    patches = [
+        "//third_party/libav:patches/fdk_aac_include.patch",
+    ],
+    sha256 = "519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477",
+    strip_prefix = "FFmpeg-1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
+    url = "https://github.com/FFmpeg/FFmpeg/archive/1a748fe2cd43e3ead22fafb1b5b7d77f153898a8.tar.gz",
+)
+
+# FFmpeg/nv-codec-headers n13.1.15.0 (MIT, headers only). The ffnvcodec /
+# NVENC / NVDEC headers that FFmpeg's configure probes for. Nothing is
+# compiled or linked here: the target exposes headers and their include root.
+# The out-of-band FFmpeg pipeline (tools/ffmpeg-dist/build.sh) consumes this on
+# both amd64 and arm64; it is deliberately NOT part of the arm64-only Phase-3a
+# controller C gate. The tag is annotated and currently peels to commit
+# 0a6fba9a2820628b8103464f4c8753ee05838baa (recorded in pin.json to guard
+# against a force-moved tag); the tag archive URL is used so the drift guard's
+# strip_prefix == "<pin.name>-<pin.version>" rule stays consistent. check-deps
+# derives 13.1.15 from strip_prefix while pin.json records the tag n13.1.15.0;
+# both pins are covered by reviewed deps-ignore.json exceptions.
+http_archive(
+    name = "nv_codec_headers",
+    build_file = "//third_party/nv-codec-headers:BUILD.nv-codec-headers",
+    sha256 = "2255bc74d038b95aa4be30f5f66322c2176acbdb90ada1851db6993536fbeaf7",
+    strip_prefix = "nv-codec-headers-n13.1.15.0",
+    url = "https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n13.1.15.0.tar.gz",
+)
+
+# NVIDIA CUDA redistributables for FFmpeg host tooling (nvcc/PTX/SASS codegen,
+# the CUDA runtime headers + libs, the shared crt/ headers, and libnvvm/cicc).
+# third_party/cuda/manifest.json is the SINGLE SOURCE OF TRUTH: it is pinned
+# from the CUDA redistrib manifest at
+#   https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.5.0.json
+# whose release_label is 13.5.0 while every component archive is version
+# 13.5.37; third_party/cuda/pin.json records that manifest as the bundle pin.
+# The cuda_redist module extension derives each repo's URL, sha256, and
+# strip_prefix from the manifest, so no version is duplicated here.
+# These are PREBUILT, PROPRIETARY NVIDIA archives: nothing is compiled, and
+# they are host tooling only -- never linked into the shipped controller and
+# deliberately absent from //third_party:phase3a_gate / phase3a_tests.
+#
+# One repo per component per architecture, mirroring the @mediamtx_dist /
+# @mediamtx_dist_arm64 split: linux-x86_64 for amd64, linux-sbsa for arm64.
+# //third_party/cuda's stable labels select() between them, defaulting to sbsa
+# (this host is aarch64). Each repo's build_file points at the matching
+# in-repo overlay (//third_party/cuda:BUILD.<component>).
+cuda_redist = use_extension("//third_party/cuda:cuda_redist.bzl", "cuda_redist")
+cuda_redist.archives(
+    components = ["cuda_nvcc", "cuda_cudart", "cuda_crt", "libnvvm"],
+    arches = ["linux-x86_64", "linux-sbsa"],
+)
+use_repo(
+    cuda_redist,
+    "cuda_nvcc_linux_x86_64",
+    "cuda_nvcc_linux_sbsa",
+    "cuda_cudart_linux_x86_64",
+    "cuda_cudart_linux_sbsa",
+    "cuda_crt_linux_x86_64",
+    "cuda_crt_linux_sbsa",
+    "libnvvm_linux_x86_64",
+    "libnvvm_linux_sbsa",
 )
 
 # Build-time dev debs for the protoc-gen-c plugin, pinned to the same

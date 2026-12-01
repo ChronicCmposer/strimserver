@@ -1,0 +1,163 @@
+# In-repo package for libav (FFmpeg libav* family built from the pinned
+# 1a748fe2cd43e3ead22fafb1b5b7d77f153898a8 source archive). The six libraries
+# are built by BUILD.libav in the fetched @libav repository; this package
+# exposes one stable filegroup per library, a combined :libav filegroup, the
+# PTX codegen tool, and the version/parse smoke test.
+#
+# The compiled libraries carry no target_compatible_with: --disable-asm makes
+# the build pure C, and the committed configure trees are per-arch but
+# feature-compatible. The filegroups below mirror the libsrt/libfdk_aac
+# select() convention (buildable on both amd64 and arm64).
+
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+
+package(default_visibility = ["//visibility:public"])
+
+# nvcc -gencode target for the scale_cuda PTX blob. The only supported GPU is
+# the g4dn.xlarge / Tesla T4 (compute capability 7.5), so sm_75 is the default.
+# Override for a different GPU, e.g.:
+#   --//third_party/libav:gencode=arch=compute_90,code=sm_90
+# The rule in the external @libav BUILD overlay reads this via the canonical
+# main-repo label @//third_party/libav:gencode.
+string_flag(
+    name = "gencode",
+    build_setting_default = "arch=compute_75,code=sm_75",
+)
+
+exports_files(
+    [
+        "BUILD.libav",
+        "COPYING.LGPLv2.1",
+        "COPYING.LGPLv3",
+        "NOTICE",
+        "libav.bzl",
+        "overlays.bzl",
+        "pin.json",
+        "scale_cuda_ptx.go",
+        "zig_ccbin.go",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The configure-generated per-arch trees (individually referenced by the
+# LIBAV_OVERLAYS map in overlays.bzl, which the libav_archive repo rule applies)
+# and the source patch are exported by path.
+exports_files(
+    glob(["gen/**", "patches/**"]),
+    visibility = ["//visibility:public"],
+)
+
+# Stdlib-only driver for the scale_cuda_ptx rule in BUILD.libav. It runs the
+# pinned nvcc/bin2c in place; see third_party/libav/scale_cuda_ptx.go.
+go_binary(
+    name = "scale_cuda_ptx_tool",
+    srcs = ["scale_cuda_ptx.go"],
+    visibility = ["//visibility:public"],
+)
+
+# Stdlib-only hermetic host-compiler launcher that nvcc uses as -ccbin. It execs
+# the declared zig binary as `<zig> c++ -target <triple> "$@"` with an
+# action-local cache; the preprocessing triple is chosen from the launcher's own
+# build (exec) arch (arm64 -> aarch64 glibc 2.41, amd64 -> x86_64 glibc 2.41).
+# See third_party/libav/zig_ccbin.go. The pure triple/probe helpers live in this
+# library so the binary and go_test share them.
+go_library(
+    name = "zig_ccbin_lib",
+    srcs = ["zig_ccbin.go"],
+    importpath = "strimserver-libav-zigccbin",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "zig_ccbin_tool",
+    embed = [":zig_ccbin_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "zig_ccbin_test",
+    srcs = ["zig_ccbin_test.go"],
+    embed = [":zig_ccbin_lib"],
+)
+
+# Same amd64/arm64 select shape as //third_party/libsrt and
+# //third_party/libfdk_aac.
+_COMPAT = select({
+    "//tools/bazel:is_amd64_target": [],
+    "//tools/bazel:is_arm64_target": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//cpu:aarch64"],
+})
+
+# One stable filegroup per library, over the compiled cc_library in @libav.
+filegroup(
+    name = "avutil",
+    srcs = ["@libav//:avutil"],
+    target_compatible_with = _COMPAT,
+)
+
+filegroup(
+    name = "avcodec",
+    srcs = ["@libav//:avcodec"],
+    target_compatible_with = _COMPAT,
+)
+
+filegroup(
+    name = "avformat",
+    srcs = ["@libav//:avformat"],
+    target_compatible_with = _COMPAT,
+)
+
+filegroup(
+    name = "avfilter",
+    srcs = ["@libav//:avfilter"],
+    target_compatible_with = _COMPAT,
+)
+
+filegroup(
+    name = "swresample",
+    srcs = ["@libav//:swresample"],
+    target_compatible_with = _COMPAT,
+)
+
+filegroup(
+    name = "swscale",
+    srcs = ["@libav//:swscale"],
+    target_compatible_with = _COMPAT,
+)
+
+# Combined buildable artifact (the same convention as a single filegroup over
+# the compiled library, just the whole family).
+filegroup(
+    name = "libav",
+    srcs = [
+        ":avcodec",
+        ":avfilter",
+        ":avformat",
+        ":avutil",
+        ":swresample",
+        ":swscale",
+    ],
+    target_compatible_with = _COMPAT,
+)
+
+# Exercises real symbols across all six libraries: the version plumbing, the
+# mpegts demuxer registration, the mpegts muxer allocation, an AAC ADTS parse,
+# and alloc/free paths in avfilter/swresample/swscale so their static archives
+# are link-checked, not just built. Deliberately NOT part of
+# //third_party:phase3a_gate.
+cc_test(
+    name = "libav_smoke_test",
+    srcs = ["libav_smoke_test.c"],
+    linkstatic = True,
+    target_compatible_with = _COMPAT,
+    deps = [
+        "@libav//:avcodec",
+        "@libav//:avfilter",
+        "@libav//:avformat",
+        "@libav//:avutil",
+        "@libav//:swresample",
+        "@libav//:swscale",
+    ],
+)

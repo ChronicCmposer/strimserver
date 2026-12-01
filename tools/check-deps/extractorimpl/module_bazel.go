@@ -262,7 +262,13 @@ func parseSingleVersionOverride(content, file string) ([]common.Dependency, []co
 func parseHTTPArchive(content, file string) ([]common.Dependency, []common.ExtractionUnknown) {
 	var deps []common.Dependency
 	var unknowns []common.ExtractionUnknown
-	for _, args := range scanCallArgs(content, "http_archive") {
+	// libav_archive is the overlay-carrying wrapper for the same http_archive
+	// shape, so it is parsed identically.
+	var calls []string
+	for _, rule := range []string{"http_archive", "libav_archive"} {
+		calls = append(calls, scanCallArgs(content, rule)...)
+	}
+	for _, args := range calls {
 		name := attrValue(args, "name")
 		// Version extraction is deterministic: consult one structured
 		// attribute at a time, in priority order — the version attribute,

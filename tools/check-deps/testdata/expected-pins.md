@@ -27,16 +27,16 @@ from the **actual working tree** (no invented values).
 
 | Metric | Count |
 |---|---|
-| Total pin tokens | **200** |
-| Currently tracked (`tracked_now=yes`) | **93** |
-| Newly to track (`tracked_now=no`) | **107** |
-| Distinct sources | **31** |
+| Total pin tokens | **233** |
+| Currently tracked (`tracked_now=yes`) | **115** |
+| Newly to track (`tracked_now=no`) | **118** |
+| Distinct sources | **32** |
 
 ### Counts by source
 
 | Source | Entries |
 |---|---|
-| MODULE.bazel:http_archive | 28 |
+| MODULE.bazel:http_archive | 35 |
 | MODULE.bazel:http_file | 4 |
 | MODULE.bazel:bazel_dep | 15 |
 | MODULE.bazel:single_version_override | 2 |
@@ -58,7 +58,8 @@ from the **actual working tree** (no invented values).
 | scripts/upload-artifact.sh | 1 |
 | deploy/aws/fish-deploy.sh | 2 |
 | deploy/aws/.env.example | 1 |
-| third_party/pin.json | 18 |
+| third_party/cuda/manifest.json | 16 |
+| third_party/pin.json | 28 |
 | .env | 14 |
 | streamdeck manifest | 4 |
 | package.json | 10 |
@@ -100,6 +101,13 @@ from the **actual working tree** (no invented values).
 | MODULE.bazel:http_archive | `MODULE.bazel` | libmicrohttpd:sha256 | 04bfe8ef75db7d629a33de767599765cecadc56274a39822d5d081030d577685 | integrity | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | wslay | 1.1.1 | version | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | wslay:sha256 | 90ce68c6dfd614722d44fbb14563a3f6dacc68b548b20ae382ac4f4952c55268 | integrity | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | libsrt | 1.5.7 | version | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | libsrt:sha256 | 017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b | integrity | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | libfdk_aac | 3.0.0 | version | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | libfdk_aac:sha256 | 8538ea8f0f9915e460c106a13e1866a9e13c7ee48c1b67d0b2cf7b4e8159bd1a | integrity | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | libav | 519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477 | integrity | no |
+| MODULE.bazel:http_archive | `MODULE.bazel` | nv_codec_headers | 13.1.15 | version | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | nv_codec_headers:sha256 | 2255bc74d038b95aa4be30f5f66322c2176acbdb90ada1851db6993536fbeaf7 | integrity | yes |
 | MODULE.bazel:http_file | `MODULE.bazel` | iperf3_apk | 3.19.1-r1 | version | yes |
 | MODULE.bazel:http_file | `MODULE.bazel` | iperf3_apk:sha256 | c8fa78ac30761d2dc47d5db7b9056a3b5cfdd565af173a4be1e4449a6b7fd664 | integrity | yes |
 | MODULE.bazel:http_file | `MODULE.bazel` | iperf3_apk_arm64 | 3.19.1-r1 | version | yes |
@@ -136,8 +144,8 @@ from the **actual working tree** (no invented values).
 | MODULE.bazel:apt.install | `MODULE.bazel` | libgcc-s1 | — | version | no |
 | MODULE.bazel:apt.install | `MODULE.bazel` | binutils-x86-64-linux-gnu | — | version | no |
 | MODULE.bazel:oci.pull | `MODULE.bazel` | alpine | sha256:25109184c71bdad752c8312a8623239686a9a2071e8825f20acb8f2198c3f659 | integrity | yes |
-| MODULE.bazel:tarball_strip_symlinks | `MODULE.bazel` | libwebsockets | 5.0.0 | version | no |
-| MODULE.bazel:tarball_strip_symlinks | `MODULE.bazel` | libwebsockets:sha256 | f853c6582101cfcee3a5a9e28ae92ab19d9735c5f31f0bb2e9794b5106123962 | integrity | no |
+| MODULE.bazel:tarball_strip_symlinks | `MODULE.bazel` | libwebsockets | 5.1.0 | version | no |
+| MODULE.bazel:tarball_strip_symlinks | `MODULE.bazel` | libwebsockets:sha256 | 22d44a6440c424388e8a52aaf433cb519c631802d8f146e53eb346520c07376d | integrity | no |
 | MODULE.bazel:deb_extract | `MODULE.bazel` | libprotobuf_dev_arm64 | 3.21.12-11+deb13u1 | version | no |
 | MODULE.bazel:deb_extract | `MODULE.bazel` | libprotobuf_dev_arm64:sha256 | 26e311a867ef831d2378a33e772b1f21924261eedcefe08f7ce852c6176c2836 | integrity | no |
 | MODULE.bazel:deb_extract | `MODULE.bazel` | libprotoc_dev_arm64 | 3.21.12-11+deb13u1 | version | no |
@@ -197,6 +205,22 @@ from the **actual working tree** (no invented values).
 | deploy/aws/fish-deploy.sh | `deploy/aws/fish-deploy.sh` | fish | 4.9.3 | version | no |
 | deploy/aws/fish-deploy.sh | `deploy/aws/fish-deploy.sh` | fish-4.9.3-linux-x86_64.tar.xz:sha256 | 8f643d10ad1abb0ef7072764c01ceb5cf61b2d373fda400cf60f0bad69b7e095 | integrity | no |
 | deploy/aws/.env.example | `deploy/aws/.env.example` | dlami | ami-0eb917ce8b21a5a71 | version | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_nvcc_linux_x86_64 | 13.5.37 | version | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_nvcc_linux_x86_64:sha256 | ac41262734f3c62cd75a502081cfae093b03b846d7f9274d8b1eb41f83209b96 | integrity | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_nvcc_linux_sbsa | 13.5.37 | version | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_nvcc_linux_sbsa:sha256 | 0c6756fdda5a4c5159dc5181788bd68c9d261e71d6f299ebb241185e113254a3 | integrity | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_cudart_linux_x86_64 | 13.5.37 | version | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_cudart_linux_x86_64:sha256 | 26ca1b8963ce1b73e0e77113c711730545cacaaee7233c0526477d96d4c621fe | integrity | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_cudart_linux_sbsa | 13.5.37 | version | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_cudart_linux_sbsa:sha256 | 9da80d6aa87f5bc46971c1343024f30a850aca9aac03da95219880aaf854154f | integrity | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_crt_linux_x86_64 | 13.5.37 | version | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_crt_linux_x86_64:sha256 | 0df5c0ca27392152f370751c82b27ff1ab67661e4810cfc7248e2e03479c9ae0 | integrity | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_crt_linux_sbsa | 13.5.37 | version | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_crt_linux_sbsa:sha256 | 65d373eead42f1544363027c9ee3e6e6eb223c27743749e84ce1e9595bc71b33 | integrity | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | libnvvm_linux_x86_64 | 13.5.37 | version | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | libnvvm_linux_x86_64:sha256 | 8dd4866e387f0ce2259e8dcc91bebdbb59f84c6d4505b3bba46ae91b9a11dd16 | integrity | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | libnvvm_linux_sbsa | 13.5.37 | version | yes |
+| third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | libnvvm_linux_sbsa:sha256 | 6c79308860d5eb47c6dd3693652a4d7cd430050438d31d5f036aa0b19583f2ea | integrity | yes |
 | third_party/pin.json | `third_party/libmicrohttpd/pin.json` | libmicrohttpd | 1.0.10 | version | no |
 | third_party/pin.json | `third_party/libmicrohttpd/pin.json` | libmicrohttpd:sha256 | 04bfe8ef75db7d629a33de767599765cecadc56274a39822d5d081030d577685 | integrity | no |
 | third_party/pin.json | `third_party/wslay/pin.json` | wslay | 1.1.1 | version | no |
@@ -209,12 +233,22 @@ from the **actual working tree** (no invented values).
 | third_party/pin.json | `third_party/containerd-api/pin.json` | containerd-api:sha256 | 6978892e8ab09b36f5c09311f856ae07411cd9efd76a5213d125a733f08753fa | integrity | no |
 | third_party/pin.json | `third_party/curl/pin.json` | curl | 8.23.0 | version | no |
 | third_party/pin.json | `third_party/curl/pin.json` | curl:sha256 | e3de77cfa6367083c776a26647fc9f633b538c06c3baa73d931a252ac8f72b49 | integrity | no |
-| third_party/pin.json | `third_party/libwebsockets/pin.json` | libwebsockets | 5.0.0 | version | no |
-| third_party/pin.json | `third_party/libwebsockets/pin.json` | libwebsockets:sha256 | f853c6582101cfcee3a5a9e28ae92ab19d9735c5f31f0bb2e9794b5106123962 | integrity | no |
+| third_party/pin.json | `third_party/libwebsockets/pin.json` | libwebsockets | 5.1.0 | version | no |
+| third_party/pin.json | `third_party/libwebsockets/pin.json` | libwebsockets:sha256 | 22d44a6440c424388e8a52aaf433cb519c631802d8f146e53eb346520c07376d | integrity | no |
 | third_party/pin.json | `third_party/mbedtls/pin.json` | mbedtls | 3.6.7 | version | no |
 | third_party/pin.json | `third_party/mbedtls/pin.json` | mbedtls:sha256 | a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6 | integrity | no |
 | third_party/pin.json | `third_party/protobuf-c/pin.json` | protobuf-c | 1.5.2 | version | no |
 | third_party/pin.json | `third_party/protobuf-c/pin.json` | protobuf-c:sha256 | e2c86271873a79c92b58fef7ebf8de1aa0df4738347a8bd5d4e65a80a16d0d24 | integrity | no |
+| third_party/pin.json | `third_party/libsrt/pin.json` | srt | 1.5.7 | version | no |
+| third_party/pin.json | `third_party/libsrt/pin.json` | srt:sha256 | 017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b | integrity | no |
+| third_party/pin.json | `third_party/libfdk_aac/pin.json` | fdk-aac | 3.0.0 | version | no |
+| third_party/pin.json | `third_party/libfdk_aac/pin.json` | fdk-aac:sha256 | 8538ea8f0f9915e460c106a13e1866a9e13c7ee48c1b67d0b2cf7b4e8159bd1a | integrity | no |
+| third_party/pin.json | `third_party/nv-codec-headers/pin.json` | nv-codec-headers | n13.1.15.0 | version | no |
+| third_party/pin.json | `third_party/nv-codec-headers/pin.json` | nv-codec-headers:sha256 | 2255bc74d038b95aa4be30f5f66322c2176acbdb90ada1851db6993536fbeaf7 | integrity | no |
+| third_party/pin.json | `third_party/cuda/pin.json` | cuda | 13.5.0 | version | no |
+| third_party/pin.json | `third_party/cuda/pin.json` | cuda:sha256 | 401529e951b845788177f999c0756c520c4d0db1cd4cd05c0a295e331884b596 | integrity | no |
+| third_party/pin.json | `third_party/libav/pin.json` | FFmpeg | 1a748fe2cd43e3ead22fafb1b5b7d77f153898a8 | version | no |
+| third_party/pin.json | `third_party/libav/pin.json` | FFmpeg:sha256 | 519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477 | integrity | no |
 | .env | `.env` | PROJECT_GO_VERSION_TAG | go1.27.4 | version | no |
 | .env | `.env` | S3_BUCKET_NAME | strimserver.cvbn.cc | version | no |
 | .env | `.env` | DEPLOYMENT_SRC | s3://strimserver.cvbn.cc/${STRIMSERVER_C_X86_64_DEPLOYMENT_FILE_NAME} | version | no |
@@ -286,6 +320,9 @@ from the **actual working tree** (no invented values).
   the oracle expects the new extractor to resolve them.
 - `openssh_dist` / `openssh_dist_arm64` are bare-file (`s3_http_file`) pins: no
   version token is encoded in the name, so only their sha256 is enumerated.
-- `third_party/*/pin.json` covers all 9 vendored libs; the 6 that are also
-  fetched via `MODULE.bazel` `http_archive` (§http_archive) are listed under
-  both sources because dedupe keys on file.
+- `third_party/*/pin.json` covers all 14 vendored libs. They arrive via
+  different fetch mechanisms: CUDA through the `cuda_redist` module extension,
+  libav through `libav_archive`, libwebsockets through
+  `tarball_strip_symlinks`, and the rest via `MODULE.bazel` `http_archive`
+  (§http_archive). Libs are listed under both sources because dedupe keys on
+  file.

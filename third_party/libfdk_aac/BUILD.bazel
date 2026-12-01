@@ -1,0 +1,40 @@
+# In-repo package for libfdk_aac (Fraunhofer FDK AAC). The library itself is
+# built in the fetched @libfdk_aac repo by BUILD.libfdk_aac; this package
+# exposes the gate filegroup and the encoder/decoder smoke test.
+
+load("@rules_cc//cc:defs.bzl", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(
+    ["BUILD.libfdk_aac", "NOTICE", "pin.json"],
+    visibility = ["//visibility:public"],
+)
+
+# The gate wants a buildable artifact, not the raw cc_library; a filegroup
+# over the compiled library is the same "buildable artifact" convention used
+# by //third_party/libsrt:libsrt.
+filegroup(
+    name = "libfdk_aac",
+    srcs = ["@libfdk_aac//:fdk_aac"],
+    target_compatible_with = select({
+        "//tools/bazel:is_amd64_target": [],
+        "//tools/bazel:is_arm64_target": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//cpu:aarch64"],
+    }),
+)
+
+cc_test(
+    name = "fdk_aac_smoke_test",
+    srcs = ["fdk_aac_smoke_test.cpp"],
+    linkstatic = True,
+    # Only static linking is the test's own concern; -lm comes from
+    # @libfdk_aac//:fdk_aac's linkopts.
+    linkopts = ["-static"],
+    target_compatible_with = select({
+        "//tools/bazel:is_amd64_target": [],
+        "//tools/bazel:is_arm64_target": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//cpu:aarch64"],
+    }),
+    deps = ["@libfdk_aac//:fdk_aac"],
+)

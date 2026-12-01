@@ -285,6 +285,79 @@
   },
   "selectedYankedVersions": {},
   "moduleExtensions": {
+    "//third_party/cuda:cuda_redist.bzl%cuda_redist": {
+      "general": {
+        "bzlTransitiveDigest": "6DW3kCXmMDq+152vyqGVppLLZgo7MTmkkpHd9ofHwqo=",
+        "usagesDigest": "G62EUPCOQB6XY9Y+7m8Y/lwZhAZuFI9267odcTbwpE4=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "cuda_nvcc_linux_x86_64": {
+            "repoRuleId": "@@//third_party/cuda:cuda_redist.bzl%_cuda_redist_repository",
+            "attributes": {
+              "component": "cuda_nvcc",
+              "arch": "linux-x86_64",
+              "build_file": "@@//third_party/cuda:BUILD.cuda_nvcc"
+            }
+          },
+          "cuda_nvcc_linux_sbsa": {
+            "repoRuleId": "@@//third_party/cuda:cuda_redist.bzl%_cuda_redist_repository",
+            "attributes": {
+              "component": "cuda_nvcc",
+              "arch": "linux-sbsa",
+              "build_file": "@@//third_party/cuda:BUILD.cuda_nvcc"
+            }
+          },
+          "cuda_cudart_linux_x86_64": {
+            "repoRuleId": "@@//third_party/cuda:cuda_redist.bzl%_cuda_redist_repository",
+            "attributes": {
+              "component": "cuda_cudart",
+              "arch": "linux-x86_64",
+              "build_file": "@@//third_party/cuda:BUILD.cuda_cudart"
+            }
+          },
+          "cuda_cudart_linux_sbsa": {
+            "repoRuleId": "@@//third_party/cuda:cuda_redist.bzl%_cuda_redist_repository",
+            "attributes": {
+              "component": "cuda_cudart",
+              "arch": "linux-sbsa",
+              "build_file": "@@//third_party/cuda:BUILD.cuda_cudart"
+            }
+          },
+          "cuda_crt_linux_x86_64": {
+            "repoRuleId": "@@//third_party/cuda:cuda_redist.bzl%_cuda_redist_repository",
+            "attributes": {
+              "component": "cuda_crt",
+              "arch": "linux-x86_64",
+              "build_file": "@@//third_party/cuda:BUILD.cuda_crt"
+            }
+          },
+          "cuda_crt_linux_sbsa": {
+            "repoRuleId": "@@//third_party/cuda:cuda_redist.bzl%_cuda_redist_repository",
+            "attributes": {
+              "component": "cuda_crt",
+              "arch": "linux-sbsa",
+              "build_file": "@@//third_party/cuda:BUILD.cuda_crt"
+            }
+          },
+          "libnvvm_linux_x86_64": {
+            "repoRuleId": "@@//third_party/cuda:cuda_redist.bzl%_cuda_redist_repository",
+            "attributes": {
+              "component": "libnvvm",
+              "arch": "linux-x86_64",
+              "build_file": "@@//third_party/cuda:BUILD.libnvvm"
+            }
+          },
+          "libnvvm_linux_sbsa": {
+            "repoRuleId": "@@//third_party/cuda:cuda_redist.bzl%_cuda_redist_repository",
+            "attributes": {
+              "component": "libnvvm",
+              "arch": "linux-sbsa",
+              "build_file": "@@//third_party/cuda:BUILD.libnvvm"
+            }
+          }
+        }
+      }
+    },
     "@@aspect_tools_telemetry+//:extension.bzl%telemetry": {
       "general": {
         "bzlTransitiveDigest": "3Dz1J6jY+ftpUHn2HUY0F2dzp0hgl4KCOgVSEkpsaC0=",

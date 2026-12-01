@@ -107,6 +107,7 @@ go_library(
     srcs = [
         "extractorimpl/appmanifest.go",
         "extractorimpl/bazelrc.go",
+        "extractorimpl/cuda.go",
         "extractorimpl/env.go",
         "extractorimpl/go_mod.go",
         "extractorimpl/gosum.go",
@@ -134,10 +135,15 @@ filegroup(
     srcs = [
         "//third_party/cares:pin.json",
         "//third_party/containerd-api:pin.json",
+        "//third_party/cuda:pin.json",
         "//third_party/curl:pin.json",
+        "//third_party/libav:pin.json",
+        "//third_party/libfdk_aac:pin.json",
         "//third_party/libmicrohttpd:pin.json",
         "//third_party/libwebsockets:pin.json",
+        "//third_party/libsrt:pin.json",
         "//third_party/mbedtls:pin.json",
+        "//third_party/nv-codec-headers:pin.json",
         "//third_party/protobuf-c:pin.json",
         "//third_party/wslay:pin.json",
         "//third_party/yyjson:pin.json",

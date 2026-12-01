@@ -620,7 +620,7 @@ func TestExtractModuleBazelRealRepo(t *testing.T) {
 		name     string
 		version  string
 	}{
-		{common.CategoryToolBinary, "libwebsockets", "5.0.0"},
+		{common.CategoryToolBinary, "libwebsockets", "5.1.0"},
 		{common.CategoryToolBinary, "libprotobuf_dev_arm64", "3.21.12-11+deb13u1"},
 		{common.CategoryToolBinary, "libprotoc_dev_arm64", "3.21.12-11+deb13u1"},
 		{common.CategoryToolBinary, "protobuf_compiler_arm64", "3.21.12-11+deb13u1"},

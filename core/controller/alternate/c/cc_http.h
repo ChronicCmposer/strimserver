@@ -1,7 +1,7 @@
 /*
  * cc_http.h — HTTP/1.1 + WebSocket serving layer (Phase 4.6).
  *
- * Thin, fixed-arity C wrapper over the vendored libwebsockets v5.0.0
+ * Thin, fixed-arity C wrapper over the vendored libwebsockets v5.1.0
  * (server-only, H1 + WS roles — no SSL, no HTTP/2, no client). This file
  * owns ALL libwebsockets calls: context/vhost lifecycle, HTTP request
  * parsing (method/path/body), the protocol callback switch, ws handshake/

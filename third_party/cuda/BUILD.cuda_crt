@@ -1,0 +1,32 @@
+# Overlaid BUILD for the NVIDIA cuda_crt redistributable repo (applied as
+# BUILD.bazel inside the fetched @cuda_crt_linux_* repositories).
+#
+# cuda_crt is headers-only: the shared `crt/` headers (host_config.h,
+# host_defines.h, math_functions.h, the sm_*_rt intrinsics, ...) that the CUDA
+# runtime and nvcc-generated code include. There is no compiled source and no
+# link step. `includes = ["include"]` is what makes <crt/host_config.h>
+# resolve, which is also how cudart's <cuda_runtime.h> reaches it via a quoted
+# "crt/host_config.h" include.
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# The crt tree mixes *.h, *.hpp and extensionless headers (e.g.
+# include/crt/nvfunctional), and some headers are #included by name with no
+# extension, so the glob covers the whole tree rather than *.h only.
+cc_library(
+    name = "crt",
+    hdrs = glob(["include/**"]),
+    includes = ["include"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+exports_files(["LICENSE"])
+
+# Full crt/ header file set for exec-config actions (the scale_cuda PTX codegen
+# sandbox); the cc_library above only carries them through CcInfo.
+filegroup(
+    name = "crt_files",
+    srcs = glob(["include/**"]),
+)

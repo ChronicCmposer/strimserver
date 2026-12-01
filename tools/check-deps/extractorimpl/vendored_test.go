@@ -198,15 +198,20 @@ func TestExtractVendoredPinsRealRepo(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"libmicrohttpd":  "1.0.10",
-		"wslay":          "1.1.1",
-		"yyjson":         "0.13.0",
-		"libwebsockets":  "5.0.0",
-		"protobuf-c":     "1.5.2",
-		"curl":           "8.23.0",
-		"mbedtls":        "3.6.7",
-		"c-ares":         "1.34.9",
-		"containerd-api": "1.12.0",
+		"libmicrohttpd":    "1.0.10",
+		"wslay":            "1.1.1",
+		"yyjson":           "0.13.0",
+		"libwebsockets":    "5.1.0",
+		"protobuf-c":       "1.5.2",
+		"curl":             "8.23.0",
+		"mbedtls":          "3.6.7",
+		"c-ares":           "1.34.9",
+		"containerd-api":   "1.12.0",
+		"srt":              "1.5.7",
+		"fdk-aac":          "3.0.0",
+		"nv-codec-headers": "n13.1.15.0",
+		"cuda":             "13.5.0",
+		"FFmpeg":           "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
 	}
 	got := make(map[string]string, len(deps))
 	for _, dep := range deps {

@@ -111,6 +111,7 @@ func main() {
 		extractorimpl.ExtractWorkflows,
 		extractorimpl.ExtractScripts,
 		extractorimpl.ExtractVendoredPins,
+		extractorimpl.ExtractCudaManifestPins,
 		extractorimpl.ExtractAppManifest,
 		extractorimpl.ExtractEnv,
 		extractorimpl.ExtractBazelrc,

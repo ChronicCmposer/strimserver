@@ -1,0 +1,42 @@
+/*
+ * SRT - Secure, Reliable, Transport
+ * Copyright (c) 2018 Haivision Systems Inc.
+ * 
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ * 
+ */
+
+/*****************************************************************************
+written by
+   Haivision Systems Inc.
+ *****************************************************************************/
+
+/*
+ * Committed equivalent of the configure/CMake-generated srtcore/version.h for
+ * SRT 1.5.7. Derived from upstream srtcore/version.h.in with the three version
+ * components substituted and the optional SRT_VERSION_BUILD #cmakedefine
+ * dropped (no CI build number). Target-arch independent, so it is committed
+ * and overlaid at the fetched @libsrt repo root, where srtcore/srt.h's
+ * `#include "version.h"` resolves it via `-I .`.
+ */
+
+#ifndef INC_SRT_VERSION_H
+#define INC_SRT_VERSION_H
+
+// To construct version value
+#define SRT_MAKE_VERSION(major, minor, patch) \
+   ((patch) + ((minor)*0x100) + ((major)*0x10000))
+#define SRT_MAKE_VERSION_VALUE SRT_MAKE_VERSION
+
+#define SRT_VERSION_MAJOR 1
+#define SRT_VERSION_MINOR 5
+#define SRT_VERSION_PATCH 7
+
+#define SRT_VERSION_STRING "1.5.7"
+#define SRT_VERSION_VALUE \
+   SRT_MAKE_VERSION_VALUE( \
+      SRT_VERSION_MAJOR, SRT_VERSION_MINOR, SRT_VERSION_PATCH )
+
+#endif // INC_SRT_VERSION_H

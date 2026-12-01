@@ -1,0 +1,43 @@
+# Overlaid BUILD for the NVIDIA cuda_nvcc redistributable repo (applied as
+# BUILD.bazel inside the fetched @cuda_nvcc_linux_* repositories).
+#
+# cuda_nvcc ships the device compiler driver nvcc, its PTX/SASS assemblers and
+# helpers (ptxas, nvlink, cudafe++, fatbinary, bin2c, __nvcc_device_query), the
+# nvcc.profile, the crt link stubs, and one public header.
+#
+# These are inert pinned archive contents, NOT a runnable CUDA toolchain. The
+# archive holds only bin/ and include/; bin/nvcc.profile expects TOP/nvvm and
+# TOP/lib next to bin/, but nvvm/ lives in @libnvvm_linux_* and lib/ in
+# @cuda_cudart_linux_*, and this package does not build a merged CUDA_HOME.
+# Running these binaries is done out of band by tools/ffmpeg-dist/build.sh,
+# which reads the manifest itself and references no Bazel label. So they are
+# exported as filegroups/raw files, never fed to the C++ toolchain or run from
+# a Bazel target.
+
+package(default_visibility = ["//visibility:public"])
+
+# The pinned bin/ tools and their include root, for provenance/audit only.
+# glob (not a fixed list) keeps future helper tools in the group without an
+# edit.
+filegroup(
+    name = "nvcc_files",
+    srcs = glob(["bin/**", "include/**"]),
+)
+
+# Named handles for the individual pinned artifacts (e.g. ptxas) so a target
+# can reference exactly one file instead of the whole bin/ tree. They are
+# provenance handles, not an executable toolchain.
+exports_files([
+    "LICENSE",
+    "bin/nvcc",
+    "bin/nvcc.profile",
+    "bin/ptxas",
+    "bin/nvlink",
+    "bin/cudafe++",
+    "bin/fatbinary",
+    "bin/bin2c",
+    "bin/__nvcc_device_query",
+    "bin/crt/link.stub",
+    "bin/crt/prelink.stub",
+    "include/fatbinary_section.h",
+])

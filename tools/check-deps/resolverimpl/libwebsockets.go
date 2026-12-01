@@ -15,8 +15,8 @@ const (
 	libwebsocketsRepo  = "libwebsockets"
 )
 
-// libwebsockets releases are tagged "v5.0.0". normalizeLibwebsocketsTag strips
-// the leading v so the result compares against the "5.0.0" the extractor
+// libwebsockets releases are tagged "v5.1.0". normalizeLibwebsocketsTag strips
+// the leading v so the result compares against the "5.1.0" the extractor
 // recorded.
 func normalizeLibwebsocketsTag(tag string) (string, error) {
 	version := strings.TrimPrefix(tag, "v")

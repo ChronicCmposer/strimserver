@@ -268,6 +268,12 @@
     "until": "2027-06-30"
   },
   {
+    "id": "npm/node",
+    "file": "tools/opencode-plugin/package.json",
+    "reason": "npm dependency declared in package.json (engines.node); check-deps has no per-package npm registry resolver (the native pnpm batch resolver only reports already-outdated packages, not current pins). Re-evaluate when an npm registry resolver is wired.",
+    "until": "2027-06-30"
+  },
+  {
     "id": "npm/rollup",
     "file": "tools/streamdeck-plugin/package.json",
     "reason": "npm dependency declared in package.json; check-deps has no per-package npm registry resolver (the native pnpm batch resolver only reports already-outdated packages, not current pins). Re-evaluate when an npm registry resolver is wired.",
@@ -289,6 +295,24 @@
     "id": "tool-binary/wslay",
     "file": "third_party/wslay/pin.json",
     "reason": "Vendored C library pinned by third_party/wslay/pin.json (tatsuhiro-t/wslay, release-N.N.N tags); no automated upstream resolver is wired for this project. Re-evaluate when a wslay resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/srt",
+    "file": "third_party/libsrt/pin.json",
+    "reason": "Vendored C++ library pinned by third_party/libsrt/pin.json (Haivision/srt, vN.N.N tags); no automated upstream resolver is wired for this project. Re-evaluate when an SRT resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/fdk-aac",
+    "file": "third_party/libfdk_aac/pin.json",
+    "reason": "Vendored C++ library pinned by third_party/libfdk_aac/pin.json (mstorsjo/fdk-aac, vN.N.N tags); no automated upstream resolver is wired for this project. Re-evaluate when an fdk-aac resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/FFmpeg",
+    "file": "third_party/libav/pin.json",
+    "reason": "Vendored FFmpeg libav* source pinned by third_party/libav/pin.json to commit 1a748fe2cd43e3ead22fafb1b5b7d77f153898a8 (the build.sh FFMPEG_COMMIT); a raw commit archive has no semver upstream resolver. Re-evaluate when an FFmpeg commit resolver is added.",
     "until": "2027-06-30"
   },
   {
@@ -360,6 +384,84 @@
     "id": "tool-binary/wslay",
     "file": "MODULE.bazel",
     "reason": "wslay source archive fetched by MODULE.bazel's http_archive; the same pin is audited through third_party/wslay/pin.json, and no automated upstream resolver is wired. Re-evaluate when a wslay resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/libsrt",
+    "file": "MODULE.bazel",
+    "reason": "libsrt source archive fetched by MODULE.bazel's http_archive; the same pin is audited through third_party/libsrt/pin.json, and no automated upstream resolver is wired. Re-evaluate when an SRT resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/libfdk_aac",
+    "file": "MODULE.bazel",
+    "reason": "Fraunhofer FDK AAC source archive fetched by MODULE.bazel's http_archive; the same pin is audited through third_party/libfdk_aac/pin.json, and no automated upstream resolver is wired. Re-evaluate when an fdk-aac resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/nv-codec-headers",
+    "file": "third_party/nv-codec-headers/pin.json",
+    "reason": "Vendored headers pinned by third_party/nv-codec-headers/pin.json (FFmpeg/nv-codec-headers, nN.N.N.N tags); no automated upstream resolver is wired for this project. The tag spelling is n13.1.15.0 while the http_archive extractor derives 13.1.15 from strip_prefix. Re-evaluate when an nv-codec-headers resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/nv_codec_headers",
+    "file": "MODULE.bazel",
+    "reason": "nv-codec-headers source archive fetched by MODULE.bazel's http_archive; the same pin is audited through third_party/nv-codec-headers/pin.json, and no automated upstream resolver is wired. The tag spelling is n13.1.15.0 while the http_archive extractor derives 13.1.15 from strip_prefix. Re-evaluate when an nv-codec-headers resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/cuda_nvcc_linux_x86_64",
+    "file": "third_party/cuda/manifest.json",
+    "reason": "NVIDIA cuda_nvcc redistributable (prebuilt nvcc host tools) fetched by the cuda_redist module extension from the pinned CUDA redistrib manifest; no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/cuda_nvcc_linux_sbsa",
+    "file": "third_party/cuda/manifest.json",
+    "reason": "NVIDIA cuda_nvcc redistributable (prebuilt nvcc host tools) fetched by the cuda_redist module extension from the pinned CUDA redistrib manifest; no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/cuda_cudart_linux_x86_64",
+    "file": "third_party/cuda/manifest.json",
+    "reason": "NVIDIA cuda_cudart redistributable (CUDA runtime headers + prebuilt libs) fetched by the cuda_redist module extension from the pinned CUDA redistrib manifest; no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/cuda_cudart_linux_sbsa",
+    "file": "third_party/cuda/manifest.json",
+    "reason": "NVIDIA cuda_cudart redistributable (CUDA runtime headers + prebuilt libs) fetched by the cuda_redist module extension from the pinned CUDA redistrib manifest; no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/cuda_crt_linux_x86_64",
+    "file": "third_party/cuda/manifest.json",
+    "reason": "NVIDIA cuda_crt redistributable (shared crt/ headers) fetched by the cuda_redist module extension from the pinned CUDA redistrib manifest; no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/cuda_crt_linux_sbsa",
+    "file": "third_party/cuda/manifest.json",
+    "reason": "NVIDIA cuda_crt redistributable (shared crt/ headers) fetched by the cuda_redist module extension from the pinned CUDA redistrib manifest; no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/libnvvm_linux_x86_64",
+    "file": "third_party/cuda/manifest.json",
+    "reason": "NVIDIA libnvvm redistributable (NVVM compiler shared library) fetched by the cuda_redist module extension from the pinned CUDA redistrib manifest; no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/libnvvm_linux_sbsa",
+    "file": "third_party/cuda/manifest.json",
+    "reason": "NVIDIA libnvvm redistributable (NVVM compiler shared library) fetched by the cuda_redist module extension from the pinned CUDA redistrib manifest; no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/cuda",
+    "file": "third_party/cuda/pin.json",
+    "reason": "CUDA redistributable bundle pinned by third_party/cuda/pin.json to the CUDA redistrib manifest (release_label 13.5.0); no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
     "until": "2027-06-30"
   }
 ]

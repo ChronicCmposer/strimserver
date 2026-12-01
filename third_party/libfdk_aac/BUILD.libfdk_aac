@@ -1,0 +1,104 @@
+# Overlaid BUILD for the upstream mstorsjo/fdk-aac repo (applied as
+# BUILD.bazel inside the fetched @libfdk_aac repository).
+#
+# This builds only the classic Fraunhofer FDK AAC library whose sources live
+# under cpp/. v3.0.0 additionally ships a separate fdk-xhe-aac library under
+# xhe-aac/; that is intentionally NOT built here, and the globs below are
+# scoped to cpp/ so it can never leak into this target.
+#
+# Build shape (mirrors upstream CMake's public/private include split):
+#   - Static C++ library with exceptions and RTTI disabled
+#     (upstream AM_CXXFLAGS = -fno-exceptions -fno-rtti).
+#   - Exactly the 13 cpp/lib*/src directories of sources.
+#   - Only the 3 CMake-PUBLIC include dirs (libAACdec, libAACenc, libSYS) are
+#     exposed on the target's `includes`/`hdrs`, so consumers see just the
+#     public API headers.
+#   - The 10 CMake-PRIVATE include dirs are supplied to fdk_aac's own compile
+#     actions through :private_headers (an implementation_dep), so the
+#     internal headers (including libFDK/include/{arm,mips,ppc,x86}) never
+#     leak to consumers.
+#   - No configure-generated header: unlike SRT (version.h) or wslay
+#     (config.h), fdk-aac has no generated config header to overlay.
+#   - Consumers link a C++ library: fdk-aac is C++, so a C consumer must link
+#     through the C++ driver.
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# The include directories upstream CMake marks PUBLIC: the public API headers
+# (aacdecoder_lib.h, aacenc_lib.h, machine_type.h) live here.
+_PUBLIC_INCLUDE_DIRS = [
+    "cpp/libAACdec/include",
+    "cpp/libAACenc/include",
+    "cpp/libSYS/include",
+]
+
+# The include directories upstream CMake marks PRIVATE: internal implementation
+# headers that fdk_aac's own sources include but that consumers must not see.
+_PRIVATE_INCLUDE_DIRS = [
+    "cpp/libArithCoding/include",
+    "cpp/libDRCdec/include",
+    "cpp/libSACdec/include",
+    "cpp/libSACenc/include",
+    "cpp/libSBRdec/include",
+    "cpp/libSBRenc/include",
+    "cpp/libMpegTPDec/include",
+    "cpp/libMpegTPEnc/include",
+    "cpp/libFDK/include",
+    "cpp/libPCMutils/include",
+]
+
+config_setting(
+    name = "is_amd64_target",
+    constraint_values = ["@platforms//cpu:x86_64"],
+)
+
+config_setting(
+    name = "is_arm64_target",
+    constraint_values = ["@platforms//cpu:aarch64"],
+)
+
+# Private headers for the internal cpp/lib*/include directories. fdk_aac's own
+# sources include these by name, but the public headers never do, so this
+# include path is an implementation detail. Supplying it through
+# implementation_deps gives fdk_aac's compile actions the -I paths without ever
+# leaking them to consumers of :fdk_aac.
+cc_library(
+    name = "private_headers",
+    # The recursive pattern captures the per-architecture headers that libFDK
+    # includes by path (arm/, mips/, ppc/, x86/ under libFDK/include).
+    hdrs = glob([dir + "/**/*.h" for dir in _PRIVATE_INCLUDE_DIRS]),
+    includes = _PRIVATE_INCLUDE_DIRS,
+    features = ["-supports_dynamic_linker"],
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "fdk_aac",
+    srcs = glob(["cpp/*/src/*.cpp"]) + glob(["cpp/*/src/*.h"]),
+    # Only the public API headers; the 10 private include dirs are supplied to
+    # this target's own compilation via :private_headers below.
+    hdrs = glob([dir + "/**/*.h" for dir in _PUBLIC_INCLUDE_DIRS]),
+    # Some cpp/lib*/src files are textually #include'd by their parent
+    # translation unit (e.g. libFDK/src/fft_rad2.cpp includes
+    # arm/fft_rad2_arm.cpp) rather than compiled on their own. Stage them as
+    # textual headers so they are available without being compiled twice.
+    textual_hdrs = glob([
+        "cpp/*/src/*/*.cpp",
+    ]),
+    includes = _PUBLIC_INCLUDE_DIRS,
+    copts = [
+        "-fno-exceptions",
+        "-fno-rtti",
+    ],
+    features = ["-supports_dynamic_linker"],
+    linkstatic = True,
+    linkopts = ["-lm"],
+    target_compatible_with = select({
+        "//:is_amd64_target": [],
+        "//:is_arm64_target": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//cpu:aarch64"],
+    }),
+    implementation_deps = [":private_headers"],
+)

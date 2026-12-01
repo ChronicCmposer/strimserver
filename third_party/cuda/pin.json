@@ -1,0 +1,6 @@
+{
+  "name": "cuda",
+  "version": "13.5.0",
+  "upstream": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.5.0.json",
+  "sha256": "401529e951b845788177f999c0756c520c4d0db1cd4cd05c0a295e331884b596"
+}

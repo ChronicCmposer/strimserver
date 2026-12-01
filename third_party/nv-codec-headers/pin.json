@@ -1,0 +1,8 @@
+{
+  "name": "nv-codec-headers",
+  "version": "n13.1.15.0",
+  "upstream": "https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n13.1.15.0.tar.gz",
+  "sha256": "2255bc74d038b95aa4be30f5f66322c2176acbdb90ada1851db6993536fbeaf7",
+  "owner_repo": "FFmpeg/nv-codec-headers",
+  "commit": "0a6fba9a2820628b8103464f4c8753ee05838baa"
+}

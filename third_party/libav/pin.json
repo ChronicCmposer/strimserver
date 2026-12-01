@@ -1,0 +1,8 @@
+{
+  "name": "FFmpeg",
+  "version": "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
+  "upstream": "https://github.com/FFmpeg/FFmpeg/archive/1a748fe2cd43e3ead22fafb1b5b7d77f153898a8.tar.gz",
+  "sha256": "519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477",
+  "commit": "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
+  "owner_repo": "FFmpeg/FFmpeg"
+}

@@ -109,7 +109,7 @@ cc_test(
 
 # ---------------------------------------------------------------------------
 # Phase 4.6: cc_http — the HTTP/1.1 + websocket serving layer (thin C wrapper
-# over the vendored libwebsockets v5.0.0 server-only static lib; the asm
+# over the vendored libwebsockets v5.1.0 server-only static lib; the asm
 # module core/controller/alternate/asm/cc_http.S owns the wire logic and is linked into
 # the cc_binary at 4.8). The static lib requires -lm -ldl -lpthread.
 # ---------------------------------------------------------------------------

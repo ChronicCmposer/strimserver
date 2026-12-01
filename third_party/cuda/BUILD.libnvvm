@@ -1,0 +1,55 @@
+# Overlaid BUILD for the NVIDIA libnvvm redistributable repo (applied as
+# BUILD.bazel inside the fetched @libnvvm_linux_* repositories).
+#
+# libnvvm is the host-side NVVM (LLVM-derived) compiler library that cicc and
+# nvcc drive. It ships only a shared object -- nvvm/lib64/libnvvm.so.4.0.0
+# (SONAME libnvvm.so.4), reachable through a libnvvm.so.4 / libnvvm.so symlink
+# chain -- and no static .a, so there is nothing to link statically. It also
+# carries the standalone compiler driver `cicc` and the libdevice bitcode
+# (libdevice.10.bc) that PTX generation consumes. These are inert pinned
+# artifacts for out-of-band use; none of it is linked into the shipped
+# controller.
+
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# Header-only view: <nvvm.h> with nvvm/include on the include path. Used by
+# the compile-only smoke test so it does not pull in the glibc .so.
+cc_library(
+    name = "nvvm_headers",
+    hdrs = ["nvvm/include/nvvm.h"],
+    includes = ["nvvm/include"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# The full library: upstream ships only a shared object, no .a. The archive
+# lays out an explicit symlink chain nvvm/lib64/libnvvm.so ->
+# libnvvm.so.4 -> libnvvm.so.4.0.0, and the real object's SONAME is
+# libnvvm.so.4. Point shared_library at the SONAME-matching libnvvm.so.4 so
+# Bazel materializes a file whose name matches the DT_NEEDED entry (naming the
+# unversioned libnvvm.so here would leave a SONAME libnvvm.so.4 with no
+# matching file in the solib/runfiles dir).
+cc_import(
+    name = "nvvm",
+    hdrs = ["nvvm/include/nvvm.h"],
+    includes = ["nvvm/include"],
+    shared_library = "nvvm/lib64/libnvvm.so.4",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# Inert tools/data an out-of-band merge copies next to nvcc: the cicc driver
+# and the libdevice bitcode PTX generation needs. Not executed from Bazel.
+filegroup(
+    name = "nvvm_tools",
+    srcs = [
+        "nvvm/bin/cicc",
+        "nvvm/libdevice/libdevice.10.bc",
+    ],
+)
+
+exports_files([
+    "LICENSE",
+    "nvvm/bin/cicc",
+    "nvvm/libdevice/libdevice.10.bc",
+])

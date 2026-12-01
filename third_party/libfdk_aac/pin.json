@@ -1,0 +1,7 @@
+{
+  "name": "fdk-aac",
+  "version": "3.0.0",
+  "upstream": "https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v3.0.0.tar.gz",
+  "sha256": "8538ea8f0f9915e460c106a13e1866a9e13c7ee48c1b67d0b2cf7b4e8159bd1a",
+  "owner_repo": "mstorsjo/fdk-aac"
+}
