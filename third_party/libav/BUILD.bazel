@@ -11,6 +11,7 @@
 
 load("@rules_cc//cc:defs.bzl", "cc_test")
 load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 
 package(default_visibility = ["//visibility:public"])
@@ -152,6 +153,24 @@ cc_test(
     srcs = ["libav_smoke_test.c"],
     linkstatic = True,
     target_compatible_with = _COMPAT,
+    deps = [
+        "@libav//:avcodec",
+        "@libav//:avfilter",
+        "@libav//:avformat",
+        "@libav//:avutil",
+        "@libav//:swresample",
+        "@libav//:swscale",
+    ],
+)
+
+# Architecture-agnostic Rust smoke test over the same six static archives. It
+# links the @libav targets directly (as the C test does) so the Rust toolchain's
+# cc-library link path is exercised on host GNU and both musl configs. No
+# target_compatible_with and no `manual`: it runs wherever the libs build.
+rust_test(
+    name = "libav_rust_smoke_test",
+    srcs = ["libav_rust_smoke_test.rs"],
+    edition = "2024",
     deps = [
         "@libav//:avcodec",
         "@libav//:avfilter",

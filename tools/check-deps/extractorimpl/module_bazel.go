@@ -136,6 +136,20 @@ var (
 	digestRe       = regexp.MustCompile(`sha256:[0-9a-f]{64}`)
 )
 
+// rustToolchainsExtension is the rules_rs module-extension identity whose
+// variable carries the Rust toolchain pin.
+const rustToolchainsExtension = "@rules_rs//rs/toolchains:module_extension.bzl"
+
+// rustToolchainUseExtensionRe matches `name = use_extension("<rules_rs rust
+// toolchains extension>", "...")` and captures the variable name. The second
+// use_extension argument is the extension's tag-class name ("toolchains"), not
+// the variable, so the assignment target is what subsequent .toolchain(...)
+// calls are addressed through.
+var rustToolchainUseExtensionRe = regexp.MustCompile(
+	`(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*use_extension\([ \t]*["']` +
+		regexp.QuoteMeta(rustToolchainsExtension) + `["']`,
+)
+
 // ExtractModuleBazel reads MODULE.bazel and extracts every pinned dependency.
 // It also reads tools/bazel/qemu_x86_64.bzl to resolve the qemu_x86_64 repo
 // rule's version default, which the call site does not carry.
@@ -170,6 +184,7 @@ func parseModuleBazelWithDefaults(data []byte, file string, defaults repoRuleDef
 	var unknowns []common.ExtractionUnknown
 	passes := []func(string, string) ([]common.Dependency, []common.ExtractionUnknown){
 		parseBazelDep,
+		parseRustToolchain,
 		parseSingleVersionOverride,
 		parseHTTPArchive,
 		parseHTTPFile,
@@ -205,6 +220,48 @@ func parseBazelDep(content, file string) ([]common.Dependency, []common.Extracti
 	}
 	annotateGitOverrides(content, deps)
 	return deps, unknowns
+}
+
+// parseRustToolchain extracts the rules_rs Rust toolchain pin. The extension
+// variable name is chosen by the module (e.g. rust_toolchains or rt), so first
+// resolve every variable bound to the rules_rs toolchains extension, then scan
+// only that variable's .toolchain(...) calls. Matching `<var>.toolchain` (not a
+// bare `toolchain`) keeps unrelated calls from being read as Rust pins.
+func parseRustToolchain(content, file string) ([]common.Dependency, []common.ExtractionUnknown) {
+	var deps []common.Dependency
+	var unknowns []common.ExtractionUnknown
+	for _, extensionVar := range rustToolchainExtensionVars(content) {
+		for _, args := range scanCallArgs(content, extensionVar+".toolchain") {
+			version := attrValue(args, "version")
+			if version == "" {
+				unknowns = append(unknowns, common.ExtractionUnknown{File: file, Reason: "rules_rs toolchain() without a version: " + args})
+				continue
+			}
+			note := ""
+			if edition := attrValue(args, "edition"); edition != "" {
+				note = "edition = " + edition
+			}
+			deps = append(deps, common.Dependency{
+				Category: common.CategoryToolchain,
+				Name:     "Rust",
+				Version:  version,
+				Source:   rustToolchainsExtension,
+				File:     file,
+				Note:     note,
+			})
+		}
+	}
+	return deps, unknowns
+}
+
+// rustToolchainExtensionVars returns the variable names assigned to the
+// rules_rs Rust toolchains extension by use_extension(...) calls.
+func rustToolchainExtensionVars(content string) []string {
+	var vars []string
+	for _, match := range rustToolchainUseExtensionRe.FindAllStringSubmatch(content, -1) {
+		vars = append(vars, match[1])
+	}
+	return vars
 }
 
 // annotateGitOverrides stamps every bazel_dep dependency that a git_override

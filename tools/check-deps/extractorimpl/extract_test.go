@@ -104,6 +104,79 @@ oci.pull(
 	}
 }
 
+// TestParseRustToolchain pins the rules_rs toolchain extraction: the extension
+// variable is discovered from use_extension (whatever its name), only that
+// variable's .toolchain() call is read, the edition is carried in the note, and
+// a call without a version is a fail-loud unknown. Unrelated toolchain() calls
+// must never be mistaken for the Rust pin.
+func TestParseRustToolchain(t *testing.T) {
+	const module = `
+rt = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+rt.toolchain(
+    edition = "2024",
+    version = "1.92.0",
+    extra_rustc_flags = {
+        "aarch64-unknown-linux-musl": ["-Clink-self-contained=no"],
+    },
+)
+use_repo(rt, "default_rust_toolchains")
+
+other.toolchain(
+    edition = "2015",
+    version = "9.9.9",
+)
+toolchain(
+    name = "not_rust",
+    version = "8.8.8",
+)
+`
+	deps, unknowns := parseModuleBazel([]byte(module), "MODULE.bazel")
+	if len(unknowns) != 0 {
+		t.Fatalf("parseModuleBazel unknowns = %v, want none", unknowns)
+	}
+	got := findDepVersion(t, deps, common.CategoryToolchain, "Rust", "1.92.0")
+	if got == nil {
+		t.Fatalf("Rust toolchain pin not extracted: %v", deps)
+	}
+	if got.Note != "edition = 2024" {
+		t.Errorf("Rust note = %q, want edition = 2024", got.Note)
+	}
+	for _, wrong := range []string{"9.9.9", "8.8.8"} {
+		if findDepVersion(t, deps, common.CategoryToolchain, "Rust", wrong) != nil {
+			t.Errorf("unrelated toolchain() call %q was extracted as Rust", wrong)
+		}
+	}
+
+	const missingVersion = `
+rust_toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+rust_toolchains.toolchain(edition = "2024")
+`
+	_, unknowns = parseModuleBazel([]byte(missingVersion), "MODULE.bazel")
+	if len(unknowns) != 1 {
+		t.Fatalf("missing version unknowns = %v, want one", unknowns)
+	}
+
+	// A commented-out or string-literal copy of the call is not a pin.
+	const hiddenCalls = `
+rust_toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+# rust_toolchains.toolchain(version = "9.8.7")
+note = "rust_toolchains.toolchain(version = \"9.7.6\")"
+rust_toolchains.toolchain(version = "1.92.0")
+`
+	deps, unknowns = parseModuleBazel([]byte(hiddenCalls), "MODULE.bazel")
+	if len(unknowns) != 0 {
+		t.Fatalf("hidden call unknowns = %v, want none", unknowns)
+	}
+	if findDepVersion(t, deps, common.CategoryToolchain, "Rust", "1.92.0") == nil {
+		t.Fatalf("real Rust toolchain pin not extracted: %v", deps)
+	}
+	for _, wrong := range []string{"9.8.7", "9.7.6"} {
+		if findDepVersion(t, deps, common.CategoryToolchain, "Rust", wrong) != nil {
+			t.Errorf("hidden toolchain() call %q was extracted as Rust", wrong)
+		}
+	}
+}
+
 // TestParseModuleBazelExtractsS3ArtifactsAsIntegrity asserts the reversed
 // contract: self-published s3_http_archive/s3_http_file artifacts ARE extracted,
 // each as an integrity pin whose identity is the sha256 (the S3 key carries no

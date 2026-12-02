@@ -71,6 +71,89 @@ func TestParseNpmDistTags(t *testing.T) {
 	}
 }
 
+// TestParseRustStableChannel pins the channel-rust-stable.toml parser: the
+// [pkg.rustc] version keeps only its leading semver, the parenthetical hash/date
+// is stripped, and a missing section or malformed version is a fail-loud error.
+func TestParseRustStableChannel(t *testing.T) {
+	const body = `
+manifest-version = "2"
+
+[pkg.rustc]
+version = "1.92.0 (6a3f8b7a0 2025-12-04)"
+git_commit_hash = "6a3f8b7a0"
+
+[pkg.cargo]
+version = "1.92.0 (abc 2025-12-04)"
+`
+	got, err := parseRustStableChannel([]byte(body))
+	if err != nil {
+		t.Fatalf("parseRustStableChannel: %v", err)
+	}
+	if got != "1.92.0" {
+		t.Errorf("parseRustStableChannel = %q, want 1.92.0", got)
+	}
+
+	// [pkg.cargo] precedes [pkg.rustc] in the live manifest; section skipping
+	// must not latch onto the wrong section.
+	const cargoFirst = `
+[pkg.cargo]
+version = "1.92.0 (abc 2025-12-04)"
+
+[pkg.rustc]
+version = "1.92.0 (6a3f8b7a0 2025-12-04)"
+`
+	if got, err := parseRustStableChannel([]byte(cargoFirst)); err != nil || got != "1.92.0" {
+		t.Errorf("parseRustStableChannel(cargo first) = %q, %v; want 1.92.0, nil", got, err)
+	}
+
+	// CRLF line endings must parse the same as LF.
+	const crlf = "\r\nmanifest-version = \"2\"\r\n\r\n[pkg.rustc]\r\nversion = \"1.92.0 (6a3f8b7a0 2025-12-04)\"\r\n\r\n[pkg.cargo]\r\nversion = \"1.92.0 (abc 2025-12-04)\"\r\n"
+	if got, err := parseRustStableChannel([]byte(crlf)); err != nil || got != "1.92.0" {
+		t.Errorf("parseRustStableChannel(CRLF) = %q, %v; want 1.92.0, nil", got, err)
+	}
+
+	// An inline comment after a table header is valid TOML.
+	const commentedHeader = `
+[pkg.cargo]
+version = "1.92.0 (abc 2025-12-04)"
+
+[pkg.rustc] # the compiler pin
+version = "1.92.0 (6a3f8b7a0 2025-12-04)"
+`
+	if got, err := parseRustStableChannel([]byte(commentedHeader)); err != nil || got != "1.92.0" {
+		t.Errorf("parseRustStableChannel(commented header) = %q, %v; want 1.92.0, nil", got, err)
+	}
+
+	if _, err := parseRustStableChannel([]byte(`[pkg.cargo]
+version = "1.92.0 (abc)"`)); err == nil {
+		t.Error("parseRustStableChannel without [pkg.rustc] should error")
+	}
+	if _, err := parseRustStableChannel([]byte(`[pkg.rustc]
+version = "nightly"`)); err == nil {
+		t.Error("parseRustStableChannel with a non-semver version should error")
+	}
+}
+
+func TestRustToolchainResolveHostRewrite(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/dist/channel-rust-stable.toml" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte("[pkg.rustc]\nversion = \"1.92.0 (6a3f8b7a0 2025-12-04)\"\n"))
+	}))
+	defer ts.Close()
+
+	f := newResolversTestFetcher(ts)
+	vi := RustToolchainResolve(f)(common.Dependency{Category: common.CategoryToolchain, Name: "Rust", Version: "1.92.0"})
+	if vi.Err != nil {
+		t.Fatalf("RustToolchainResolve: %v", vi.Err)
+	}
+	if vi.Version != "1.92.0" {
+		t.Errorf("RustToolchainResolve version = %q, want 1.92.0", vi.Version)
+	}
+}
+
 func TestGoToolchainResolveHostRewrite(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/dl/" {
@@ -178,6 +261,7 @@ func TestToolchainResolveNetworkError(t *testing.T) {
 		"node":  NodeToolchainResolve(f),
 		"bazel": BazelToolchainResolve(f),
 		"pnpm":  PnpmToolchainResolve(f),
+		"rust":  RustToolchainResolve(f),
 	} {
 		vi := resolve(common.Dependency{Category: common.CategoryToolchain, Name: name})
 		if vi.Err == nil {

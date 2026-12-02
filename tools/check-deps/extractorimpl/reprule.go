@@ -19,19 +19,26 @@ import (
 func scanRepoRule(content, ruleName string) []string {
 	var args []string
 	needle := ruleName + "("
-	for {
-		start := strings.Index(content, needle)
-		if start < 0 {
-			return args
+	pos := 0
+	for pos < len(content) {
+		// Skip quoted strings and '#' comments while locating the call, so a
+		// needle inside a string literal or a commented-out call is ignored.
+		if c := content[pos]; c == '\'' || c == '"' || c == '#' {
+			pos = skipStringOrComment(content, pos)
+			continue
 		}
-		if start > 0 && isWordChar(content[start-1]) {
-			content = content[start+len(ruleName):]
+		if !strings.HasPrefix(content[pos:], needle) {
+			pos++
+			continue
+		}
+		if pos > 0 && isWordChar(content[pos-1]) {
+			pos++
 			continue
 		}
 		depth := 0
 		end := -1
 	balanceScan:
-		for i := start + len(ruleName); i < len(content); {
+		for i := pos + len(ruleName); i < len(content); {
 			c := content[i]
 			switch {
 			case c == '\'' || c == '"' || c == '#':
@@ -55,9 +62,10 @@ func scanRepoRule(content, ruleName string) []string {
 			// Unbalanced call; stop scanning rather than loop forever.
 			return args
 		}
-		args = append(args, content[start+len(ruleName)+1:end])
-		content = content[end+1:]
+		args = append(args, content[pos+len(ruleName)+1:end])
+		pos = end + 1
 	}
+	return args
 }
 
 // firstCapture returns the first capture group of re's match in s, or the whole

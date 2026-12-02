@@ -14,12 +14,21 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 # 0.2.28 in practice. Declaring it keeps --check_direct_dependencies happy.
 bazel_dep(name = "rules_cc", version = "0.2.28")
 
+# --- Hermetic Rust toolchain (rules_rs) -------------------------------------
+# rules_rs 0.2.5 provides the Rust toolchain module extension and the rust_*
+# rules. It references @llvm labels, so the llvm BCR module is declared too, but
+# its toolchain is deliberately NOT registered: the Rust musl targets link with
+# the zig/musl C/C++ toolchain below instead.
+bazel_dep(name = "rules_rs", version = "0.2.5")
+bazel_dep(name = "llvm", version = "0.8.27")
+
 # --- Hermetic musl C toolchain (Wave 0-A) ----------------------------------
 # The new C controller layer (//core/controller/c) is built statically against
-# musl with the Uber hermetic_cc_toolchain (zig cc 0.15.2). Registration is
-# OPT-IN via --config=amd64 / --config=arm64 in .bazelrc, which pass
-# --extra_toolchains (explicit requests always win resolution): default builds
-# keep the pre-existing clang/glibc cross toolchain
+# musl with the Uber hermetic_cc_toolchain (zig cc 0.15.2). Selection is
+# constraint-based via the custom //tools/bazel:linux_{amd64,arm64}_musl
+# platforms (--config=amd64 / --config=arm64 in .bazelrc): only the libc-aware
+# zig musl toolchains are registered globally, so default builds keep the
+# pre-existing clang/glibc cross toolchain
 # (//tools/bazel/toolchains:cc_toolchain_for_linux_amd64, registered at the
 # bottom of this file) and the pure-Go controller.
 bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
@@ -27,13 +36,37 @@ bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
 toolchains = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains")
 use_repo(toolchains, "zig_sdk")
 
-# The musl variants for both target arches (plain + libc-aware). The actual
-# register_toolchains(...) calls live at the BOTTOM of this file, AFTER the
-# pre-existing clang cross toolchain registration: Bazel tries registered
-# toolchains in registration order and the first compatible one wins, so the
-# clang toolchain must stay earlier to remain the DEFAULT. The zig toolchains
-# are selected only when --config=amd64 / --config=arm64 pass
-# --extra_toolchains (explicit requests always win resolution).
+# The Rust pin is 1.92.0 with edition 2024. rules_rust is patched so static cc
+# libraries are passed to the linker by archive path (`-Clink-arg=<path>`)
+# rather than by `-l<name>`, which rustc resolves as a dynamic native lib
+# before the cross musl linker can see the Bazel archive. The musl triples
+# additionally disable Rust's self-contained linking because zig supplies musl.
+rust_toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+rust_toolchains.toolchain(
+    edition = "2024",
+    version = "1.92.0",
+    extra_rustc_flags = {
+        "aarch64-unknown-linux-musl": ["-Clink-self-contained=no"],
+        "x86_64-unknown-linux-musl": ["-Clink-self-contained=no"],
+    },
+)
+use_repo(rust_toolchains, "default_rust_toolchains")
+
+rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
+rules_rust.patch(
+    patches = ["//tools/bazel/patches:rules_rust_static_link_arg.patch"],
+    strip = 1,
+)
+use_repo(rules_rust, "rules_rust")
+
+# Toolchain selection is constraint-based, not --extra_toolchains: only the
+# libc-aware zig musl toolchains are registered globally, and the custom
+# //tools/bazel:linux_{amd64,arm64}_musl target platforms carry both
+# @zig_sdk//libc:musl and @rules_rs//rs/platforms/constraints:musl so the
+# matching zig C/C++ and Rust musl toolchains are selected. The pre-existing
+# clang amd64 cross toolchain is marked @zig_sdk//libc:unconstrained so it can
+# never satisfy a musl target platform. See the bottom of this file for the
+# actual register_toolchains(...) calls.
 
 # Third-party C libs, no BCR deps needed: yyjson (@yyjson), libmicrohttpd
 # (@libmicrohttpd) and wslay (@wslay) now come from the pinned http_archive
@@ -773,17 +806,24 @@ use_repo(npm, "npm")
 # linux_x86_64_exec comment in .bazelrc).
 register_toolchains("//tools/bazel/toolchains:cc_toolchain_for_linux_amd64")
 
-# --- Wave 0-A: zig musl toolchain registration ----------------------------
-# Registered AFTER the clang cross toolchain above so it stays the DEFAULT for
-# linux/amd64 C targets. The zig musl toolchains are only ever SELECTED when a
-# build passes --config=amd64 / --config=arm64 (which add --extra_toolchains,
-# the highest-priority resolution input). See the comment near the
-# hermetic_cc_toolchain bazel_dep at the top of this file.
+# --- Wave 0-A: constraint-based musl toolchain registration ----------------
+# Only the libc-aware zig musl C/C++ toolchains are registered; the clang amd64
+# cross toolchain above stays earlier so it remains the DEFAULT for non-musl
+# linux/amd64 C targets. A musl target platform (//tools/bazel:linux_*_musl)
+# carries @zig_sdk//libc:musl and @rules_rs//rs/platforms/constraints:musl, so
+# these zig toolchains win by constraint, and the clang toolchain (marked
+# @zig_sdk//libc:unconstrained) can never be selected for them. See the comment
+# near the rules_rs extension at the top of this file.
+#
+# The two Rust registrations below pin the non-BPF host triples to the channel
+# version. rules_rs separately registers the full @default_rust_toolchains//...
+# matrix (BPF, UEFI, bootstrap, macOS, Windows), but the target settings used
+# here make those variants inert, so the explicit pins below are sufficient.
 register_toolchains(
-    "@zig_sdk//toolchain:linux_amd64_musl",
-    "@zig_sdk//toolchain:linux_arm64_musl",
     "@zig_sdk//libc_aware/toolchain:linux_amd64_musl",
     "@zig_sdk//libc_aware/toolchain:linux_arm64_musl",
+    "@default_rust_toolchains//rustc:default_linux_aarch64_to_non_bpf_targets_1_92_0",
+    "@default_rust_toolchains//rustc:default_linux_x86_64_to_non_bpf_targets_1_92_0",
 )
 
 # --- stackctl (deploy pipeline migration, pilot) ---------------------------

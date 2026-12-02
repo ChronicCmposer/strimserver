@@ -41,6 +41,10 @@ build:linux --sandbox_add_mount_pair=/home
 # Opt-in musl C builds for both target arches. NOT the default: a plain
 # `bazel build` targets the host platform and the existing clang/glibc
 # toolchain (the pure-Go controller needs no C toolchain at all).
+# Toolchain selection is constraint-based: the //tools/bazel:linux_{amd64,
+# arm64}_musl platforms carry @zig_sdk//libc:musl and
+# @rules_rs//rs/platforms/constraints:musl, which select the registered
+# libc-aware zig musl C/C++ and Rust musl toolchains without --extra_toolchains.
 # zig cc enables UBSan by default; -fno-sanitize=undefined turns it off for
 # these hermetic builds.
 #
@@ -57,8 +61,7 @@ build:linux --sandbox_add_mount_pair=/home
 # intentionally NOT included: the zig 0.15.2 self-hosted linker errors with
 # "unsupported linker arg: --icf" (Zig upstream limitation; zig cc ignores
 # -fuse-ld=lld). -flto is intentionally excluded too (Zig/LLVM LTO bugs).
-build:amd64 --platforms=@zig_sdk//platform:linux_amd64
-build:amd64 --extra_toolchains=@zig_sdk//toolchain:linux_amd64_musl
+build:amd64 --platforms=//tools/bazel:linux_amd64_musl
 build:amd64 --copt=-fno-sanitize=undefined
 build:amd64 --linkopt=-fno-sanitize=undefined
 build:amd64 --compilation_mode=opt
@@ -69,8 +72,7 @@ build:amd64 --linkopt=-Wl,--gc-sections
 build:amd64 --linkopt=-Wl,-s
 build:amd64 --linkopt=-Wl,--build-id=none
 
-build:arm64 --platforms=@zig_sdk//platform:linux_arm64
-build:arm64 --extra_toolchains=@zig_sdk//toolchain:linux_arm64_musl
+build:arm64 --platforms=//tools/bazel:linux_arm64_musl
 build:arm64 --copt=-fno-sanitize=undefined
 build:arm64 --linkopt=-fno-sanitize=undefined
 build:arm64 --compilation_mode=opt

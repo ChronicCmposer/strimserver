@@ -165,6 +165,7 @@ func main() {
 		networkedDep(Matches(common.CategoryToolchain, "Node"), resolverimpl.NodeToolchainResolve(fetcher)),
 		networkedDep(Matches(common.CategoryToolchain, "Bazel"), resolverimpl.BazelToolchainResolve(fetcher)),
 		networkedDep(Matches(common.CategoryToolchain, "pnpm"), resolverimpl.PnpmToolchainResolve(fetcher)),
+		networkedDep(Matches(common.CategoryToolchain, "Rust"), resolverimpl.RustToolchainResolve(fetcher)),
 		networkedDep(matchesCategory(common.CategoryCIAction), resolverimpl.GithubActionResolve(fetcher)),
 		networkedDep(Matches(common.CategoryAMI, "dlami"), resolverimpl.DLAMIResolve(fetcher, opts.NativeToolTimeout)),
 		noopDep(matchesCategory(common.CategoryToolchain), resolverimpl.ToolchainResolve),

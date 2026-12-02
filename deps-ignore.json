@@ -463,5 +463,11 @@
     "file": "third_party/cuda/pin.json",
     "reason": "CUDA redistributable bundle pinned by third_party/cuda/pin.json to the CUDA redistrib manifest (release_label 13.5.0); no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
     "until": "2027-06-30"
+  },
+  {
+    "id": "toolchain/Rust",
+    "file": "MODULE.bazel",
+    "reason": "Rust 1.92.0 is rules_rs 0.2.5's validated pin. Current stable 1.100.1 emits -Wl,--fix-cortex-a53-843419 on aarch64, which zig 0.15.2 rejects (the -Clinker-features=+lld workaround is unstable), so the pin cannot advance until rules_rs/zig support it.",
+    "until": "2027-06-30"
   }
 ]

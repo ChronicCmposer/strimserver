@@ -8,8 +8,7 @@ and the C bundles in ONE invocation (one `bazel run`), so the C bundle's tar
 subgraph is rebuilt under a transition that injects exactly the flags the
 configs set:
 
-  --platforms=@zig_sdk//platform:linux_<arch>
-  --extra_toolchains=@zig_sdk//toolchain:linux_<arch>_musl
+  --platforms=//tools/bazel:linux_<arch>_musl
   --copt=-fno-sanitize=undefined
   --linkopt=-fno-sanitize=undefined
   --compilation_mode=opt
@@ -48,8 +47,7 @@ sh_binary runfiles.
 def _c_controller_transition_impl(settings, attr):
     if attr.to_arch == "amd64":
         return {
-            "//command_line_option:platforms": "@zig_sdk//platform:linux_amd64",
-            "//command_line_option:extra_toolchains": ["@zig_sdk//toolchain:linux_amd64_musl"],
+            "//command_line_option:platforms": "//tools/bazel:linux_amd64_musl",
             "//command_line_option:compilation_mode": "opt",
             "//command_line_option:copt": [
                 "-fno-sanitize=undefined",
@@ -66,8 +64,7 @@ def _c_controller_transition_impl(settings, attr):
         }
     if attr.to_arch == "arm64":
         return {
-            "//command_line_option:platforms": "@zig_sdk//platform:linux_arm64",
-            "//command_line_option:extra_toolchains": ["@zig_sdk//toolchain:linux_arm64_musl"],
+            "//command_line_option:platforms": "//tools/bazel:linux_arm64_musl",
             "//command_line_option:compilation_mode": "opt",
             "//command_line_option:copt": [
                 "-fno-sanitize=undefined",
@@ -89,7 +86,6 @@ _c_controller_transition = transition(
     inputs = [],
     outputs = [
         "//command_line_option:platforms",
-        "//command_line_option:extra_toolchains",
         "//command_line_option:compilation_mode",
         "//command_line_option:copt",
         "//command_line_option:linkopt",

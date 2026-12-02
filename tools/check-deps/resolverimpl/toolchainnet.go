@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"strimserver-check-deps/common"
@@ -127,6 +128,69 @@ func parseBazelRelease(data []byte) (common.VersionInfo, error) {
 func BazelToolchainResolve(f *common.Fetcher) common.Resolver {
 	return func(dep common.Dependency) common.VersionInfo {
 		return resolveGitHubTagged("bazelbuild", "bazel", parseBazelRelease, normalizeBazelTag, f)
+	}
+}
+
+// --- Rust -------------------------------------------------------------------
+
+// rustStableVersionRe pulls the numeric version out of a channel manifest
+// `version = "1.x.y (hash date)"` line, keeping only the leading semver core.
+var rustStableVersionRe = regexp.MustCompile(`^\s*["']?([0-9]+\.[0-9]+\.[0-9]+)`)
+
+// stripTOMLComment removes a '#' comment that begins outside a quoted string,
+// so a table header like `[pkg.rustc] # note` keeps its closing bracket and a
+// literal '#' inside a quoted value survives.
+func stripTOMLComment(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case quote != 0:
+			if c == '\\' && i+1 < len(line) {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '#':
+			return line[:i]
+		}
+	}
+	return line
+}
+
+// parseRustStableChannel returns the [pkg.rustc] version from a
+// channel-rust-stable.toml manifest, stripping the "(hash date)" parenthetical.
+// A body with no [pkg.rustc] version is a fail-loud error.
+func parseRustStableChannel(data []byte) (string, error) {
+	inRustcSection := false
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(stripTOMLComment(line))
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			inRustcSection = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "["), "]")) == "pkg.rustc"
+			continue
+		}
+		if !inRustcSection {
+			continue
+		}
+		key, value, found := strings.Cut(trimmed, "=")
+		if !found || strings.TrimSpace(key) != "version" {
+			continue
+		}
+		match := rustStableVersionRe.FindStringSubmatch(value)
+		if match == nil {
+			return "", fmt.Errorf("channel-rust-stable.toml [pkg.rustc] version is not semver: %q", strings.TrimSpace(value))
+		}
+		return match[1], nil
+	}
+	return "", errors.New("channel-rust-stable.toml has no [pkg.rustc] version")
+}
+
+// RustToolchainResolve builds the Rust toolchain resolver from the stable
+// channel manifest's [pkg.rustc] version.
+func RustToolchainResolve(f *common.Fetcher) common.Resolver {
+	return func(dep common.Dependency) common.VersionInfo {
+		return fetchAndParse(f, "https://static.rust-lang.org/dist/channel-rust-stable.toml", parseRustStableChannel)
 	}
 }
 

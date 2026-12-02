@@ -16,6 +16,30 @@ platform(
     visibility = ["//visibility:public"],
 )
 
+# Musl target platforms for --config=amd64 / --config=arm64. Each extends the
+# matching zig platform and adds both the zig libc variant and rules_rs's musl
+# constraint, so constraint-based toolchain resolution selects the libc-aware
+# zig C/C++ toolchain and the Rust musl toolchain together.
+platform(
+    name = "linux_amd64_musl",
+    parents = ["@zig_sdk//platform:linux_amd64"],
+    constraint_values = [
+        "@rules_rs//rs/platforms/constraints:musl",
+        "@zig_sdk//libc:musl",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+platform(
+    name = "linux_arm64_musl",
+    parents = ["@zig_sdk//platform:linux_arm64"],
+    constraint_values = [
+        "@rules_rs//rs/platforms/constraints:musl",
+        "@zig_sdk//libc:musl",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # True when the *exec* platform is x86_64 (matches the host arch for
 # genrules). Used by core/BUILD.bazel's mediamtx cross-strip genrule to run
 # the native `strip` on amd64 hosts and select the qemu emulator tool away,

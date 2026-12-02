@@ -4,4 +4,5 @@ exports_files([
     "bazel_lib_no_bats.patch",
     "protobuf_c_protobuf34_compat.patch",
     "protobuf_c_proto3_optional_feature.patch",
+    "rules_rust_static_link_arg.patch",
 ])
