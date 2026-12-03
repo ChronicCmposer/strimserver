@@ -1,10 +1,12 @@
 //! WebSocket status stream (design §3.4, §6.1).
 //!
 //! The HTTP layer parses and authorizes the upgrade first, then hands the raw
-//! buffered stream to [`serve`]. A prefix-replaying adapter returns any bytes
-//! already read past the request headers to the handshake, which `tungstenite`
-//! performs with a callback that adds the build headers and echoes the selected
-//! `bearer.<token>` subprotocol when auth is enabled.
+//! buffered stream to [`serve`]. A prefix-replaying adapter returns the exact
+//! request bytes (headers + body) plus any coalesced trailing bytes, because
+//! `tungstenite` parses the HTTP upgrade itself; dropping those bytes would
+//! make it wait for a second request until the 5 s read timeout. The handshake
+//! callback adds the build headers and echoes the selected `bearer.<token>`
+//! subprotocol when auth is enabled.
 //!
 //! Each subscriber sends one full snapshot on connect and then coalesced
 //! updates: a capacity-1 keep-latest slot means a slow client never queues

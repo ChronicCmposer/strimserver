@@ -9,8 +9,8 @@
 //! suite therefore keeps the production transport/route coverage it can reach
 //! through `strimserver_v2` alone, plus the EF1 boundary check at the end.
 
-use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -64,6 +64,60 @@ fn request_error(raw: Vec<u8>) -> RequestError {
         Ok(_) => panic!("request should be rejected"),
         Err(error) => error,
     }
+}
+
+/// Complete a real client WebSocket upgrade and return the 101 response head
+/// plus the first text frame (the initial `/status` snapshot).
+fn ws_subscribe(addr: SocketAddr) -> (String, String) {
+    let mut stream = TcpStream::connect(addr).expect("connect websocket");
+    stream
+        .set_read_timeout(Some(IO_WAIT))
+        .expect("websocket read timeout");
+    let mut reader = BufReader::new(stream.try_clone().expect("clone websocket"));
+    write!(
+        stream,
+        "GET /subscribe HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .expect("write handshake");
+    stream.flush().expect("flush handshake");
+
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).expect("read handshake line");
+        assert!(read > 0, "server closed before the handshake response");
+        head.push_str(&line);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    (head, read_ws_text_frame(&mut reader))
+}
+
+/// Read one unmasked server text frame.
+fn read_ws_text_frame<R: Read>(reader: &mut R) -> String {
+    let mut header = [0u8; 2];
+    reader.read_exact(&mut header).expect("read frame header");
+    assert_eq!(header[0] & 0x0f, 1, "expected a text frame");
+    assert_eq!(header[1] & 0x80, 0, "server frames are unmasked");
+    let mut length = usize::from(header[1] & 0x7f);
+    if length == 126 {
+        let mut extended = [0u8; 2];
+        reader.read_exact(&mut extended).expect("read 16-bit length");
+        length = usize::from(u16::from_be_bytes(extended));
+    } else if length == 127 {
+        let mut extended = [0u8; 8];
+        reader.read_exact(&mut extended).expect("read 64-bit length");
+        length = usize::try_from(u64::from_be_bytes(extended)).expect("frame length");
+    }
+    let mut payload = vec![0u8; length];
+    reader.read_exact(&mut payload).expect("read frame payload");
+    String::from_utf8(payload).expect("text frame utf-8")
 }
 
 #[test]
@@ -528,6 +582,29 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
         "running"
     );
     assert_eq!(status["timer"]["state"], "armed");
+
+    // C2/D118 regression: `/subscribe` must complete the HTTP upgrade on the
+    // same connection (the HTTP reader already consumed the request) and send
+    // the initial snapshot as a WebSocket text frame.
+    let (headers, frame) = ws_subscribe(addr);
+    assert!(headers.starts_with("HTTP/1.1 101"), "headers: {headers}");
+    let lower_headers = headers.to_ascii_lowercase();
+    assert!(
+        lower_headers.contains("x-strimserver-version: 2.0.0"),
+        "missing version header: {headers}"
+    );
+    assert!(
+        lower_headers.contains("x-strimserver-commit: e2e"),
+        "missing commit header: {headers}"
+    );
+    assert!(
+        lower_headers.contains("sec-websocket-accept: s3pplmbitxaq9kygzzhzrbk+xoo="),
+        "headers: {headers}"
+    );
+    let snapshot: serde_json::Value = serde_json::from_str(&frame).expect("snapshot json");
+    for key in ["paths", "stages", "timer", "health"] {
+        assert!(snapshot.get(key).is_some(), "missing snapshot.{key}: {frame}");
+    }
 
     server.shutdown();
     drop(server);

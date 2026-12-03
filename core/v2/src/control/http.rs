@@ -68,7 +68,23 @@ impl From<io::Error> for RequestError {
 #[derive(Debug)]
 pub struct ParsedRequest {
     pub request: Request,
+    /// Bytes after the request body (e.g. WebSocket frames coalesced with the
+    /// upgrade request).
     pub leftover: Vec<u8>,
+    /// The exact request bytes (headers + body) consumed from the socket. The
+    /// WebSocket handshake must replay these because `tungstenite` parses the
+    /// HTTP upgrade itself.
+    pub replay: Vec<u8>,
+}
+
+impl ParsedRequest {
+    /// Request bytes plus any coalesced trailing bytes, ready to replay into a
+    /// downstream WebSocket handshake.
+    pub fn replay_bytes(&self) -> Vec<u8> {
+        let mut bytes = self.replay.clone();
+        bytes.extend_from_slice(&self.leftover);
+        bytes
+    }
 }
 
 #[derive(Debug)]
@@ -185,6 +201,7 @@ pub fn read_request(stream: &mut TcpStream) -> Result<ParsedRequest, RequestErro
     };
 
     let mut leftover = buffer[header_len..].to_vec();
+    let mut replay = buffer[..header_len].to_vec();
     let content_length = content_length(&headers)?;
     if headers.iter().any(|(name, value)| {
         name.eq_ignore_ascii_case("transfer-encoding")
@@ -211,6 +228,7 @@ pub fn read_request(stream: &mut TcpStream) -> Result<ParsedRequest, RequestErro
         body.extend_from_slice(&rest);
         body
     };
+    replay.extend_from_slice(&body);
 
     Ok(ParsedRequest {
         request: Request {
@@ -220,6 +238,7 @@ pub fn read_request(stream: &mut TcpStream) -> Result<ParsedRequest, RequestErro
             body,
         },
         leftover,
+        replay,
     })
 }
 
@@ -469,7 +488,12 @@ pub fn serve_connection(mut stream: TcpStream, context: &ControlContext) -> io::
             let AuthOutcome::Allowed {
                 selected_subprotocol,
             } = ws_decision;
-            super::ws::serve(stream, parsed.leftover, context, selected_subprotocol)
+            super::ws::serve(
+                stream,
+                parsed.replay_bytes(),
+                context,
+                selected_subprotocol,
+            )
         }
     }
 }
