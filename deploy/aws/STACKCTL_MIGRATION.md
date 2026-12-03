@@ -5,7 +5,7 @@ strimserver pilot. This file is owned by strimserver; it is not part of the
 stackctl repository. The old `deploy/aws/` shell pipeline stays in place and is
 the rollback path until the final phase.
 
-Pinned deploy tool: stackctl **v0.2.0** (`34badac`), via `MODULE.bazel`'s
+Pinned deploy tool: stackctl **v0.2.1** (`3db53de`), via `MODULE.bazel`'s
 `git_override`. Operators run it through `bazel run //deploy/aws:stackctl --`.
 
 ## Upgrading to v0.2.0

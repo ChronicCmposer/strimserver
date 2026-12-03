@@ -12,7 +12,7 @@ ExecStartPre=-/usr/bin/ctr tasks kill --signal SIGKILL iperf3
 ExecStartPre=-/usr/bin/ctr containers delete iperf3
 ExecStart=/usr/bin/ctr run --net-host \
   --mount type=bind,src=/mnt/nvme/iperf3.env,dst=/opt/iperf3.env,options=rbind:rw \
-  docker.io/library/iperf3:latest iperf3
+  iperf3:latest iperf3
 
 # on stop, terminate task, then delete container
 ExecStop=/usr/bin/ctr tasks kill --signal SIGTERM iperf3

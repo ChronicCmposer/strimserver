@@ -1,0 +1,42 @@
+# Build overlay for the libc crate archive fetched from crates.io.
+# Applied as the external @libc repository's BUILD.bazel (see
+# third_party/rust/pins.json). libc's build.rs only emits cfg/check-cfg flags for target
+# selection; this overlay declares the same cfg names explicitly and relies on
+# Rust's built-in target_os/target_env/target_arch cfgs, so no build script runs.
+# Features mirror the crate default (`std`) plus `extra_traits`: nix 0.30.1
+# enables libc/extra_traits because its TimeVal newtype derives Eq/Hash over
+# libc's `timeval`, which only implements those traits under that feature.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "libc",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["std", "extra_traits"],
+    crate_name = "libc",
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    rustc_flags = [
+        "--check-cfg=cfg(test)",
+        "--check-cfg=cfg(emscripten_old_stat_abi)",
+        "--check-cfg=cfg(espidf_time32)",
+        "--check-cfg=cfg(freebsd10)",
+        "--check-cfg=cfg(freebsd11)",
+        "--check-cfg=cfg(freebsd12)",
+        "--check-cfg=cfg(freebsd13)",
+        "--check-cfg=cfg(freebsd14)",
+        "--check-cfg=cfg(freebsd15)",
+        "--check-cfg=cfg(gnu_file_offset_bits64)",
+        "--check-cfg=cfg(gnu_time_bits64)",
+        "--check-cfg=cfg(libc_deny_warnings)",
+        "--check-cfg=cfg(libc_thread_local)",
+        "--check-cfg=cfg(linux_time_bits64)",
+        "--check-cfg=cfg(musl_v1_2_3)",
+        "--check-cfg=cfg(target_os,values(\"switch\",\"aix\",\"ohos\",\"hurd\",\"rtems\",\"visionos\",\"nuttx\",\"cygwin\"))",
+        "--check-cfg=cfg(target_env,values(\"illumos\",\"wasi\",\"aix\",\"ohos\",\"nto71_iosock\",\"nto80\"))",
+        "--check-cfg=cfg(target_arch,values(\"loongarch64\",\"mips32r6\",\"mips64r6\",\"csky\"))",
+        "--check-cfg=cfg(feature,values(\"align\",\"const-extern-fn\",\"default\",\"extra_traits\",\"rustc-dep-of-std\",\"std\",\"use_std\"))",
+    ],
+    version = "{{version}}",
+)

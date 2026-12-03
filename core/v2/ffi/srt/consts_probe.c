@@ -1,0 +1,128 @@
+#include "srt.h"
+#include <stdio.h>
+
+/*
+ * Prints the libsrt ABI constants declared by `consts.rs`, read straight from
+ * the real libsrt 1.5.7 headers. A Rust test runs this probe and compares each
+ * "NAME=value line against the Rust constant, so a wrong transcription or a
+ * header/version drift fails the test. No bindgen; the probe is the source of
+ * truth for the C side of the comparison.
+ */
+int main(void)
+{
+    printf("SRT_INVALID_SOCK=%d\n", (int)SRT_INVALID_SOCK);
+    printf("SRT_ERROR=%d\n", (int)SRT_ERROR);
+    printf("SRTT_LIVE=%d\n", (int)SRTT_LIVE);
+    printf("SRTT_FILE=%d\n", (int)SRTT_FILE);
+    printf("SRTT_INVALID=%d\n", (int)SRTT_INVALID);
+    printf("SRTO_MSS=%d\n", (int)SRTO_MSS);
+    printf("SRTO_SNDSYN=%d\n", (int)SRTO_SNDSYN);
+    printf("SRTO_RCVSYN=%d\n", (int)SRTO_RCVSYN);
+    printf("SRTO_ISN=%d\n", (int)SRTO_ISN);
+    printf("SRTO_FC=%d\n", (int)SRTO_FC);
+    printf("SRTO_SNDBUF=%d\n", (int)SRTO_SNDBUF);
+    printf("SRTO_RCVBUF=%d\n", (int)SRTO_RCVBUF);
+    printf("SRTO_LINGER=%d\n", (int)SRTO_LINGER);
+    printf("SRTO_UDP_SNDBUF=%d\n", (int)SRTO_UDP_SNDBUF);
+    printf("SRTO_UDP_RCVBUF=%d\n", (int)SRTO_UDP_RCVBUF);
+    printf("SRTO_RENDEZVOUS=%d\n", (int)SRTO_RENDEZVOUS);
+    printf("SRTO_SNDTIMEO=%d\n", (int)SRTO_SNDTIMEO);
+    printf("SRTO_RCVTIMEO=%d\n", (int)SRTO_RCVTIMEO);
+    printf("SRTO_REUSEADDR=%d\n", (int)SRTO_REUSEADDR);
+    printf("SRTO_MAXBW=%d\n", (int)SRTO_MAXBW);
+    printf("SRTO_STATE=%d\n", (int)SRTO_STATE);
+    printf("SRTO_EVENT=%d\n", (int)SRTO_EVENT);
+    printf("SRTO_SNDDATA=%d\n", (int)SRTO_SNDDATA);
+    printf("SRTO_RCVDATA=%d\n", (int)SRTO_RCVDATA);
+    printf("SRTO_SENDER=%d\n", (int)SRTO_SENDER);
+    printf("SRTO_TSBPDMODE=%d\n", (int)SRTO_TSBPDMODE);
+    printf("SRTO_LATENCY=%d\n", (int)SRTO_LATENCY);
+    printf("SRTO_INPUTBW=%d\n", (int)SRTO_INPUTBW);
+    printf("SRTO_OHEADBW=%d\n", (int)SRTO_OHEADBW);
+    printf("SRTO_PASSPHRASE=%d\n", (int)SRTO_PASSPHRASE);
+    printf("SRTO_PBKEYLEN=%d\n", (int)SRTO_PBKEYLEN);
+    printf("SRTO_KMSTATE=%d\n", (int)SRTO_KMSTATE);
+    printf("SRTO_IPTTL=%d\n", (int)SRTO_IPTTL);
+    printf("SRTO_IPTOS=%d\n", (int)SRTO_IPTOS);
+    printf("SRTO_TLPKTDROP=%d\n", (int)SRTO_TLPKTDROP);
+    printf("SRTO_SNDDROPDELAY=%d\n", (int)SRTO_SNDDROPDELAY);
+    printf("SRTO_NAKREPORT=%d\n", (int)SRTO_NAKREPORT);
+    printf("SRTO_VERSION=%d\n", (int)SRTO_VERSION);
+    printf("SRTO_PEERVERSION=%d\n", (int)SRTO_PEERVERSION);
+    printf("SRTO_CONNTIMEO=%d\n", (int)SRTO_CONNTIMEO);
+    printf("SRTO_DRIFTTRACER=%d\n", (int)SRTO_DRIFTTRACER);
+    printf("SRTO_MININPUTBW=%d\n", (int)SRTO_MININPUTBW);
+    printf("SRTO_SNDKMSTATE=%d\n", (int)SRTO_SNDKMSTATE);
+    printf("SRTO_RCVKMSTATE=%d\n", (int)SRTO_RCVKMSTATE);
+    printf("SRTO_LOSSMAXTTL=%d\n", (int)SRTO_LOSSMAXTTL);
+    printf("SRTO_RCVLATENCY=%d\n", (int)SRTO_RCVLATENCY);
+    printf("SRTO_PEERLATENCY=%d\n", (int)SRTO_PEERLATENCY);
+    printf("SRTO_MINVERSION=%d\n", (int)SRTO_MINVERSION);
+    printf("SRTO_STREAMID=%d\n", (int)SRTO_STREAMID);
+    printf("SRTO_CONGESTION=%d\n", (int)SRTO_CONGESTION);
+    printf("SRTO_MESSAGEAPI=%d\n", (int)SRTO_MESSAGEAPI);
+    printf("SRTO_PAYLOADSIZE=%d\n", (int)SRTO_PAYLOADSIZE);
+    printf("SRTO_TRANSTYPE=%d\n", (int)SRTO_TRANSTYPE);
+    printf("SRTO_KMREFRESHRATE=%d\n", (int)SRTO_KMREFRESHRATE);
+    printf("SRTO_KMPREANNOUNCE=%d\n", (int)SRTO_KMPREANNOUNCE);
+    printf("SRTO_ENFORCEDENCRYPTION=%d\n", (int)SRTO_ENFORCEDENCRYPTION);
+    printf("SRTO_IPV6ONLY=%d\n", (int)SRTO_IPV6ONLY);
+    printf("SRTO_PEERIDLETIMEO=%d\n", (int)SRTO_PEERIDLETIMEO);
+    printf("SRTO_BINDTODEVICE=%d\n", (int)SRTO_BINDTODEVICE);
+    printf("SRTO_GROUPCONNECT=%d\n", (int)SRTO_GROUPCONNECT);
+    printf("SRTO_GROUPMINSTABLETIMEO=%d\n", (int)SRTO_GROUPMINSTABLETIMEO);
+    printf("SRTO_GROUPTYPE=%d\n", (int)SRTO_GROUPTYPE);
+    printf("SRTO_PACKETFILTER=%d\n", (int)SRTO_PACKETFILTER);
+    printf("SRTO_RETRANSMITALGO=%d\n", (int)SRTO_RETRANSMITALGO);
+    printf("SRT_EPOLL_OPT_NONE=%d\n", (int)SRT_EPOLL_OPT_NONE);
+    printf("SRT_EPOLL_IN=%d\n", (int)SRT_EPOLL_IN);
+    printf("SRT_EPOLL_OUT=%d\n", (int)SRT_EPOLL_OUT);
+    printf("SRT_EPOLL_ERR=%d\n", (int)SRT_EPOLL_ERR);
+    printf("SRT_EPOLL_CONNECT=%d\n", (int)SRT_EPOLL_CONNECT);
+    printf("SRT_EPOLL_ACCEPT=%d\n", (int)SRT_EPOLL_ACCEPT);
+    printf("SRT_EPOLL_UPDATE=%d\n", (int)SRT_EPOLL_UPDATE);
+    printf("SRT_EPOLL_ET=%d\n", (int)SRT_EPOLL_ET);
+    printf("SRT_EUNKNOWN=%d\n", (int)SRT_EUNKNOWN);
+    printf("SRT_SUCCESS=%d\n", (int)SRT_SUCCESS);
+    printf("SRT_ECONNSETUP=%d\n", (int)SRT_ECONNSETUP);
+    printf("SRT_ENOSERVER=%d\n", (int)SRT_ENOSERVER);
+    printf("SRT_ECONNREJ=%d\n", (int)SRT_ECONNREJ);
+    printf("SRT_ESOCKFAIL=%d\n", (int)SRT_ESOCKFAIL);
+    printf("SRT_ESECFAIL=%d\n", (int)SRT_ESECFAIL);
+    printf("SRT_ESCLOSED=%d\n", (int)SRT_ESCLOSED);
+    printf("SRT_ECONNFAIL=%d\n", (int)SRT_ECONNFAIL);
+    printf("SRT_ECONNLOST=%d\n", (int)SRT_ECONNLOST);
+    printf("SRT_ENOCONN=%d\n", (int)SRT_ENOCONN);
+    printf("SRT_ERESOURCE=%d\n", (int)SRT_ERESOURCE);
+    printf("SRT_ETHREAD=%d\n", (int)SRT_ETHREAD);
+    printf("SRT_ENOBUF=%d\n", (int)SRT_ENOBUF);
+    printf("SRT_ESYSOBJ=%d\n", (int)SRT_ESYSOBJ);
+    printf("SRT_EFILE=%d\n", (int)SRT_EFILE);
+    printf("SRT_EINVRDOFF=%d\n", (int)SRT_EINVRDOFF);
+    printf("SRT_ERDPERM=%d\n", (int)SRT_ERDPERM);
+    printf("SRT_EINVWROFF=%d\n", (int)SRT_EINVWROFF);
+    printf("SRT_EWRPERM=%d\n", (int)SRT_EWRPERM);
+    printf("SRT_EINVOP=%d\n", (int)SRT_EINVOP);
+    printf("SRT_EBOUNDSOCK=%d\n", (int)SRT_EBOUNDSOCK);
+    printf("SRT_ECONNSOCK=%d\n", (int)SRT_ECONNSOCK);
+    printf("SRT_EINVPARAM=%d\n", (int)SRT_EINVPARAM);
+    printf("SRT_EINVSOCK=%d\n", (int)SRT_EINVSOCK);
+    printf("SRT_EUNBOUNDSOCK=%d\n", (int)SRT_EUNBOUNDSOCK);
+    printf("SRT_ENOLISTEN=%d\n", (int)SRT_ENOLISTEN);
+    printf("SRT_ERDVNOSERV=%d\n", (int)SRT_ERDVNOSERV);
+    printf("SRT_ERDVUNBOUND=%d\n", (int)SRT_ERDVUNBOUND);
+    printf("SRT_EINVALMSGAPI=%d\n", (int)SRT_EINVALMSGAPI);
+    printf("SRT_EINVALBUFFERAPI=%d\n", (int)SRT_EINVALBUFFERAPI);
+    printf("SRT_EDUPLISTEN=%d\n", (int)SRT_EDUPLISTEN);
+    printf("SRT_ELARGEMSG=%d\n", (int)SRT_ELARGEMSG);
+    printf("SRT_EINVPOLLID=%d\n", (int)SRT_EINVPOLLID);
+    printf("SRT_EPOLLEMPTY=%d\n", (int)SRT_EPOLLEMPTY);
+    printf("SRT_EBINDCONFLICT=%d\n", (int)SRT_EBINDCONFLICT);
+    printf("SRT_EASYNCFAIL=%d\n", (int)SRT_EASYNCFAIL);
+    printf("SRT_EASYNCSND=%d\n", (int)SRT_EASYNCSND);
+    printf("SRT_EASYNCRCV=%d\n", (int)SRT_EASYNCRCV);
+    printf("SRT_ETIMEOUT=%d\n", (int)SRT_ETIMEOUT);
+    printf("SRT_ECONGEST=%d\n", (int)SRT_ECONGEST);
+    printf("SRT_EPEERERR=%d\n", (int)SRT_EPEERERR);
+    return 0;
+}

@@ -40,6 +40,27 @@ platform(
     visibility = ["//visibility:public"],
 )
 
+# Glibc target platform for the Rust v2 deployment bundles. Debian trixie
+# ships glibc 2.41, so this selects the matching hermetic zig glibc C/C++
+# toolchain (which emits a dynamically linked ELF with the standard
+# /lib64/ld-linux-*.so.2 interpreter) instead of the musl static ones above.
+# The Rust GNU toolchain already recognises the plain linux/x86_64 platform as
+# x86_64-unknown-linux-gnu; the explicit gnu.2.41 constraint only pins the C
+# toolchain's glibc version.
+platform(
+    name = "linux_amd64_glibc",
+    parents = ["@zig_sdk//platform:linux_amd64"],
+    constraint_values = ["@zig_sdk//libc:gnu.2.41"],
+    visibility = ["//visibility:public"],
+)
+
+platform(
+    name = "linux_arm64_glibc",
+    parents = ["@zig_sdk//platform:linux_arm64"],
+    constraint_values = ["@zig_sdk//libc:gnu.2.41"],
+    visibility = ["//visibility:public"],
+)
+
 # True when the *exec* platform is x86_64 (matches the host arch for
 # genrules). Used by core/BUILD.bazel's mediamtx cross-strip genrule to run
 # the native `strip` on amd64 hosts and select the qemu emulator tool away,

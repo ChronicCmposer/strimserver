@@ -1,0 +1,23 @@
+# Build overlay for thiserror-impl, the proc-macro behind thiserror's
+# #[derive(Error)]. It requires syn ^2.0.87, quote ^1.0.35, and proc-macro2
+# ^1.0.74. The serde closure pins syn 3.0.10, which does NOT satisfy that range,
+# so @syn2 is a separate manifest entry pinned at syn 2.0.119; its own deps
+# reuse the serde closure's proc-macro2 1.0.107 / quote 1.0.47 / unicode-ident
+# 1.0.27, all of which satisfy thiserror-impl's requirements.
+load("@rules_rs//rs:rust_proc_macro.bzl", "rust_proc_macro")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_proc_macro(
+    name = "thiserror_impl",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "thiserror_impl",
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    version = "{{version}}",
+    deps = [
+        "@proc_macro2//:proc_macro2",
+        "@quote//:quote",
+        "@syn2//:syn",
+    ],
+)

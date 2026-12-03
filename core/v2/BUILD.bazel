@@ -1,0 +1,643 @@
+# strimserver v2 core crate (CONTRACT §1).
+#
+# One Rust crate `strimserver_v2` (library) and one binary `strimserver`.
+# The library owns the module tree in `src/lib.rs`; the binary is the PID 1
+# entrypoint.  Unsafe code is confined to `ffi/**` and `src/media/av.rs`.
+
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "strip_prefix")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools/bazel:deb_file.bzl", "deb_file")
+load("//tools/bazel:platform_transition.bzl", "glibc_arch_transition")
+load(":glibc_ceiling.bzl", "GLIBC_VERSION_CEILING")
+
+package(default_visibility = ["//visibility:public"])
+
+# Software (dev/test) build toggle: decode/filter only, never a release path.
+bool_flag(
+    name = "software_build",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "software",
+    flag_values = {":software_build": "true"},
+)
+
+# Link wrappers over the real pinned native targets.  `alwayslink` keeps the
+# codec/filter registration lists that `avcodec_find_*`/`avfilter_get_by_name`
+# require.
+cc_library(
+    name = "native_libav",
+    linkstatic = True,
+    alwayslink = True,
+    deps = [
+        "@libav//:avutil",
+        "@libav//:avcodec",
+        "@libav//:avformat",
+        "@libav//:avfilter",
+        "@libav//:swresample",
+        "@libav//:swscale",
+    ],
+)
+
+cc_library(
+    name = "native_srt",
+    linkstatic = True,
+    alwayslink = True,
+    deps = [
+        "@libsrt//:srt",
+        "@mbedtls//:mbedtls",
+    ],
+    linkopts = ["-lstdc++"],
+)
+
+# Hand-written C shim over layout-sensitive libav structs (ffi/av_shim.c).
+cc_library(
+    name = "av_shim",
+    srcs = ["ffi/av_shim.c"],
+    hdrs = ["ffi/av_shim.h"],
+    linkstatic = True,
+    deps = [
+        "@libav//:avutil",
+        "@libav//:avcodec",
+        "@libav//:avfilter",
+    ],
+)
+
+# The library: module tree + raw FFI.  `src/main.rs` is the binary root and is
+# excluded from the library, mirroring the design's target split.
+rust_library(
+    name = "v2_lib",
+    srcs = glob(
+        ["src/**/*.rs", "ffi/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    crate_features = select({
+        ":software": ["software"],
+        "//conditions:default": [],
+    }),
+    crate_name = "strimserver_v2",
+    edition = "2024",
+    deps = [
+        "//third_party/crossbeam-channel:crossbeam_channel",
+        "//third_party/httparse:httparse",
+        "//third_party/log:log",
+        "//third_party/serde:serde",
+        "//third_party/serde_json:serde_json",
+        "//third_party/tungstenite:tungstenite",
+        "//third_party/zeroize:zeroize",
+    ],
+)
+
+# PID 1 entrypoint.
+rust_binary(
+    name = "strimserver",
+    srcs = ["src/main.rs"],
+    crate_features = select({
+        ":software": ["software"],
+        "//conditions:default": [],
+    }),
+    crate_name = "strimserver",
+    edition = "2024",
+    # D27: rules_rs injects CARGO_PKG_VERSION (which main.rs's VERSION reads)
+    # from this attribute; without it every binary reports 0.0.0.  The v2
+    # release line is 2.x.
+    version = "2.0.0",
+    deps = [
+        ":av_shim",
+        ":native_libav",
+        ":native_srt",
+        ":v2_lib",
+        "//third_party/crossbeam-channel:crossbeam_channel",
+        "//third_party/cuda:cuda_cudart",
+        "//third_party/log:log",
+        "//third_party/nix:nix",
+        "//third_party/signal-hook:signal_hook",
+        "@libfdk_aac//:fdk_aac",
+    ],
+    rustc_flags = [
+        "-Clink-arg=-lm",
+        "-Clink-arg=-lpthread",
+        "-Clink-arg=-ldl",
+        "-Clink-arg=-static-libstdc++",
+        "-Clink-arg=-static-libgcc",
+    ],
+)
+
+# D55/D56/D57/D58 regression guard: the shipped v2 entrypoint must be a
+# dynamic glibc ELF that can dlopen libcuda.so.1, and it must not require a
+# glibc newer than the scratch image bakes. The tests below transition the REAL
+# packaged image tar under the hermetic zig glibc platform for each arch, then
+# `check_dynamic_linkage.sh` extracts the entrypoint from the image's layer
+# blobs and checks it with the hermetic llvm-readelf. Guarding the packaged
+# artifact (not a loose binary) is what catches a stale/static image tar.
+glibc_arch_transition(
+    name = "image_tar_amd64",
+    target = ":strimserver_image_tar_file",
+    to_arch = "amd64",
+    out = "strimserver-container-amd64.tar",
+)
+
+glibc_arch_transition(
+    name = "image_tar_arm64",
+    target = ":strimserver_image_tar_file",
+    to_arch = "arm64",
+    out = "strimserver-container-arm64.tar",
+)
+
+sh_test(
+    name = "dynamic_linkage_amd64_test",
+    srcs = ["tests/check_dynamic_linkage.sh"],
+    args = [
+        "image",
+        "$(location :image_tar_amd64)",
+        "$(location @llvm//tools:llvm-readelf)",
+        GLIBC_VERSION_CEILING,
+    ],
+    data = [
+        ":image_tar_amd64",
+        "tests/check_dynamic_linkage.sh",
+        "@llvm//tools:llvm-readelf",
+    ],
+)
+
+sh_test(
+    name = "dynamic_linkage_arm64_test",
+    srcs = ["tests/check_dynamic_linkage.sh"],
+    args = [
+        "image",
+        "$(location :image_tar_arm64)",
+        "$(location @llvm//tools:llvm-readelf)",
+        GLIBC_VERSION_CEILING,
+    ],
+    data = [
+        ":image_tar_arm64",
+        "tests/check_dynamic_linkage.sh",
+        "@llvm//tools:llvm-readelf",
+    ],
+)
+
+sh_test(
+    name = "dynamic_linkage_negative_test",
+    srcs = ["tests/check_dynamic_linkage_negative_test.sh"],
+    args = [
+        "$(location tests/check_dynamic_linkage.sh)",
+        GLIBC_VERSION_CEILING,
+    ],
+    data = [
+        "tests/check_dynamic_linkage.sh",
+        "tests/check_dynamic_linkage_negative_test.sh",
+    ],
+)
+
+# Wave 3 Rust test suites.  Unit suites link only the library; native suites
+# also link the real libav/libsrt/shim so the FFI surface is exercised.
+rust_test(
+    name = "config_test",
+    srcs = ["tests/config_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib"],
+)
+
+rust_test(
+    name = "timer_test",
+    srcs = ["tests/timer_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib"],
+)
+
+rust_test(
+    name = "http_test",
+    srcs = ["tests/http_test.rs"],
+    edition = "2024",
+    # D16: the e2e ControlServer test constructs the command channel and
+    # asserts the `/status` JSON shape directly.
+    deps = [
+        ":v2_lib",
+        "//third_party/crossbeam-channel:crossbeam_channel",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "wait_bounds_test",
+    srcs = ["tests/wait_bounds_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
+)
+
+rust_test(
+    name = "queue_test",
+    srcs = ["tests/queue_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib"],
+)
+
+rust_test(
+    name = "discontinuity_test",
+    srcs = ["tests/discontinuity_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib"],
+)
+
+rust_test(
+    name = "redaction_test",
+    srcs = ["tests/redaction_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib"],
+)
+
+rust_test(
+    name = "shutdown_test",
+    srcs = ["tests/shutdown_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib"],
+)
+
+rust_test(
+    name = "patpmt_test",
+    srcs = ["tests/patpmt_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
+)
+
+rust_test(
+    name = "nvenc_options_test",
+    srcs = ["tests/nvenc_options_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
+)
+
+rust_test(
+    name = "flv_codecpar_test",
+    srcs = ["tests/flv_codecpar_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
+)
+
+# D113: the real 4K fixture drives both buffer-source color paths; libav must
+# not log a per-frame property-change warning.
+rust_test(
+    name = "filter_colorspace_test",
+    srcs = ["tests/filter_colorspace_test.rs"],
+    data = ["@offline_segment_dist//file"],
+    edition = "2024",
+    deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
+)
+
+# D112: drive the production muxer against an in-process RTMP stub and decode
+# the resulting chunk stream, so a zero-length onMetaData message can never
+# slip through the FLV/TCP harness again.
+rust_test(
+    name = "rtmp_chunk_test",
+    srcs = ["tests/rtmp_chunk_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
+)
+
+rust_test(
+    name = "srt_lifecycle_test",
+    srcs = ["tests/srt_lifecycle_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
+)
+
+# D61: real libsrt listener + publisher session in its own process so it owns
+# the process-global libsrt state.
+rust_test(
+    name = "srt_ingest_test",
+    srcs = ["tests/srt_ingest_test.rs"],
+    compile_data = ["tests/data/ingest_fixture.ts"],
+    edition = "2024",
+    deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
+)
+
+rust_test(
+    name = "av_shim_test",
+    srcs = ["tests/av_shim_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
+)
+
+# D45: the standalone startup (EF1) and ABI/const (EF7) probes are the
+# canonical homes for these checks; each file now has its own target instead
+# of relying on a `#[path]` mirror inside another suite.
+rust_test(
+    name = "startup_test",
+    srcs = ["tests/startup_test.rs"],
+    edition = "2024",
+)
+
+rust_test(
+    name = "ffi_abi_test",
+    srcs = ["tests/ffi_abi_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib"],
+)
+
+# ---------------------------------------------------------------------------
+# Wave 7 runtime wiring (CONTRACT Amendment 2, D41).
+#
+# `v2_lib_test` compiles the library in test mode so the in-module wrapper
+# tests in `ffi/av/*` and `src/media/av.rs` run under `bazel test //core/v2:all`.
+# `strimserver_main_test` runs the main.rs EF1/EF5 tests.  The C probe tests
+# pin the Rust ABI mirrors and SRT constants against the real linked headers.
+# ---------------------------------------------------------------------------
+rust_test(
+    name = "v2_lib_test",
+    crate = ":v2_lib",
+    edition = "2024",
+    deps = [
+        ":av_shim",
+        ":native_libav",
+        ":native_srt",
+        "//third_party/cuda:cuda_cudart",
+        "@libfdk_aac//:fdk_aac",
+    ],
+    rustc_flags = [
+        "-Clink-arg=-lm",
+        "-Clink-arg=-lpthread",
+        "-Clink-arg=-ldl",
+        "-Clink-arg=-static-libstdc++",
+        "-Clink-arg=-static-libgcc",
+    ],
+)
+
+rust_test(
+    name = "strimserver_main_test",
+    srcs = ["src/main.rs"],
+    # The offline clip is the real run-start seek fixture (D92 T4b); the test
+    # only demuxes it and never decodes.
+    data = ["@offline_segment_dist//file"],
+    crate_features = select({
+        ":software": ["software"],
+        "//conditions:default": [],
+    }),
+    crate_name = "strimserver",
+    edition = "2024",
+    deps = [
+        ":av_shim",
+        ":native_libav",
+        ":native_srt",
+        ":v2_lib",
+        "//third_party/crossbeam-channel:crossbeam_channel",
+        "//third_party/cuda:cuda_cudart",
+        "//third_party/log:log",
+        "//third_party/nix:nix",
+        "//third_party/signal-hook:signal_hook",
+        "@libfdk_aac//:fdk_aac",
+    ],
+    rustc_flags = [
+        "-Clink-arg=-lm",
+        "-Clink-arg=-lpthread",
+        "-Clink-arg=-ldl",
+        "-Clink-arg=-static-libstdc++",
+        "-Clink-arg=-static-libgcc",
+    ],
+)
+
+cc_test(
+    name = "abi_probe_test",
+    srcs = ["ffi/av/abi_probe.c"],
+    deps = [
+        ":av_shim",
+        "@libav//:avformat",
+    ],
+)
+
+cc_test(
+    name = "consts_probe_test",
+    srcs = ["ffi/srt/consts_probe.c"],
+    deps = ["@libsrt//:srt"],
+)
+
+# D82: the shipped offline asset is opened by local path, so the linked libav
+# must register and compile the `file` protocol. This enumerates the input
+# protocols and opens a temporary local file through the libav URL layer.
+cc_test(
+    name = "protocol_probe_test",
+    srcs = ["ffi/av/protocol_probe.c"],
+    deps = [
+        "@libav//:avformat",
+        "@libav//:avutil",
+    ],
+)
+
+# =============================================================================
+# strimserver:latest image (design §10.1/§11.5) -- FROM scratch.
+#
+# The image is assembled from the hermetic @trixie apt snapshot exactly like
+# //core:ffmpeg_image: the entrypoint at /usr/local/bin/strimserver, the glibc
+# loader + runtime closure at the canonical multiarch paths, an nsswitch.conf
+# for hostname resolution (the Twitch ingest host is a DNS name), and the baked
+# offline clip. The NVIDIA user-space libs (libcuda.so.1, libnvidia-*) are NOT
+# baked: the container runtime injects them via CDI. That is why the entrypoint
+# must be a dynamic glibc PIE (D55/D56/D57), not static musl.
+#
+# `manual`: the image pulls the v2 crate/native graph, so a wildcard build must
+# not force it (the bundle base tars reach it explicitly).
+# =============================================================================
+
+pkg_files(
+    name = "strimserver_bin",
+    srcs = [":strimserver"],
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = "/usr/local/bin",
+)
+
+# glibc loader + runtime closure from @trixie//libc6:data. The loader path is
+# arch-paired (amd64 /lib64/ld-linux-x86-64.so.2, arm64
+# /lib/ld-linux-aarch64.so.1); the multiarch library dir mirrors Debian.
+deb_file(
+    name = "v2_ld_linux",
+    data = "@trixie//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+)
+
+deb_file(
+    name = "v2_libc_so",
+    data = "@trixie//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/libc.so.6",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libc.so.6",
+)
+
+deb_file(
+    name = "v2_libm_so",
+    data = "@trixie//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/libm.so.6",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libm.so.6",
+)
+
+deb_file(
+    name = "v2_libdl_so",
+    data = "@trixie//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/libdl.so.2",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libdl.so.2",
+)
+
+deb_file(
+    name = "v2_libpthread_so",
+    data = "@trixie//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/libpthread.so.0",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libpthread.so.0",
+)
+
+deb_file(
+    name = "v2_librt_so",
+    data = "@trixie//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/librt.so.1",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/librt.so.1",
+)
+
+deb_file(
+    name = "v2_libresolv_so",
+    data = "@trixie//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/libresolv.so.2",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libresolv.so.2",
+)
+
+deb_file(
+    name = "v2_libnss_dns_so",
+    data = "@trixie//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/libnss_dns.so.2",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libnss_dns.so.2",
+)
+
+deb_file(
+    name = "v2_libnss_files_so",
+    data = "@trixie//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/libnss_files.so.2",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libnss_files.so.2",
+)
+
+pkg_files(
+    name = "v2_loader_amd64",
+    srcs = [":v2_ld_linux"],
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = "/lib64",
+)
+
+# aarch64 has no /lib64: the loader canonical path is
+# /lib/ld-linux-aarch64.so.1, and :v2_ld_linux keeps the amd64 output basename
+# on both arches (mirroring //core:ffmpeg_image).
+pkg_files(
+    name = "v2_loader_arm64",
+    srcs = [":v2_ld_linux"],
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = "/lib",
+    renames = {":v2_ld_linux": "ld-linux-aarch64.so.1"},
+)
+
+pkg_files(
+    name = "v2_libs",
+    srcs = [
+        ":v2_libc_so",
+        ":v2_libm_so",
+        ":v2_libdl_so",
+        ":v2_libpthread_so",
+        ":v2_librt_so",
+        ":v2_libresolv_so",
+        ":v2_libnss_dns_so",
+        ":v2_libnss_files_so",
+    ],
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = select({
+        "//tools/bazel:is_amd64_target": "/lib/x86_64-linux-gnu",
+        "//tools/bazel:is_arm64_target": "/lib/aarch64-linux-gnu",
+    }),
+)
+
+# The zig glibc builds statically link libstdc++/libgcc on BOTH arches (verified
+# with readelf: neither binary lists them in NEEDED), so the scratch image ships
+# neither -- no dead runtime files.
+
+genrule(
+    name = "nsswitch_conf",
+    outs = ["nsswitch.conf.gen"],
+    cmd = "printf 'hosts: files dns\\n' > $@",
+)
+
+pkg_files(
+    name = "v2_nsswitch",
+    srcs = [":nsswitch_conf"],
+    attributes = pkg_attributes(mode = "0644"),
+    prefix = "/etc",
+    renames = {":nsswitch_conf": "nsswitch.conf"},
+)
+
+# The offline clip is baked into the image (design §10.3 removes the separate
+# bundle member). pkg_files renames the s3_http_file download to the deployed
+# filename.
+pkg_files(
+    name = "offline_mp4_file",
+    srcs = ["@offline_segment_dist//file"],
+    attributes = pkg_attributes(mode = "0644"),
+    prefix = "/video-files",
+    renames = {"@offline_segment_dist//file": "strimserver-offline-2160p60.mp4"},
+    strip_prefix = strip_prefix.files_only(),
+)
+
+# Arch-aware env file (rules_oci `env` cannot hold a select()). Mirrors
+# //core:ffmpeg_image: amd64 keeps LD_LIBRARY_PATH=/usr/lib64 for the CDI-
+# injected driver libs; arm64 points at its multiarch dir, where the glibc set
+# and the injected NVIDIA libs resolve.
+genrule(
+    name = "image_env",
+    outs = ["strimserver.env.txt"],
+    cmd = select({
+        "//tools/bazel:is_amd64_target": "printf 'NVIDIA_VISIBLE_DEVICES=all\\nNVIDIA_DRIVER_CAPABILITIES=compute,utility,video\\nLD_LIBRARY_PATH=/usr/lib64' > $@",
+        "//tools/bazel:is_arm64_target": "printf 'NVIDIA_VISIBLE_DEVICES=all\\nNVIDIA_DRIVER_CAPABILITIES=compute,utility,video\\nLD_LIBRARY_PATH=/lib/aarch64-linux-gnu' > $@",
+    }),
+)
+
+pkg_tar(
+    name = "rootfs",
+    srcs = [
+        ":strimserver_bin",
+        ":v2_libs",
+        ":v2_nsswitch",
+        ":offline_mp4_file",
+    ] + select({
+        "//tools/bazel:is_amd64_target": [":v2_loader_amd64"],
+        "//tools/bazel:is_arm64_target": [":v2_loader_arm64"],
+    }),
+)
+
+oci_image(
+    name = "image",
+    architecture = select({
+        "//tools/bazel:is_amd64_target": "amd64",
+        "//tools/bazel:is_arm64_target": "arm64",
+    }),
+    entrypoint = ["/usr/local/bin/strimserver"],
+    env = ":image_env",
+    os = "linux",
+    tars = [":rootfs"],
+    user = "0",
+    tags = ["manual"],
+)
+
+oci_load(
+    name = "image_tar",
+    image = ":image",
+    repo_tags = ["strimserver:latest"],
+    tags = ["manual"],
+)
+
+# Bundle member consumed by deploy.sh: the raw OCI tar `ctr images import`
+# reads (oci_load's default output is the docker-load wrapper).
+filegroup(
+    name = "strimserver_image_tar_file",
+    srcs = [":image_tar"],
+    output_group = "tarball",
+    visibility = ["//visibility:public"],
+    tags = ["manual"],
+)

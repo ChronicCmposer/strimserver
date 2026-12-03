@@ -1,0 +1,17 @@
+# Build overlay for the httparse crate archive fetched from crates.io.
+# httparse's build.rs only probes rustc to emit SIMD cfg flags. rust_library does
+# not run build scripts, so the crate builds its portable SWAR path
+# (src/simd/swar.rs) instead of the SSE4.2/AVX2/NEON fast paths -- correct, just
+# not the accelerated variant. The crate's unexpected_cfgs lint is "warn".
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "httparse",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["std"],
+    crate_name = "httparse",
+    edition = "2018",
+    version = "{{version}}",
+)

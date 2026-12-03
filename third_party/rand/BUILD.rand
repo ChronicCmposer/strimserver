@@ -1,0 +1,20 @@
+# Build overlay for the rand crate archive fetched from crates.io.
+# Default features (std, std_rng, os_rng, small_rng, thread_rng; std implies
+# alloc) match the Cargo default, which tungstenite relies on for
+# rand::random().
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "rand",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["alloc", "std", "std_rng", "os_rng", "small_rng", "thread_rng"],
+    crate_name = "rand",
+    edition = "2021",
+    version = "{{version}}",
+    deps = [
+        "@rand_chacha//:rand_chacha",
+        "@rand_core//:rand_core",
+    ],
+)

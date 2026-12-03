@@ -1,5 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools/bazel:musl_tool_transition.bzl", "musl_tool_transition")
 
 exports_files(
     [
@@ -14,8 +15,11 @@ exports_files(
         "stackctl-setup.sh",
         "stackctl.sh",
         "strim-ddns.service.template",
+        "strimserver-v2.service.template",
+        "strimserver.service.template",
         "strim-ddns-verify.service.template",
         "strim-ddns.timer",
+        "testutil_fake_gpu.sh",
     ],
     # deploy.sh is consumed by //core:security_hygiene_test; stackctl-setup.sh
     # is a member of the deployment tar assembled by the root package.
@@ -25,21 +29,49 @@ exports_files(
 # --- stackctl wrapper -------------------------------------------------------
 # Runs the pinned @stackctl binary against deploy/aws so operators never need
 # an installed stackctl. See docs/onboarding.md Step 2 in the stackctl repo.
+#
+# Toolchain: @stackctl's own MODULE.bazel registers @zig_sdk's musl toolchains,
+# but bzlmod ignores toolchain registration outside the root module, so a plain
+# dependency build would use the host compiler (e.g. /usr/bin/gcc). These
+# transitioned targets rebuild the binary for //tools/bazel:linux_<arch>_musl,
+# selecting the same hermetic zig musl toolchain upstream registers. The arch
+# is chosen from the target platform (the host, for a plain `bazel run`).
+musl_tool_transition(
+    name = "stackctl_bin_amd64",
+    target = "@stackctl//core/cli/dispatch:stackctl",
+    to_arch = "amd64",
+    out = "stackctl-tool-amd64",
+)
+
+musl_tool_transition(
+    name = "stackctl_bin_arm64",
+    target = "@stackctl//core/cli/dispatch:stackctl",
+    to_arch = "arm64",
+    out = "stackctl-tool-arm64",
+)
+
+alias(
+    name = "stackctl_bin",
+    actual = select({
+        "//tools/bazel:is_amd64_target": ":stackctl_bin_amd64",
+        "//conditions:default": ":stackctl_bin_arm64",
+    }),
+)
+
 sh_binary(
     name = "stackctl",
     srcs = ["stackctl.sh"],
-    data = ["@stackctl//core/cli/dispatch:stackctl"],
+    data = [":stackctl_bin"],
     env = {
         # rlocationpath (not rootpath): under bzlmod the external repo lives at
         # the runfiles root, not below the main-repo package directory.
-        "STACKCTL_BIN": "$(rlocationpath @stackctl//core/cli/dispatch:stackctl)",
+        "STACKCTL_BIN": "$(rlocationpath :stackctl_bin)",
     },
 )
 
-# --- Generated systemd units (Go / C controller variants) --------------------
-# Both controller variants share ONE unit template (strimserver.service.template)
-# — a verbatim copy of the former static deploy/aws/strimserver.service with two
-# placeholders:
+# --- Generated systemd units (Go / C controller variants + Rust v2) ---------
+# The legacy Go/C variants share ONE unit template (strimserver.service.template)
+# with two build-time placeholders:
 #   __IMAGE__     -> the OCI image reference
 #   __CONTAINER__ -> the container name used by the ctr run/kill/delete calls
 #
@@ -51,10 +83,7 @@ sh_binary(
 #   //deploy/aws:strimserver_unit_go -> strimserver-go.service
 #   //deploy/aws:strimserver_unit_c  -> strimserver-c.service
 # Bundle consumers (the root BUILD.bazel pkg_files) must RENAME the member to
-# "strimserver.service" at packaging time via `renames`, e.g.
-#   renames = {"//deploy/aws:strimserver_unit_go": "strimserver.service"}
-# which matches the existing controller-container.tar rename pattern used by
-# :bundle_images / :bundle_images_c.
+# "strimserver.service" at packaging time via `renames`.
 #
 # The C unit is a pure text expansion (no C toolchain in the graph), so it is
 # intentionally NOT tagged manual: it builds in the default config and is
@@ -79,6 +108,21 @@ expand_template(
     substitutions = {
         "__IMAGE__": "docker.io/library/strimserver-controller-c:latest",
         "__CONTAINER__": "strimserver-controller-c",
+    },
+    visibility = ["//visibility:public"],
+)
+
+# The Rust v2 unit uses its own template: one fixed `strimserver:latest` image
+# (imported from strimserver-container.tar), a CDI GPU device instead of the
+# /dev bind, and a read-only SRT passphrase mount. __CONTAINER__ is the only
+# build-time placeholder; __GPU_CDI_DEVICE__ is rendered on the host by
+# deploy.sh.
+expand_template(
+    name = "strimserver_unit_v2",
+    template = "strimserver-v2.service.template",
+    out = "strimserver-v2.service",
+    substitutions = {
+        "__CONTAINER__": "strimserver",
     },
     visibility = ["//visibility:public"],
 )

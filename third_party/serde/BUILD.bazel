@@ -1,0 +1,34 @@
+# In-repo package for the serde facade crate. The rlib is built by BUILD.serde
+# inside the fetched @serde crates.io repository; this package exposes the
+# stable alias, the build-script replacement patch/overlay, the license notice,
+# and an end-to-end derive+JSON smoke test. serde_core, serde_derive, and
+# serde_json live in their own packages/repositories.
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "BUILD.serde",
+    "NOTICE",
+    "patches/serde_private_include.patch",
+    "overlays/private.rs",
+])
+
+# Stable alias over the external @serde rlib.
+alias(
+    name = "serde",
+    actual = "@serde//:serde",
+)
+
+# Exercises the derive macro and both rlibs: derive Serialize/Deserialize, then
+# round-trip through serde_json. This is the only target that links serde; the
+# vendored layer is not yet consumed by a core/ target.
+rust_test(
+    name = "serde_smoke_test",
+    srcs = ["serde_smoke_test.rs"],
+    edition = "2021",
+    deps = [
+        ":serde",
+        "//third_party/serde_json:serde_json",
+    ],
+)

@@ -1,0 +1,12 @@
+# Single-source pin manifest for the vendored Rust crates.
+#
+# `pins.json` is the only place a Rust dependency's name, version, download URL,
+# sha256, strip_prefix, and build overlay appear. MODULE.bazel wires each crate
+# by name through rust_crate.bzl and must never repeat those values. The crates
+# are fetched from crates.io at build time; no upstream source is committed.
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "pins.json",
+    "rust_crate.bzl",
+])

@@ -67,6 +67,26 @@ fish_write_system_shells() {
    rm -f "$tmp" || return 1
 }
 
+# Run a privileged mutation so its failure carries the probe rc and captured
+# output instead of vanishing under a caller's `set -e` (EF6). deploy.sh defines
+# deploy_run_or_refuse; other consumers (e.g. tools/bandwidth-test) source this
+# file without it, so fall back to an equivalent local refusal.
+fish_run_or_refuse() {
+   if declare -F deploy_run_or_refuse >/dev/null 2>&1; then
+      deploy_run_or_refuse "$@"
+      return 0
+   fi
+   local stage="$1" rc=0 output
+   shift
+   output="$("$@" 2>&1)" || rc=$?
+   if [ "$rc" -ne 0 ]; then
+      printf '\n*** ERROR: %s failed (probe rc %s). ***\n' "$stage" "$rc" >&2
+      printf -- '--- captured output ---\n%s\n--- end captured output ---\n' \
+         "${output:-<empty>}" >&2
+      return "$rc"
+   fi
+}
+
 # Tests source this file to exercise fish_write_system_config without running
 # the network install or touching the real /etc. `return` keeps a sourced
 # parent (deploy.sh) alive; `exit` handles a direct invocation.
@@ -100,15 +120,20 @@ FISH_DIST_FILE="$FISH_TEMP_DIR/fish-bin.tar.xz"
 FISH_SYSTEM_CONFIG_FILE="/etc/fish/config.fish"
 FISH_VENDOR_COMPLETIONS_DIR="/usr/share/fish/vendor_completions.d"
 set -x
-wget "$FISH_DIST_URL" -O "$FISH_DIST_FILE" 
+# EF5/D25: bound the network download. --timeout/--tries cover a stalled or
+# flapping connection; the outer timeout is the hard ceiling for the whole
+# transfer so a sourced helper can never hang the deploy indefinitely.
+timeout -k 10 300 wget --timeout=30 --tries=3 "$FISH_DIST_URL" -O "$FISH_DIST_FILE"
 echo "$FISH_DIST_CHECKSUM  $FISH_DIST_FILE" | sha256sum --check -
 sudo tar -xvJf "$FISH_DIST_FILE" -C /usr/local/bin
 sudo chmod 0755 /usr/local/bin/fish /usr/local/bin/fish_indent /usr/local/bin/fish_key_reader 2>/dev/null || true
 fish_write_system_config "$FISH_SYSTEM_CONFIG_FILE" prompt_login.fish
 rm -f /mnt/nvme/prompt_login.fish
 
-sudo mkdir -p "$FISH_VENDOR_COMPLETIONS_DIR"
-sudo chmod 0755 "$FISH_VENDOR_COMPLETIONS_DIR"
+fish_run_or_refuse "fish vendor completions directory" \
+   sudo mkdir -p "$FISH_VENDOR_COMPLETIONS_DIR"
+fish_run_or_refuse "fish vendor completions mode" \
+   sudo chmod 0755 "$FISH_VENDOR_COMPLETIONS_DIR"
 
 FISH_SHELL=$(which fish)
 fish_write_system_shells "$FISH_SHELL" /etc/shells.original /etc/shells

@@ -1,0 +1,12 @@
+# In-repo package for the vendored zeroize crate. The rlib is built by
+# BUILD.zeroize inside the fetched @zeroize repository; this package re-exports
+# it under a stable label. rust_crate.bzl injects the version from
+# //third_party/rust:pins.json into the exported BUILD overlay.
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUILD.zeroize"])
+
+alias(
+    name = "zeroize",
+    actual = "@zeroize//:zeroize",
+)

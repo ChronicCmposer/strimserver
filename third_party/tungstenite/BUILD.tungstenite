@@ -1,0 +1,28 @@
+# Build overlay for the tungstenite crate archive fetched from crates.io.
+# The default `handshake` feature is enabled (the server WebSocket path the v2
+# control plane uses). Its optional deps are data-encoding, http, httparse and
+# sha1; plus the always-on bytes, log, rand, thiserror and utf-8. TLS features
+# (native-tls/rustls) stay off.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "tungstenite",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["handshake"],
+    crate_name = "tungstenite",
+    edition = "2021",
+    version = "{{version}}",
+    deps = [
+        "@bytes//:bytes",
+        "@data_encoding//:data_encoding",
+        "@http//:http",
+        "@httparse//:httparse",
+        "@log//:log",
+        "@rand//:rand",
+        "@sha1//:sha1",
+        "@thiserror//:thiserror",
+        "@utf_8//:utf8",
+    ],
+)

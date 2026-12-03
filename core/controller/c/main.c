@@ -641,7 +641,7 @@ static const strim_env_var g_env_spec[] = {
     {"MEDIAMTX_SNAPSHOT_ID", "Stage containers", true, "mediamtx-snapshot",
      NULL, env_mediamtx_snapshot},
     {"MEDIAMTX_IMAGE_NAME", "Stage containers", true,
-     "docker.io/library/mediamtx:latest", NULL, env_mediamtx_image},
+     "mediamtx:latest", NULL, env_mediamtx_image},
     {"MEDIAMTX_LOG_FILE", "Stage containers", true,
      "/mnt/nvme/logs/mediamtx.log", NULL, env_mediamtx_log},
     {"NORMALIZE_CONTAINER_ID", "Stage containers", true, "normalize", NULL,
@@ -659,7 +659,7 @@ static const strim_env_var g_env_spec[] = {
     {"EGRESS_LOG_FILE", "Stage containers", true, "/mnt/nvme/logs/egress.log",
      NULL, env_egress_log},
     {"FFMPEG_IMAGE_NAME", "Stage containers", true,
-     "docker.io/library/ffmpeg:latest",
+     "ffmpeg:latest",
      "shared by the normalize and scale_and_egress stages", env_ffmpeg_image},
 
     /* ---------------- Media / ffmpeg (required guards only) */

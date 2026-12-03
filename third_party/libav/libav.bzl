@@ -92,7 +92,7 @@ def _parent_dir(path):
     return path[:slash] if slash >= 0 else "."
 
 def _scale_cuda_ptx_impl(ctx):
-    output = ctx.actions.declare_file("gen_ptx/vf_scale_cuda.ptx.c")
+    output = ctx.actions.declare_file("gen_ptx/" + ctx.attr.out_name)
 
     # A marker file's path yields its include root without assuming how the
     # external repo lays out its tree.
@@ -155,13 +155,14 @@ def _scale_cuda_ptx_impl(ctx):
         inputs = inputs,
         outputs = [output],
         mnemonic = "ScaleCudaPtx",
-        progress_message = "Generating libavfilter vf_scale_cuda PTX",
+        progress_message = "Generating libavfilter CUDA PTX",
     )
     return [DefaultInfo(files = depset([output]))]
 
 scale_cuda_ptx = rule(
     implementation = _scale_cuda_ptx_impl,
     attrs = {
+        "out_name": attr.string(default = "vf_scale_cuda.ptx.c"),
         "src": attr.label(allow_single_file = [".cu"]),
         "src_hdrs": attr.label_list(allow_files = True),
         "cudart_marker": attr.label(allow_single_file = True, cfg = "exec"),

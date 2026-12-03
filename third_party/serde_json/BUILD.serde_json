@@ -1,0 +1,30 @@
+# Build overlay for the standalone crates.io serde_json archive. It depends on
+# serde_core (not serde) plus itoa/memchr/zmij. Build.rs chooses the 64-bit
+# fast_arithmetic limb on x86_64/aarch64 (this repo's platforms), reproduced
+# here with an explicit cfg so no build script runs.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "serde_json",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["std"],
+    crate_name = "serde_json",
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs)",
+        "--check-cfg=cfg(feature, values(\"alloc\",\"arbitrary_precision\",\"float_roundtrip\",\"preserve_order\",\"raw_value\",\"std\",\"unbounded_depth\"))",
+        "--check-cfg=cfg(fast_arithmetic,values(\"32\",\"64\"))",
+        "--cfg",
+        "fast_arithmetic=\"64\"",
+    ],
+    version = "{{version}}",
+    deps = [
+        "@itoa//:itoa",
+        "@memchr//:memchr",
+        "@serde_core//:serde_core",
+        "@zmij//:zmij",
+    ],
+)

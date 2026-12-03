@@ -156,7 +156,7 @@ func envSpec() []EnvVar {
       },
       {
          Name: "MEDIAMTX_IMAGE_NAME", Group: GroupStage, Required: true,
-         Example: "docker.io/library/mediamtx:latest",
+         Example: "mediamtx:latest",
          Bind:    bindString(func(c *Config) *string { return &c.MediaMTX.ImageName }),
       },
       {
@@ -209,7 +209,7 @@ func envSpec() []EnvVar {
       },
       {
          Name: "FFMPEG_IMAGE_NAME", Group: GroupStage, Required: true,
-         Example: "docker.io/library/ffmpeg:latest",
+         Example: "ffmpeg:latest",
          Comment: "shared by the normalize and scale_and_egress stages",
          Bind: func(c *Config, s string) error {
             c.Normalize.ImageName = s

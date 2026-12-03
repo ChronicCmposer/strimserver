@@ -460,7 +460,7 @@ env_ex_e_mtx_cid:
 env_ex_e_mtx_sid:
     .asciz "mediamtx-snapshot"
 env_ex_e_mtx_img:
-    .asciz "docker.io/library/mediamtx:latest"
+    .asciz "mediamtx:latest"
 env_ex_e_mtx_log:
     .asciz "/mnt/nvme/logs/mediamtx.log"
 env_ex_e_norm_cid:
@@ -478,7 +478,7 @@ env_ex_e_egress_sid:
 env_ex_e_egress_log:
     .asciz "/mnt/nvme/logs/egress.log"
 env_ex_e_ffmpeg_img:
-    .asciz "docker.io/library/ffmpeg:latest"
+    .asciz "ffmpeg:latest"
 env_ex_e_ffmpeg_nice:
     .asciz "-5"
 env_ex_e_ffmpeg_loglevel:

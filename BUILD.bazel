@@ -4,7 +4,7 @@ load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "strip_prefi
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//tools/bazel:c_controller_transition.bzl", "c_controller_transition")
-load("//tools/bazel:platform_transition.bzl", "arch_transition")
+load("//tools/bazel:platform_transition.bzl", "arch_transition", "glibc_arch_transition")
 
 # --- Offline fallback segment --------------------------------------------
 # The fallback clip is fetched by default through MODULE.bazel's
@@ -168,13 +168,25 @@ pkg_files(
     strip_prefix = strip_prefix.files_only(),
 )
 
+# The Rust v2 bundle ships the v2 unit (container `strimserver`, CDI device
+# rendered on the host), not the legacy Go/C controller units.
+pkg_files(
+    name = "bundle_unit_rust",
+    srcs = ["//deploy/aws:strimserver_unit_v2"],
+    attributes = pkg_attributes(mode = "0644"),
+    renames = {
+        "//deploy/aws:strimserver_unit_v2": "strimserver.service",
+    },
+    strip_prefix = strip_prefix.files_only(),
+)
+
 # The strim-ddns unit is GENERATED (//deploy/aws:strim_ddns_unit, an
 # expand_template expansion of strim-ddns.service.template that bakes in only
 # the image ref and container name; the operator's DDNS_HOST / DDNS_DOMAIN are
 # injected at runtime via the unit's EnvironmentFile, so the unit itself
 # contains no domain) while the timer is static. Both are arch-independent and
 # shared by the Go and C bundles (both reference the same
-# docker.io/library/strim-ddns:latest image), so a single pkg_files feeds both
+# strim-ddns:latest image), so a single pkg_files feeds both
 # tars. strip_prefix.files_only() drops the deploy/aws path so the members land
 # at the bundle root as strim-ddns.service / strim-ddns.timer -- exactly the
 # paths deploy.sh installs from /mnt/nvme.
@@ -188,6 +200,8 @@ pkg_files(
     strip_prefix = strip_prefix.files_only(),
 )
 
+# Legacy Go/C bundles keep the known-working HEAD members: the controller
+# image variant, ffmpeg, MediaMTX and the optional DDNS image.
 pkg_files(
     name = "bundle_images",
     srcs = [
@@ -205,12 +219,10 @@ pkg_files(
     strip_prefix = strip_prefix.files_only(),
 )
 
-# The controller-container.tar member is one of the TWO bundle members that
-# differ per language (the other is the generated systemd unit above): the Go
-# controller image (:controller_image_tar_file, the long-standing default) or
-# the C controller image (:controller_image_c_tar_file, the musl-static port).
-# Both land at the same controller-container.tar name so the on-box deploy flow
-# is identical for every bundle.
+# The controller-container.tar member differs per language: the Go image
+# (:controller_image_tar_file, the long-standing default) or the C image
+# (:controller_image_c_tar_file, the musl-static port). Both land at the same
+# controller-container.tar name so the on-box deploy flow is identical.
 pkg_files(
     name = "bundle_images_c",
     srcs = [
@@ -229,9 +241,27 @@ pkg_files(
     tags = ["manual"],
 )
 
+# The Rust v2 bundle ships the single scratch v2 image as
+# strimserver-container.tar (the offline clip is baked into that image), plus
+# the optional DDNS image. `manual`: it pulls the v2 crate/native graph.
+pkg_files(
+    name = "bundle_images_v2",
+    srcs = [
+        "//core/v2:strimserver_image_tar_file",
+        "//tools/ddns:strim_ddns_image_tar_file",
+    ],
+    renames = {
+        "//core/v2:strimserver_image_tar_file": "strimserver-container.tar",
+        "//tools/ddns:strim_ddns_image_tar_file": "strim-ddns-container.tar",
+    },
+    strip_prefix = strip_prefix.files_only(),
+    tags = ["manual"],
+)
+
 # The offline clip is bundled straight from the external repo so the deployed
 # filename stays strimserver-offline-2160p60.mp4 (s3_http_file's
-# downloaded_file_name pin).
+# downloaded_file_name pin). The legacy Go/C controller/ffmpeg consume it; the
+# v2 image bakes its own copy.
 pkg_files(
     name = "bundle_offline_segment",
     srcs = ["@offline_segment_dist//file"],
@@ -456,6 +486,80 @@ genrule(
     tags = ["manual"],
 )
 
+# --- Rust v2 deployment bundle --------------------------------------------
+# The shipped v2 implementation is the Rust binary in a single image. It is a
+# first-class variant of the deployment matrix (alongside the retained legacy
+# Go/C outer names). The v2 runtime image is Debian trixie (glibc), and FFmpeg
+# must dlopen libcuda.so.1 at startup, so the binary is built against glibc
+# rather than musl-static: BOTH arches go through the hermetic zig glibc
+# transition (glibc_arch_transition), which pins glibc 2.41 to match the
+# scratch image (D57) instead of the host's newer glibc. Manual for the same
+# reason as the other bundle base tars (it pulls the v2 image).
+pkg_tar(
+    name = "_strimserver_deployment_rust_tar_unchecked",
+    srcs = [
+        ":bundle_images_v2",
+        ":bundle_unit_rust",
+        ":bundle_unit_ddns",
+        ":bundle_exec_scripts",
+        ":bundle_scripts",
+        ":bundle_nvidia_lib",
+        ":bundle_deploy_lib",
+    ],
+    out = "strimserver-deployment-rust.unchecked.tar",
+    tags = ["manual"],
+)
+
+glibc_arch_transition(
+    name = "deployment_rust_amd64_transition",
+    target = ":_strimserver_deployment_rust_tar_unchecked",
+    to_arch = "amd64",
+    out = "strimserver-deployment-rust-amd64.unchecked.tar",
+)
+
+glibc_arch_transition(
+    name = "deployment_rust_arm64_transition",
+    target = ":_strimserver_deployment_rust_tar_unchecked",
+    to_arch = "arm64",
+    out = "strimserver-deployment-rust-arm64.unchecked.tar",
+)
+
+genrule(
+    name = "strimserver_deployment_tar_rust_amd64",
+    srcs = [
+        ":deployment_rust_amd64_transition",
+        ":check_no_twitch_key",
+    ],
+    outs = ["strimserver-deployment-rust-amd64.tar"],
+    cmd = "cp $(location :deployment_rust_amd64_transition) $@",
+)
+
+genrule(
+    name = "strimserver_deployment_sha256_rust_amd64",
+    srcs = [":strimserver_deployment_tar_rust_amd64"],
+    outs = ["strimserver-deployment-rust-amd64.tar.sha256"],
+    cmd = "printf '%s  strimserver-deployment-rust-amd64.tar\\n' " +
+          "\"$$(sha256sum $(location :strimserver_deployment_tar_rust_amd64) | cut -d' ' -f1)\" > $@",
+)
+
+genrule(
+    name = "strimserver_deployment_tar_rust_arm64",
+    srcs = [
+        ":deployment_rust_arm64_transition",
+        ":check_no_twitch_key",
+    ],
+    outs = ["strimserver-deployment-rust-arm64.tar"],
+    cmd = "cp $(location :deployment_rust_arm64_transition) $@",
+)
+
+genrule(
+    name = "strimserver_deployment_sha256_rust_arm64",
+    srcs = [":strimserver_deployment_tar_rust_arm64"],
+    outs = ["strimserver-deployment-rust-arm64.tar.sha256"],
+    cmd = "printf '%s  strimserver-deployment-rust-arm64.tar\\n' " +
+          "\"$$(sha256sum $(location :strimserver_deployment_tar_rust_arm64) | cut -d' ' -f1)\" > $@",
+)
+
 # The publish targets are deliberately UNGATED (they bake the operator's own
 # TWITCH_STREAM_KEY, so they must not run check_no_twitch_key). They upload the
 # same tars as :package*/:release -- the gated genrules are byte-copies -- so
@@ -495,22 +599,48 @@ genrule(
     tags = ["manual"],
 )
 
+genrule(
+    name = "strimserver_deployment_sha256_rust_amd64_unchecked",
+    srcs = [":deployment_rust_amd64_transition"],
+    outs = ["strimserver-deployment-rust-amd64.unchecked.tar.sha256"],
+    cmd = "printf '%s  strimserver-deployment-rust-amd64.tar\\n' " +
+          "\"$$(sha256sum $(location :deployment_rust_amd64_transition) | cut -d' ' -f1)\" > $@",
+)
+
+genrule(
+    name = "strimserver_deployment_sha256_rust_arm64_unchecked",
+    srcs = [":deployment_rust_arm64_transition"],
+    outs = ["strimserver-deployment-rust-arm64.unchecked.tar.sha256"],
+    cmd = "printf '%s  strimserver-deployment-rust-arm64.tar\\n' " +
+          "\"$$(sha256sum $(location :deployment_rust_arm64_transition) | cut -d' ' -f1)\" > $@",
+)
+
 # `bazel build //:package` replaces `make package` (the Makefile's default
-# goal): the Go amd64 bundle -- the long-standing default controller + arch.
+# goal): the Rust v2 amd64 bundle -- the shipped implementation for the default
+# build host architecture. `package_rust` is the explicit alias.
 filegroup(
     name = "package",
     srcs = [
-        ":strimserver_deployment_sha256_go_amd64",
-        ":strimserver_deployment_tar_go_amd64",
+        ":strimserver_deployment_sha256_rust_amd64",
+        ":strimserver_deployment_tar_rust_amd64",
     ],
 )
 
-# `bazel build //:package_arm64` -- the Go arm64 bundle (+ checksum) alone.
+filegroup(
+    name = "package_rust",
+    srcs = [
+        ":strimserver_deployment_sha256_rust_amd64",
+        ":strimserver_deployment_tar_rust_amd64",
+    ],
+)
+
+# `bazel build //:package_arm64` -- the Rust v2 arm64 bundle (+ checksum)
+# alone.
 filegroup(
     name = "package_arm64",
     srcs = [
-        ":strimserver_deployment_sha256_go_arm64",
-        ":strimserver_deployment_tar_go_arm64",
+        ":strimserver_deployment_sha256_rust_arm64",
+        ":strimserver_deployment_tar_rust_arm64",
     ],
 )
 
@@ -526,20 +656,25 @@ filegroup(
         ":strimserver_deployment_tar_go_arm64",
         ":strimserver_deployment_tar_c_amd64",
         ":strimserver_deployment_tar_c_arm64",
+        ":strimserver_deployment_tar_rust_amd64",
+        ":strimserver_deployment_tar_rust_arm64",
         ":strimserver_deployment_sha256_go_amd64",
         ":strimserver_deployment_sha256_go_arm64",
         ":strimserver_deployment_sha256_c_amd64",
         ":strimserver_deployment_sha256_c_arm64",
+        ":strimserver_deployment_sha256_rust_amd64",
+        ":strimserver_deployment_sha256_rust_arm64",
     ],
     tags = ["manual"],
 )
 
-# `bazel run //:release` -- attaches the FOUR deployment bundles (+ checksums)
+# `bazel run //:release` -- attaches the SIX deployment bundles (+ checksums)
 # and the Stream Deck plugin bundles to the tagged GitHub release, all built in
-# this one invocation. Args map to $1..$10 in scripts/release.sh order:
+# this one invocation. Args map to $1..$14 in scripts/release.sh order:
 # $1..$4=strimserver_deployment_{go,c}_{amd64,arm64}_tar,
-# $5..$8=the four .sha256, $9=streamdeck_plugin_bundle (zip),
-# $10=streamdeck_plugin_tar_gz. Manual for the same reason as :package_all.
+# $5..$8=the four .sha256, $9..$10=the Rust tars,
+# $11..$12=the Rust .sha256, $13=streamdeck_plugin_bundle (zip),
+# $14=streamdeck_plugin_tar_gz. Manual for the same reason as :package_all.
 sh_binary(
     name = "release",
     srcs = ["scripts/release.sh"],
@@ -552,6 +687,10 @@ sh_binary(
         ":strimserver_deployment_sha256_go_arm64",
         ":strimserver_deployment_sha256_c_amd64",
         ":strimserver_deployment_sha256_c_arm64",
+        ":strimserver_deployment_tar_rust_amd64",
+        ":strimserver_deployment_tar_rust_arm64",
+        ":strimserver_deployment_sha256_rust_amd64",
+        ":strimserver_deployment_sha256_rust_arm64",
         "//tools/streamdeck-plugin:streamdeck_plugin_bundle",
         "//tools/streamdeck-plugin:streamdeck_plugin_tar_gz",
     ],
@@ -564,21 +703,26 @@ sh_binary(
         "$(rootpath :strimserver_deployment_sha256_go_arm64)",
         "$(rootpath :strimserver_deployment_sha256_c_amd64)",
         "$(rootpath :strimserver_deployment_sha256_c_arm64)",
+        "$(rootpath :strimserver_deployment_tar_rust_amd64)",
+        "$(rootpath :strimserver_deployment_tar_rust_arm64)",
+        "$(rootpath :strimserver_deployment_sha256_rust_amd64)",
+        "$(rootpath :strimserver_deployment_sha256_rust_arm64)",
         "$(rootpath //tools/streamdeck-plugin:streamdeck_plugin_bundle)",
         "$(rootpath //tools/streamdeck-plugin:streamdeck_plugin_tar_gz)",
     ],
     tags = ["manual"],
 )
 
-# `bazel run //:publish_strimserver` -- uploads the FOUR deployment bundles
+# `bazel run //:publish_strimserver` -- uploads the SIX deployment bundles
 # (+ checksums, now published on S3) and the Stream Deck plugin bundles, all
 # built in this one invocation. Uses the UNCHECKED tars (and their hashes) so
 # the no-twitch-key-gate contract is unchanged: the gated genrules are
 # byte-copies, so the uploaded content is identical to :package*/:release.
-# Args map to $1..$10 in scripts/publish_strimserver.sh order:
+# Args map to $1..$14 in scripts/publish_strimserver.sh order:
 # $1..$4=the four unchecked tars (go-amd64, go-arm64, c-amd64, c-arm64),
-# $5..$8=the four unchecked .sha256, $9=streamdeck_plugin_bundle (zip),
-# $10=streamdeck_plugin_tar_gz.
+# $5..$8=the four unchecked .sha256, $9..$10=the Rust unchecked tars,
+# $11..$12=the Rust unchecked .sha256, $13=streamdeck_plugin_bundle (zip),
+# $14=streamdeck_plugin_tar_gz.
 sh_binary(
     name = "publish_strimserver",
     srcs = ["scripts/publish_strimserver.sh"],
@@ -587,10 +731,14 @@ sh_binary(
         ":deployment_go_arm64_transition",
         ":deployment_c_amd64_transition",
         ":deployment_c_arm64_transition",
+        ":deployment_rust_amd64_transition",
+        ":deployment_rust_arm64_transition",
         ":strimserver_deployment_sha256_go_amd64_unchecked",
         ":strimserver_deployment_sha256_go_arm64_unchecked",
         ":strimserver_deployment_sha256_c_amd64_unchecked",
         ":strimserver_deployment_sha256_c_arm64_unchecked",
+        ":strimserver_deployment_sha256_rust_amd64_unchecked",
+        ":strimserver_deployment_sha256_rust_arm64_unchecked",
         "//tools/streamdeck-plugin:streamdeck_plugin_bundle",
         "//tools/streamdeck-plugin:streamdeck_plugin_tar_gz",
     ],
@@ -603,6 +751,10 @@ sh_binary(
         "$(rootpath :strimserver_deployment_sha256_go_arm64_unchecked)",
         "$(rootpath :strimserver_deployment_sha256_c_amd64_unchecked)",
         "$(rootpath :strimserver_deployment_sha256_c_arm64_unchecked)",
+        "$(rootpath :deployment_rust_amd64_transition)",
+        "$(rootpath :deployment_rust_arm64_transition)",
+        "$(rootpath :strimserver_deployment_sha256_rust_amd64_unchecked)",
+        "$(rootpath :strimserver_deployment_sha256_rust_arm64_unchecked)",
         "$(rootpath //tools/streamdeck-plugin:streamdeck_plugin_bundle)",
         "$(rootpath //tools/streamdeck-plugin:streamdeck_plugin_tar_gz)",
     ],
@@ -610,14 +762,15 @@ sh_binary(
 )
 
 # `bazel run //:publish_all` -- the one-shot "publish everything" path
-# (`make publish-all`): uploads ALL S3 artifacts -- the FOUR strimserver
+# (`make publish-all`): uploads ALL S3 artifacts -- the SIX strimserver
 # deployment tars (+ checksums), the Stream Deck plugin bundle (.zip +
 # .tar.gz), and the iperf3 bundle -- in a SINGLE bazel run (one server/analysis
 # pass). As with publish_strimserver, the UNCHECKED tars (+ hashes) keep the
-# publish path free of the twitch-key gate. Args map to $1..$11 in order:
+# publish path free of the twitch-key gate. Args map to $1..$15 in order:
 # $1..$4=the four unchecked tars, $5..$8=the four unchecked .sha256,
-# $9=streamdeck_plugin_bundle (zip), $10=streamdeck_plugin_tar_gz,
-# $11=iperf3_deployment_tar. Uses the same S3 object keys as the individual
+# $9..$10=the Rust unchecked tars, $11..$12=the Rust unchecked .sha256,
+# $13=streamdeck_plugin_bundle (zip), $14=streamdeck_plugin_tar_gz,
+# $15=iperf3_deployment_tar. Uses the same S3 object keys as the individual
 # targets (bucket root); see publish_all.sh.
 sh_binary(
     name = "publish_all",
@@ -627,10 +780,14 @@ sh_binary(
         ":deployment_go_arm64_transition",
         ":deployment_c_amd64_transition",
         ":deployment_c_arm64_transition",
+        ":deployment_rust_amd64_transition",
+        ":deployment_rust_arm64_transition",
         ":strimserver_deployment_sha256_go_amd64_unchecked",
         ":strimserver_deployment_sha256_go_arm64_unchecked",
         ":strimserver_deployment_sha256_c_amd64_unchecked",
         ":strimserver_deployment_sha256_c_arm64_unchecked",
+        ":strimserver_deployment_sha256_rust_amd64_unchecked",
+        ":strimserver_deployment_sha256_rust_arm64_unchecked",
         "//tools/bandwidth-test:iperf3_deployment_tar",
         "//tools/streamdeck-plugin:streamdeck_plugin_bundle",
         "//tools/streamdeck-plugin:streamdeck_plugin_tar_gz",
@@ -644,6 +801,10 @@ sh_binary(
         "$(rootpath :strimserver_deployment_sha256_go_arm64_unchecked)",
         "$(rootpath :strimserver_deployment_sha256_c_amd64_unchecked)",
         "$(rootpath :strimserver_deployment_sha256_c_arm64_unchecked)",
+        "$(rootpath :deployment_rust_amd64_transition)",
+        "$(rootpath :deployment_rust_arm64_transition)",
+        "$(rootpath :strimserver_deployment_sha256_rust_amd64_unchecked)",
+        "$(rootpath :strimserver_deployment_sha256_rust_arm64_unchecked)",
         "$(rootpath //tools/streamdeck-plugin:streamdeck_plugin_bundle)",
         "$(rootpath //tools/streamdeck-plugin:streamdeck_plugin_tar_gz)",
         "$(rootpath //tools/bandwidth-test:iperf3_deployment_tar)",

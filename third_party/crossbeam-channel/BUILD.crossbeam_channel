@@ -1,0 +1,16 @@
+# Build overlay for the crossbeam-channel crate archive fetched from
+# crates.io. The `std` feature enables crossbeam-utils/std, matching the default
+# feature.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "crossbeam_channel",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["std"],
+    crate_name = "crossbeam_channel",
+    edition = "2021",
+    version = "{{version}}",
+    deps = ["@crossbeam_utils//:crossbeam_utils"],
+)

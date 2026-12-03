@@ -153,6 +153,7 @@ func main() {
 		networkedDep(Matches(common.CategoryToolBinary, "libwebsockets"), resolverimpl.LibwebsocketsResolve(fetcher)),
 		githubDep(common.CategoryToolBinary, "protobuf_c", "protobuf-c", "protobuf-c", fetcher),
 		networkedDep(Matches(common.CategoryToolBinary, "containerd_api"), resolverimpl.ContainerdAPIResolve(fetcher)),
+		networkedDep(matchesCratesArchive, resolverimpl.CratesResolve(fetcher)),
 		// The vendored third_party/<lib>/pin.json manifests name the same three
 		// libraries with their upstream spelling (c-ares, containerd-api,
 		// protobuf-c); register the resolvers under those names too so the

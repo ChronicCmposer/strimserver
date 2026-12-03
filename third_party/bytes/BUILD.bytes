@@ -1,0 +1,15 @@
+# Build overlay for the bytes crate archive fetched from crates.io. The
+# default `std` feature is the only one the v2 tree uses; serde support is not
+# required. No dependencies.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "bytes",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["std"],
+    crate_name = "bytes",
+    edition = "2018",
+    version = "{{version}}",
+)

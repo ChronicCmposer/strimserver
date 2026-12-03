@@ -1,0 +1,20 @@
+# Build overlay for the zeroize crate archive fetched from crates.io.
+# zeroize has no build script. The optional `serde` and `zeroize_derive`
+# dependencies are not enabled; the crate default feature `alloc` is enough for
+# the SecretString erase-on-drop path.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "zeroize",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["alloc"],
+    crate_name = "zeroize",
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    rustc_flags = [
+        "--check-cfg=cfg(feature,values(\"aarch64\",\"alloc\",\"default\",\"derive\",\"simd\",\"std\"))",
+    ],
+    version = "{{version}}",
+)

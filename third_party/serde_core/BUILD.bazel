@@ -1,0 +1,15 @@
+# In-repo package for the serde_core crate. The rlib is built by BUILD.serde_core
+# inside the fetched @serde_core crates.io repository; this package exposes the
+# stable alias plus the build-script replacement patch/overlay.
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "BUILD.serde_core",
+    "patches/serde_core_private_include.patch",
+    "overlays/private.rs",
+])
+
+alias(
+    name = "serde_core",
+    actual = "@serde_core//:serde_core",
+)

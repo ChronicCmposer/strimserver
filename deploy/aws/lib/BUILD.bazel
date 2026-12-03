@@ -1,3 +1,5 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
 # The shared aws-profile contract sourced by every strimserver AWS tooling
 # script. Depending on it (e.g. "//deploy/aws/lib:aws_profile.sh") puts it in the
 # consumer's runfiles, so the source stanza that walks up to
@@ -9,4 +11,25 @@ exports_files(
         "nvidia.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+# Rust v2 fake-host deploy path (D31): the single strimserver-container.tar import,
+# the rendered v2 unit, arm64 CDI generation, and the EF2 secure-path refusal.
+# It lives in this package so it can source ../testutil_fake_gpu.sh from the
+# deploy sandbox.
+sh_test(
+    name = "deploy_rust_fake_host_test",
+    srcs = ["deploy_rust_fake_host_test.sh"],
+    data = [
+        "//core:strimserver.env.example",
+        "//deploy/aws:containerd-config.toml",
+        "//deploy/aws:containerd-nvme.conf",
+        "//deploy/aws:deploy.sh",
+        "//deploy/aws:fish-deploy.sh",
+        "//deploy/aws:setup-gpu.sh",
+        "//deploy/aws:strim-ddns-verify.service.template",
+        "//deploy/aws:testutil_fake_gpu.sh",
+        "//deploy/aws/lib:deploy.sh",
+        "//deploy/aws/lib:nvidia.sh",
+    ],
 )

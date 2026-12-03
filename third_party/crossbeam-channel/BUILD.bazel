@@ -1,0 +1,12 @@
+# In-repo alias for the vendored crossbeam-channel crate. The rlib is built by BUILD.crossbeam_channel
+# inside the fetched @crossbeam_channel repository; this package re-exports it under a
+# stable label and exports the build overlay used by MODULE.bazel. No upstream
+# source is committed here.
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUILD.crossbeam_channel"])
+
+alias(
+    name = "crossbeam_channel",
+    actual = "@crossbeam_channel//:crossbeam_channel",
+)

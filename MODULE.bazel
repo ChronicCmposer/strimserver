@@ -154,6 +154,12 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 # wrapper repo rule is the bzlmod-native way to share that committed map.
 libav_archive = use_repo_rule("//third_party/libav:overlays.bzl", "libav_archive")
 
+# Every Rust crate, including serde/serde_core/serde_derive/serde_json and their
+# closure, is fetched by one generic repo rule. Every version, URL, sha256,
+# strip_prefix, and build overlay lives in the single //third_party/rust:pins.json
+# manifest; the calls below only name repositories.
+rust_crate = use_repo_rule("//third_party/rust:rust_crate.bzl", "rust_crate")
+
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
 s3_http_archive = use_repo_rule("//tools/bazel:s3_download.bzl", "s3_http_archive")
@@ -223,6 +229,8 @@ apt.install(
         # Bazel has to ask for it by name).
         "libc6",
         "coreutils",
+        # libgcc-s1 backs the amd64 strip tool below.
+        "libgcc-s1",
         # amd64 GNU strip (x86_64-linux-gnu-strip) plus its runtime closure
         # (libbinutils/libsframe1/zlib1g/libzstd1/libgcc-s1): a Bazel tool
         # used to cross-strip the amd64 mediamtx binary on non-x86_64 hosts,
@@ -238,7 +246,6 @@ apt.install(
         "libsframe1",
         "zlib1g",
         "libzstd1",
-        "libgcc-s1",
         "binutils-x86-64-linux-gnu",
     ],
     suites = ["trixie"],
@@ -491,6 +498,56 @@ libav_archive(
     strip_prefix = "FFmpeg-1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
     url = "https://github.com/FFmpeg/FFmpeg/archive/1a748fe2cd43e3ead22fafb1b5b7d77f153898a8.tar.gz",
 )
+
+# Rust crates pinned by //third_party/rust:pins.json. Each call supplies only
+# the repository name; the repo rule looks up every pin datum in the manifest.
+# Transitive crates are listed here too because their archives are fetched as
+# their own Bazel repositories (the manifest's build_content is their overlay).
+rust_crate(name = "anyhow")
+rust_crate(name = "bitflags")
+rust_crate(name = "block_buffer")
+rust_crate(name = "bytes")
+rust_crate(name = "cfg_if")
+rust_crate(name = "cpufeatures")
+rust_crate(name = "crossbeam_channel")
+rust_crate(name = "crossbeam_utils")
+rust_crate(name = "crypto_common")
+rust_crate(name = "data_encoding")
+rust_crate(name = "digest")
+rust_crate(name = "fastrand")
+rust_crate(name = "fnv")
+rust_crate(name = "generic_array")
+rust_crate(name = "getrandom")
+rust_crate(name = "http")
+rust_crate(name = "httparse")
+rust_crate(name = "itoa")
+rust_crate(name = "libc")
+rust_crate(name = "log")
+rust_crate(name = "nix")
+rust_crate(name = "ppv_lite86")
+rust_crate(name = "rand")
+rust_crate(name = "rand_chacha")
+rust_crate(name = "rand_core")
+rust_crate(name = "sha1")
+rust_crate(name = "signal_hook")
+rust_crate(name = "signal_hook_registry")
+rust_crate(name = "syn2")
+rust_crate(name = "syn3")
+rust_crate(name = "serde")
+rust_crate(name = "serde_core")
+rust_crate(name = "serde_derive")
+rust_crate(name = "serde_json")
+rust_crate(name = "proc_macro2")
+rust_crate(name = "quote")
+rust_crate(name = "unicode_ident")
+rust_crate(name = "memchr")
+rust_crate(name = "zmij")
+rust_crate(name = "thiserror")
+rust_crate(name = "thiserror_impl")
+rust_crate(name = "tungstenite")
+rust_crate(name = "typenum")
+rust_crate(name = "utf_8")
+rust_crate(name = "zeroize")
 
 # FFmpeg/nv-codec-headers n13.1.15.0 (MIT, headers only). The ffnvcodec /
 # NVENC / NVDEC headers that FFmpeg's configure probes for. Nothing is
@@ -822,12 +879,17 @@ register_toolchains("//tools/bazel/toolchains:cc_toolchain_for_linux_amd64")
 register_toolchains(
     "@zig_sdk//libc_aware/toolchain:linux_amd64_musl",
     "@zig_sdk//libc_aware/toolchain:linux_arm64_musl",
+    # Glibc variants (2.41, matching the Debian trixie runtime image) for the
+    # Rust v2 bundles. They are selected only by //tools/bazel:linux_*_glibc,
+    # whose platforms carry @zig_sdk//libc:gnu.2.41.
+    "@zig_sdk//libc_aware/toolchain:linux_amd64_gnu.2.41",
+    "@zig_sdk//libc_aware/toolchain:linux_arm64_gnu.2.41",
     "@default_rust_toolchains//rustc:default_linux_aarch64_to_non_bpf_targets_1_92_0",
     "@default_rust_toolchains//rustc:default_linux_x86_64_to_non_bpf_targets_1_92_0",
 )
 
 # --- stackctl (deploy pipeline migration, pilot) ---------------------------
-# Pinned to the annotated v0.1.5 tag (commit 24f681e) so every operator uses
+# Pinned to the annotated v0.2.2 tag (commit 591fe0e) so every operator uses
 # the same deploy binary. The wrapper target //deploy/aws:stackctl resolves
 # @stackctl//core/cli/dispatch:stackctl from this pin.
 # v0.1.3: IAM global-endpoint fix (provision key lifecycle hit HTTP 415 on
@@ -837,12 +899,15 @@ register_toolchains(
 # v0.1.5: fresh-key identity verification gets a ~54s exponential-backoff
 # budget (IAM propagation; 2.5s budget failed live under v0.1.4).
 # v0.1.26: status hints that an active VPN may block the DDNS A-record read.
-bazel_dep(name = "stackctl", version = "0.2.0")
+# v0.2.1: template checker allows logs:DescribeLogGroups with Resource "*".
+# v0.2.2: preflight hardening across launch/provision/start/stop/status/deploy;
+# no new CLI surface.
+bazel_dep(name = "stackctl", version = "0.2.2")
 
 git_override(
     module_name = "stackctl",
     # Public GitHub mirror; https is served, so Bazel's fetch needs no host
     # ssh key (the former git.cmposer.cc remote was ssh-only).
     remote = "https://github.com/ChronicCmposer/stackctl.git",
-    commit = "34badacf99bf69e7fc772126561df5d4003e339f",
+    commit = "591fe0edfb7ad10c8ec3e9a04a55f3c11f6d60b7",
 )

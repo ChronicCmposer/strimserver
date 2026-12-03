@@ -1,0 +1,11 @@
+# In-repo package for serde_json. The rlib is built by BUILD.serde_json inside
+# the fetched @serde_json crates.io repository; this package exposes the stable
+# alias and the reviewable build overlay.
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUILD.serde_json"])
+
+alias(
+    name = "serde_json",
+    actual = "@serde_json//:serde_json",
+)

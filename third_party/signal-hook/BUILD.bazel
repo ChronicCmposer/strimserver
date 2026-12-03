@@ -1,0 +1,12 @@
+# In-repo alias for the vendored signal-hook crate. The rlib is built by BUILD.signal_hook
+# inside the fetched @signal_hook repository; this package re-exports it under a
+# stable label and exports the build overlay used by MODULE.bazel. No upstream
+# source is committed here.
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUILD.signal_hook"])
+
+alias(
+    name = "signal_hook",
+    actual = "@signal_hook//:signal_hook",
+)

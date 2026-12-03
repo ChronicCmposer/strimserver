@@ -1,0 +1,12 @@
+# In-repo alias for the vendored fastrand crate. The rlib is built by BUILD.fastrand
+# inside the fetched @fastrand repository; this package re-exports it under a
+# stable label and exports the build overlay used by MODULE.bazel. No upstream
+# source is committed here.
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUILD.fastrand"])
+
+alias(
+    name = "fastrand",
+    actual = "@fastrand//:fastrand",
+)

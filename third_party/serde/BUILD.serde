@@ -1,0 +1,49 @@
+# Build overlay for the standalone crates.io serde archive (serde-<version>),
+# applied as BUILD.bazel at the archive root. serde_core and serde_derive are
+# separate archives/repositories now (BUILD.serde_core, BUILD.serde_derive).
+#
+# Build scripts are skipped on purpose. serde's build.rs emits the private.rs
+# module (committed as overlays/private.rs, injected by rust_crate.bzl) and
+# probes compiler cfgs; the source patch redirects the include! at that overlay,
+# and the cfg flags build.rs would emit are passed explicitly below.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# serde: re-exports serde_core and wires the derive macro. Every cfg name and
+# feature name the sources test is declared below, so the compile actions are
+# free of unexpected_cfg warnings.
+rust_library(
+    name = "serde",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = [
+        "std",
+        "derive",
+        # Cargo creates an implicit 'serde_derive' feature for the optional
+        # proc-macro dependency; enabling 'derive' turns it on. The lib.rs
+        # re-export is guarded on that implicit feature name, so set it too.
+        "serde_derive",
+    ],
+    crate_name = "serde",
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs)",
+        "--check-cfg=cfg(feature, values(\"alloc\",\"derive\",\"rc\",\"serde_derive\",\"std\",\"unstable\"))",
+        "--check-cfg=cfg(if_docsrs_then_no_serde_core)",
+        "--check-cfg=cfg(no_core_cstr)",
+        "--check-cfg=cfg(no_core_error)",
+        "--check-cfg=cfg(no_core_net)",
+        "--check-cfg=cfg(no_core_num_saturating)",
+        "--check-cfg=cfg(no_diagnostic_namespace)",
+        "--check-cfg=cfg(no_serde_derive)",
+        "--check-cfg=cfg(no_std_atomic)",
+        "--check-cfg=cfg(no_std_atomic64)",
+        "--check-cfg=cfg(no_target_has_atomic)",
+    ],
+    version = "{{version}}",
+    deps = [
+        "@serde_core//:serde_core",
+        "@serde_derive//:serde_derive",
+    ],
+)

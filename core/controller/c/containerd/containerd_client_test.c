@@ -600,7 +600,7 @@ static void build_image_get_resp(uint8_t *buf, size_t cap, size_t *len) {
       containerd_services_images_v1_GetImageResponse_init_zero;
   pb_ostream_t os;
   r.has_image = true;
-  r.image.name = (char *)"docker.io/library/ffmpeg:latest";
+  r.image.name = (char *)"ffmpeg:latest";
   r.image.has_target = true;
   r.image.target.digest = (char *)"sha256:manifest";
   r.image.target.media_type =
@@ -666,7 +666,7 @@ static void build_get_container_resp(uint8_t *buf, size_t cap, size_t *len) {
   pb_ostream_t os;
   r.has_container = true;
   r.container.id = (char *)"ctr-1";
-  r.container.image = (char *)"docker.io/library/ffmpeg:latest";
+  r.container.image = (char *)"ffmpeg:latest";
   r.container.has_runtime = true;
   r.container.runtime.name = (char *)"io.containerd.runc.v2";
   r.container.snapshotter = (char *)"overlayfs";
@@ -1366,7 +1366,7 @@ static void test_service_roundtrips(void) {
         containerd_services_images_v1_GetImageRequest_init_zero;
     uint8_t buf[256];
     pb_ostream_t os;
-    req.name = "docker.io/library/ffmpeg:latest";
+    req.name = "ffmpeg:latest";
     os = pb_ostream_from_buffer(buf, sizeof(buf));
     CHECK(pb_encode(&os, containerd_services_images_v1_GetImageRequest_fields,
                     &req));
@@ -1376,7 +1376,7 @@ static void test_service_roundtrips(void) {
     pb_istream_t is = pb_istream_from_buffer(buf, os.bytes_written);
     CHECK(pb_decode(&is, containerd_services_images_v1_GetImageRequest_fields,
                     &dec));
-    CHECK(dec.name != NULL && strcmp(dec.name, "docker.io/library/ffmpeg:latest") == 0);
+    CHECK(dec.name != NULL && strcmp(dec.name, "ffmpeg:latest") == 0);
     pb_release(containerd_services_images_v1_GetImageRequest_fields, &dec);
   }
 
@@ -1391,7 +1391,7 @@ static void test_service_roundtrips(void) {
     static const char *spec_json = "{\"ociVersion\":\"1.0.2\"}";
     req.has_container = true;
     req.container.id = "scale-and-egress";
-    req.container.image = "docker.io/library/ffmpeg:latest";
+    req.container.image = "ffmpeg:latest";
     req.container.has_runtime = true;
     req.container.runtime.name = "io.containerd.runc.v2";
     req.container.has_spec = true;
@@ -2008,7 +2008,7 @@ static void test_lifecycle_start(void) {
   spec.host_network = true;
 
   rc = strim_containerd_new_container(client, "ctr-1", "snap-ctr-1",
-                                      "docker.io/library/ffmpeg:latest",
+                                      "ffmpeg:latest",
                                       &spec, &ctr);
   /* rc == 0 proves the whole wire sequence decoded: GetImage carried a
    * target digest, the manifest/config blobs yielded a chain ID, Prepare
@@ -2134,7 +2134,7 @@ static void test_image_config_keys_case(const char *config_json,
   spec.host_network = true;
 
   rc = strim_containerd_new_container(client, "ctr-1", "snap-ctr-1",
-                                      "docker.io/library/ffmpeg:latest",
+                                      "ffmpeg:latest",
                                       &spec, &ctr);
   CHECK(rc == 0 && ctr != NULL);
   if (rc != 0) {
@@ -2420,7 +2420,7 @@ static void test_concurrent_client(void) {
    * serializes their RPCs on the shared connection. */
   for (i = 0; i < CONC_THREADS; i++) {
     args[i].client = client;
-    args[i].ref = "docker.io/library/ffmpeg:latest";
+    args[i].ref = "ffmpeg:latest";
     args[i].img = NULL;
     args[i].rc = -1;
     pthread_create(&threads[i], NULL, conc_worker, &args[i]);
@@ -2574,7 +2574,7 @@ static void test_grpc_status_error(void) {
   n = strim_containerd_last_error(client, reason, sizeof(reason));
   CHECK(n == 0);
 
-  rc = strim_containerd_get_image(client, "docker.io/library/ffmpeg:latest",
+  rc = strim_containerd_get_image(client, "ffmpeg:latest",
                                   &img);
   /* A daemon-returned INTERNAL must map to STRIM_CTRD_ERR_RPC (-9), NOT the
    * old blanket STRIM_CTRD_ERR_IO — that distinction is what makes a shim
@@ -2589,7 +2589,7 @@ static void test_grpc_status_error(void) {
   /* The same connection survives a daemon-returned status (only transport
    * errors reset it), and the next successful RPC clears the retained
    * status — so a later STRIM_CTRD_ERR_RPC always reflects the LAST RPC. */
-  rc = strim_containerd_get_image(client, "docker.io/library/ffmpeg:latest",
+  rc = strim_containerd_get_image(client, "ffmpeg:latest",
                                   &img);
   CHECK(rc == 0 && img != NULL);
   n = strim_containerd_last_error(client, reason, sizeof(reason));
@@ -2693,7 +2693,7 @@ static void test_new_container_large_spec(void) {
    * h2c aborted TOOBIG and this folded to STRIM_CTRD_ERR_PROTO (-6) even
    * though the fake daemon accepted the create. */
   rc = strim_containerd_new_container(client, "ctr-1", "snap-ctr-1",
-                                      "docker.io/library/ffmpeg:latest",
+                                      "ffmpeg:latest",
                                       &spec, &ctr);
   CHECK(rc == 0 && ctr != NULL);
 
@@ -2762,7 +2762,7 @@ static void test_toobig_resets_shared_conn(void) {
    * h2c aborts TOOBIG (-6) and the client maps it to STRIM_CTRD_ERR_PROTO.
    * With the transport_is_dead fix, the TOOBIG is a transport death: the
    * shared connection is discarded so the next RPC redials. */
-  rc = strim_containerd_get_image(client, "docker.io/library/ffmpeg:latest",
+  rc = strim_containerd_get_image(client, "ffmpeg:latest",
                                   &img);
   CHECK(rc == STRIM_CTRD_ERR_PROTO);
 
@@ -2771,7 +2771,7 @@ static void test_toobig_resets_shared_conn(void) {
    * server would wait forever on accept(), and this RPC would time out (-4)
    * — the production cascade that blocked even loading the container to
    * delete it. */
-  rc = strim_containerd_get_image(client, "docker.io/library/ffmpeg:latest",
+  rc = strim_containerd_get_image(client, "ffmpeg:latest",
                                   &img);
   CHECK(rc == 0 && img != NULL);
   CHECK(served == 2);

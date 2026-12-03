@@ -3,8 +3,8 @@
 This runbook walks the staged cutover from the existing **amd64** deployment to
 the **arm64** (`g5g.2xlarge`) deployment, and is the reference for anyone
 re-deploying later. The build produces one self-contained deployment bundle per
-controller language and architecture (the Go controller and the C controller,
-each for amd64 and arm64); under `AMI_POLICY=baked` the runtime AMI is whatever
+architecture (the six `{go,c,rust}-{amd64,arm64}` names, each carrying the
+same v2 `strimserver` image); under `AMI_POLICY=baked` the runtime AMI is whatever
 `/strimserver/ami/baked/latest` publishes, baked from the
 `IMAGE_BUILDER_PARENT_IMAGE` DLAMI, so the operator's cutover decision is just
 **which bundle URL and instance type to point at**. Section 7 lists blockers that
@@ -19,7 +19,7 @@ gate the production cutover — read it before any arm64 launch.
 | GPU / gencode | T4 `sm_75` (L4 `sm_89` on g6) | T4G `sm_75` — same gencode as T4 |
 | AMI | Baked runtime AMI: whatever `/strimserver/ami/baked/latest` publishes (Image Builder parent `ami-0eb917ce8b21a5a71`, us-east-2 AL2023 NVIDIA DLAMI 20261120) — **pins the bake input, not the installed driver** (see §1.1) | Baked runtime AMI from the same `/strimserver/ami/baked/latest` parameter (arm64 bake) — also does not pin the installed driver |
 | Driver (installed) | `nvidia-open 620.70.06` floor, enforced by `setup-gpu.sh`; the staged-version validator covers `kmod-nvidia-open*` and exempts only the policy-only `nvidia-driver-selinux` (see §1.1) | same `620.70.06` floor via `nvidia-open-620.70.06-1.amzn2023.noarch` (arm64 caveat in §1.1) |
-| Controller in image | Go controller (the oracle), pure-Go static `linux/amd64` | Go controller (the oracle), pure-Go static `linux/arm64`; the alternate asm build (`//core/controller/alternate/asm:controller_asm`) is explicit/manual |
+| Runtime in image | v2 `strimserver` (single Rust binary, `/usr/local/bin/strimserver`, `linux/amd64` glibc) | v2 `strimserver` (single Rust binary, `linux/arm64` glibc) |
 
 ### 1.1 GPU driver floor contract
 
@@ -292,70 +292,75 @@ matrix** (and `sbsa` `cuda-drivers` tops out at 610.57.04). The arm64 RPM epoch
 is unverified, so a T4G acceptance run (Phase 8) is required before treating
 arm64 as supported.
 
-The controller image is platform-selected in `core/controller/BUILD.bazel`:
-both amd64 and arm64 ship the pure-Go controller binary (static, so it needs
-no loader/libs on a scratch image), landing at `/strimserver-controller`.
-The alternate assembly controller (`//core/controller/alternate/asm:controller_asm`)
-is an explicit/manual build — it is no longer bundled in the arm64 image.
+The v2 image is platform-selected by the registered GNU Rust toolchains: both
+amd64 and arm64 build the single `strimserver` binary (glibc, with static
+libav/libsrt) landing at `/usr/local/bin/strimserver`. There is no Go/C
+controller split at runtime: every bundle carries the same
+`strimserver:latest` image, and the `{go,c}-{amd64,arm64}` bundle names are
+retained only for migration.
 
-The deployment bundle is per-controller and per-architecture: `--platforms`
-(or the arm64 platform transition) selects the controller binary, the image
-architectures, and the multiarch lib paths (`lib/x86_64-linux-gnu` vs
-`lib/aarch64-linux-gnu`). Every release publishes **four bundles under
-fully-explicit names — `strimserver-deployment-{go,c}-{amd64,arm64}.tar`**
-(the Go controller and the C controller, each for amd64 and arm64, all with
-`.sha256`) — the explicit basenames avoid runfiles collisions and keep all
-four bundles separate on one GitHub release / S3.
+The bundle build path is per-architecture. The **amd64** release bundles build
+under the hermetic zig-musl `--config=amd64` transition
+(`c_controller_transition`), because the clang/glibc `amd64_sysroot` path
+cannot compile libav's atomics; the **arm64** bundles build on the host-native
+glibc `//tools/bazel:linux_arm64` platform (`arch_transition`). No arm64 glibc
+C/C++ cross toolchain is registered, so cross-building arm64 bundles on an
+amd64 host is not proven; build that direction on an arm64 host.
+
+The deployment matrix publishes **six bundles under fully-explicit names —
+`strimserver-deployment-{rust,go,c}-{amd64,arm64}.tar`** (all with `.sha256`) —
+the explicit basenames avoid runfiles collisions and keep every bundle separate
+on one GitHub release / S3. Each bundle contains `strimserver-container.tar`
+regardless of its `CONTROLLER_VARIANT` label. No bundle carries
+`openssh-experimental.rpm`; the RPM is baked into the AMI. `//:package` (and its
+alias `//:package_rust`) is the Rust v2 amd64 bundle; `//:package_arm64` is the
+Rust v2 arm64 bundle.
 
 ## 2. Building the bundle
 
 ```sh
-# Builds ALL FOUR bundles (+ checksums) in ONE invocation:
+# Build the v2 binary directly:
+bazel build //core/v2:strimserver
+
+# Builds ALL SIX bundles (+ checksums) in ONE invocation:
 bazel build //:package_all
-#   bazel-bin/strimserver-deployment-go-amd64.tar(.sha256)  Go amd64
-#   bazel-bin/strimserver-deployment-go-arm64.tar(.sha256)  Go arm64
-#   bazel-bin/strimserver-deployment-c-amd64.tar(.sha256)   C amd64
-#   bazel-bin/strimserver-deployment-c-arm64.tar(.sha256)   C arm64
+#   bazel-bin/strimserver-deployment-rust-amd64.tar(.sha256)
+#   bazel-bin/strimserver-deployment-rust-arm64.tar(.sha256)
+#   bazel-bin/strimserver-deployment-go-amd64.tar(.sha256)
+#   bazel-bin/strimserver-deployment-go-arm64.tar(.sha256)
+#   bazel-bin/strimserver-deployment-c-amd64.tar(.sha256)
+#   bazel-bin/strimserver-deployment-c-arm64.tar(.sha256)
+
+# Build the Rust v2 amd64 bundle (+ checksum) alone:
+bazel build //:package   # equivalent: //:package_rust
+#   bazel-bin/strimserver-deployment-rust-amd64.tar(.sha256)
 ```
 
-Or build the Go bundles alone: `bazel build //:package` (Go amd64, the
-default) / `bazel build //:package_arm64` (Go arm64); the arm64 path runs the
-same unchecked tar under `//tools/bazel:linux_arm64` via a platform transition
-(`tools/bazel/platform_transition.bzl`). The C bundles are built only through
-`//:package_all` (they need the zig musl transition
-`//:c_controller_transition`). Bundle builds refuse to run while
-`TWITCH_STREAM_KEY` is set, `ENABLE_DDNS` is `true`, or `DDNS_DOMAIN` is
-non-empty in `core/strimserver.env` — the key and the Dynamic DNS settings are
-injected at deploy time, never baked into the bundle (the redistributable
-bundle ships DDNS disabled).
+`bazel build //:package` (amd64) / `//:package_arm64` (arm64) build one bundle.
+The amd64 bundle goes through the hermetic zig-musl `--config=amd64` transition
+(`tools/bazel/c_controller_transition.bzl`); the arm64 bundle runs the same
+unchecked tar under `//tools/bazel:linux_arm64` via the native glibc platform
+transition (`tools/bazel/platform_transition.bzl`). An aarch64 host builds all
+six bundles in one `bazel build //:package_all`; an amd64 host is not verified
+to build the arm64 bundles because no arm64 glibc C/C++ cross toolchain is
+registered. Bundle builds
+refuse to run while `TWITCH_STREAM_KEY` is set, `ENABLE_DDNS` is `true`, or
+`DDNS_DOMAIN` is non-empty in `core/strimserver.env` — the key and the Dynamic
+DNS settings are injected at deploy time, never baked into the bundle (the
+redistributable bundle ships DDNS disabled).
 
 Publish to GitHub (requires `gh auth login` and a pushed tag); `//:release`
-uploads all four tars and all four `.sha256` assets:
+uploads all six tars and all six `.sha256` assets:
 
 ```sh
 GIT_TAG=v1.0.0 bazel run //:release
 ```
 
-Each bundle carries a generated `strimserver.service` systemd unit (expanded by
-Bazel from `deploy/aws/strimserver.service.template`) matching its controller:
-Go bundles ship the unit referencing the image
-`docker.io/library/strimserver-controller-go:latest` and the container
-`strimserver-controller-go`; C bundles reference
-`docker.io/library/strimserver-controller-c:latest` and the container
-`strimserver-controller-c`. There is no static unit file anymore — each bundle
-contains exactly one unit for its controller.
-
-Verify the assembly controller against the Go oracle byte-for-byte — on an
-aarch64 host with a host `go` toolchain on PATH:
-
-```sh
-core/controller/alternate/asm/differential.sh
-```
-
-It builds the Go oracle, then builds the alternate assembly controller
-(`//core/controller/alternate/asm:controller_asm`, explicit/manual — only on
-request) for arm64, and diffs `-print-env-example`, `-print-ts-types`, and
-`-check-env` (stdout, stderr, exit codes). `DIFFERENTIAL: GREEN` means asm == Go.
+Each bundle carries the same generated `strimserver.service` systemd unit
+(expanded by Bazel from `deploy/aws/strimserver.service.template`). The unit
+runs the image `strimserver:latest` as container `strimserver`, with
+`--cap-add CAP_SYS_NICE`, the CDI GPU device, and read-only SRT passphrase and
+env-file bind mounts.
 
 ## 3. Infrastructure (CloudFormation)
 
@@ -548,7 +553,7 @@ to the split with this one-time sequence:
 
 | Parameter | Default | Notes |
 |---|---|---|
-| `OperatorCidr` | required | CIDR allowed to reach SSH (22) and the controller HTTP/WebSocket port; use your IP as a `/32` |
+| `OperatorCidr` | required | CIDR allowed to reach SSH (22) and the control HTTP/WebSocket port; use your IP as a `/32` |
 | `ControllerPort` | `4000` | Must match `CONTROLLER_HTTP_PORT` in `strimserver.env` |
 | `SrtPort` | `9000` | SRT ingest UDP port; must match `STRIMSERVER_SRT_PORT` |
 | `IngestCidr` | `0.0.0.0/0` | SRT is passphrase-encrypted; tighten to the encoder IP if static |
@@ -647,10 +652,10 @@ go-amd64 basename (`strimserver-deployment-go-amd64.tar`).
 
 `launch` defaults the **unset** deployment vars on arm64 (amd64 is untouched):
 when neither `DEPLOYMENT_SRC` nor `S3_BUCKET` is provided, it sets
-`DEPLOYMENT=strimserver-deployment-go-arm64.tar` (the Go controller bundle),
-`DEPLOYMENT_SRC` to the latest arm64 Go GitHub release asset
+`DEPLOYMENT=strimserver-deployment-go-arm64.tar` (the arm64 bundle),
+`DEPLOYMENT_SRC` to the latest arm64 GitHub release asset
 (`.../releases/latest/download/strimserver-deployment-go-arm64.tar`), and
-`DEPLOYMENT_SHA256` from the arm64 Go `.sha256` asset. When `DEPLOYMENT_SRC` is
+`DEPLOYMENT_SHA256` from the arm64 `.sha256` asset. When `DEPLOYMENT_SRC` is
 provided, `launch` leaves `DEPLOYMENT` unset so `setup_strimserver` derives it
 from the source's basename. An explicit `DEPLOYMENT` selects the matching
 default asset/sha when no source is provided. Explicit operator values in
@@ -754,13 +759,11 @@ bundled defaults (DDNS disabled) stay in effect.
    `/proc/driver/nvidia/version` read). A below-floor or unloaded driver is
    fatal (`exit 1`) with guidance to launch a current baked AMI, or to run
    `setup-gpu.sh` once on a legacy host. `deploy.sh` does **not** run the driver
-   upgrade itself and does **not** invoke `setup-gpu.sh`. On amd64 it then
-   generates the JSON CDI spec the controller's
-   `cdi.WithCDIDevices("nvidia.com/gpu=0")` request consumes (containerd 2.x,
-   config v3). It does **not** run `nvidia-ctk runtime configure --set-as-default`:
-   the default runtime stays plain `runc`, and on arm64 the raw-API assembly
-   controller produces no CDI spec at all. It also enables
-   `nvidia-persistenced`.
+   upgrade itself and does **not** invoke `setup-gpu.sh`. It generates the JSON
+   CDI spec that the systemd unit's `--device nvidia.com/gpu=0` request
+   consumes (containerd 2.x, config v3). It does **not** run
+   `nvidia-ctk runtime configure --set-as-default`: the default runtime stays
+   plain `runc`. It also enables `nvidia-persistenced`.
 3. **containerd.** Install the canonical `deploy/aws/containerd-config.toml`
    (`root='/mnt/nvme/containerd'`, `state='/mnt/nvme/containerd-state'`) and the
    `/etc/systemd/system/containerd.service.d/10-strimserver-nvme.conf` mount
@@ -770,34 +773,34 @@ bundled defaults (DDNS disabled) stay in effect.
    inactive, `deploy.sh` runs `sudo timeout -k 5 30 systemctl start containerd`
    and re-checks `is-active`, exiting `1` on a start failure, timeout, or a
    still-inactive unit. There is no manual "start containerd" step.
-4. Install the bundle's generated systemd unit to
+4. Import `strimserver-container.tar` into the `strimserver` namespace with
+   `ctr -n strimserver i import`, plus `strim-ddns-container.tar` when DDNS is
+   enabled. The import barrier names any failing image and aborts before any
+   downstream step. Because `strim-ddns` is imported here, the post-M1 DDNS
+   block performs no imports.
+5. Install the bundle's generated systemd unit to
    `/etc/systemd/system/strimserver.service` (`install -D -m 644`), then
    `systemctl daemon-reload` and `systemctl enable strimserver.service`. The
-   first start stays an explicit operator action (the container images are
-   imported in the next step).
-5. Import the images into the `strimserver` namespace in one parallel `wait`
-   barrier: `ctr -n strimserver i import {controller,ffmpeg,mediamtx}-container.tar`,
-   plus `strim-ddns-container.tar` when DDNS is enabled. The barrier names any
-   failing image and aborts before any downstream step. Because `strim-ddns` is
-   imported here, the post-M1 DDNS block performs no imports.
+   first start stays an explicit operator action (the image was imported in the
+   previous step).
 6. Generate a 70-char SRT read passphrase into `/mnt/nvme/srt-passphrase`
    (root:root `0600`, created once and kept on re-run). The value is printed
    only in the final `configure-local-encoder.zsh` command; the deploy log also
    names the file, and the operator can re-read it on the host with
    `sudo cat /mnt/nvme/srt-passphrase`.
-7. `fish-deploy.sh` — skipped loudly on aarch64 (pinned fish 4.3.1 is
+7. `fish-deploy.sh` — skipped loudly on aarch64 (pinned fish 4.9.3 is
    x86_64-only; fish is an operator convenience shell, not a dependency).
 8. Host tools are baked: `htop` and the experimental OpenSSH RPM ship in the
    AMI, so the runtime path installs neither (`host tools are baked into the
    AMI; skipping runtime package installs`). There is no `dnf` on the fast path.
-9. Set hostname, create `/mnt/nvme/{video-files,logs}`, move the offline
-   segment into `video-files`. The logs directory is `0755` root:root
-   (traversable by the deploy user, not writable) with the three expected log
-   files (`mediamtx.log`, `normalize.log`, `egress.log`) pre-created `0640`
-   (containerd's shim creates them, so a process umask cannot set their mode).
-   Every other regular file under it is normalized to `0640` root:root, but
-   `deploy-*` files (`deploy-<timestamp>.log`, `deploy-last.rc`) are excluded so
-   the running deploy keeps writing them as `ec2-user`.
+9. Set hostname and create `/mnt/nvme/{video-files,logs}`. The offline clip is
+   baked into the image (`/video-files/strimserver-offline-2160p60.mp4`), so it
+   is not moved from the bundle. The logs directory is `0755` root:root
+   (traversable by the deploy user, not writable); the legacy stage log files
+   are pre-created `0640` for compatibility. Every other regular file under it
+   is normalized to `0640` root:root, but `deploy-*` files
+   (`deploy-<timestamp>.log`, `deploy-last.rc`) are excluded so the running
+   deploy keeps writing them as `ec2-user`.
 10. Configure Namecheap Dynamic DNS **before** M1 (`$DDNS_HOST.$DDNS_DOMAIN`,
     from the operator settings injected above): install the transferred password
     to `/etc/strim-ddns/password` (root:root `0600`, transfer file scrubbed),
@@ -898,13 +901,11 @@ Deck plugin all use the hostname. The one-time Namecheap `strim` host +
 dedicated password setup is in `deploy/aws/ddns-setup.md`; supply the password
 at deploy time via `DDNS_PASSWORD` / `DDNS_PASSWORD_FILE`.
 
-**Tag/upgrade note:** the Go controller image tag gained the `-go` suffix —
-`strimserver-controller-go:latest` replaces the previous bare
-`strimserver-controller` tag (the C controller has always shipped as
-`strimserver-controller-c:latest`). Hosts deployed under the previous scheme
-imported the old tag and must re-import the new one — running `deploy.sh` with
-a fresh bundle re-imports `controller-container.tar` under the new `-go` tag
-and installs the matching generated unit.
+**Upgrade note:** v2 replaces the three v1 stage images with one
+`strimserver:latest` image. Running `deploy.sh` with a fresh bundle imports
+`strimserver-container.tar` and installs the v2 unit. On a host upgraded from v1
+the old controller/ffmpeg/mediamtx images remain in containerd for rollback (a
+fresh v2 host has none); see §6.
 
 ## 5. Post-deploy verification (arm64)
 
@@ -931,41 +932,38 @@ On a DKMS host, confirm the running kernel's build tree directly rather than
 `kernel6.12-devel`/`kernel6.12-headers`, so the legacy package-name check is a
 false negative on those hosts (see §1.1, *Kernel build prerequisites*).
 
-**Controller:**
+**Service:**
 
 ```sh
 sudo journalctl -u strimserver -f
+sudo systemctl status strimserver
 ```
 
-Lines use the `YYYY/MM/DD HH:MM:SS ...` format (Go stdlib). A healthy start
-prints `starting control plane...` then `controller listening on :4000` (port
-from `CONTROLLER_HTTP_PORT`).
+A healthy start logs `control listening addr=0.0.0.0:4000 version=<v> commit=<sha>`.
+The process fails fast (nonzero exit) on a config, GPU/NVENC/CUVID, SRT-bind,
+control-bind, or offline-file error, with the failing probe's return code and
+output in the log.
 
-**HTTP / WebSocket:**
+**HTTP / WebSocket / metrics:**
 
 ```sh
-curl -s http://localhost:4000/healthz    # -> ok
-curl -s http://localhost:4000/status     # -> JSON status
+curl -s http://localhost:4000/healthz    # -> ok (200) only when ready
+curl -s http://localhost:4000/status     # -> legacy status + health object
+curl -s http://localhost:4000/metrics    # -> Prometheus text
 ```
 
-WebSocket subscribe lives at `ws://localhost:4000/subscribe` (check with
-`websocat`/`wscat`, or the Stream Deck plugin's Toggle Egress button, which
-backs its state on this stream).
+`/healthz` returns `200 ok\n` only after the CUDA/NVENC/CUVID probes, the SRT
+bind, the control listener, and the supervisor gates pass; before that it is
+`503` with `{"status":"starting","reason":"...","detail":"..."}`. `/status`
+carries the frozen `paths`/`stages`/`timer` shape plus `stages.single_stage_egress`
+counters (`restartCount`, `lastError`, `lastExit`, `droppedFrames`,
+`reconnectCount`) and a top-level `health` object. WebSocket subscribe lives at
+`ws://localhost:4000/subscribe` (check with `websocat`/`wscat`, or the Stream
+Deck plugin's Toggle Egress button).
 
-**In-container NVENC smoke** — Option A, run the ffmpeg image directly through
-containerd and grep the encoder list:
-
-```sh
-sudo ctr -n strimserver run --rm \
-  --env NVIDIA_VISIBLE_DEVICES=all \
-  --env NVIDIA_DRIVER_CAPABILITIES=video,compute \
-  docker.io/library/ffmpeg:latest nvenc-check \
-  ffmpeg -hide_banner -encoders | grep -i nvenc
-```
-
-Expect `h264_nvenc` and `hevc_nvenc`. Option B — while a stage is live
-(`normalize` / `scale_and_egress`), `nvidia-smi` shows the controller's ffmpeg
-task attached to the GPU via CDI.
+**GPU / NVENC smoke** — a ready `/healthz` already proves the `h264_nvenc`,
+`hevc_cuvid`, `scale_cuda`, and `libfdk_aac` probes opened. While egress is
+running, `nvidia-smi` shows the `strimserver` task attached to the GPU via CDI.
 
 **DNS (DDNS):**
 
@@ -973,7 +971,7 @@ task attached to the GPU via CDI.
 sudo ctr -n strimserver run --rm --net-host \
   --mount type=bind,src=/etc/resolv.conf,dst=/etc/resolv.conf,options=rbind:ro \
   --mount type=bind,src=/etc/hosts,dst=/etc/hosts,options=rbind:ro \
-  docker.io/library/strim-ddns:latest strim-ddns /strim-ddns check strim example.com <expected-ip>
+  strim-ddns:latest strim-ddns /strim-ddns check strim example.com <expected-ip>
 ```
 
 The `<expected-ip>` argument (or `DDNS_EXPECTED_IP`) is **required**; the check
@@ -985,22 +983,19 @@ per-NS with agreement required — so the box needs no bind-utils/dnsutils.
 **Build-time gates on the arm64 build:**
 
 ```sh
-bazel test //core/controller:image_smoke_test --platforms=//tools/bazel:linux_arm64
-bazel test //core/controller/alternate/asm:phase5_checkers --platforms=//tools/bazel:linux_arm64
+bazel build //core/v2:strimserver --platforms=//tools/bazel:linux_arm64
+bazel test //core/v2:all --platforms=//tools/bazel:linux_arm64
 ```
-
-`phase5_checkers` (check-isa + check-clobbers) is arm64-native and gates the
-assembly controller; `image_smoke_test` exercises the assembled image layout.
 
 ## 6. Monitoring and rollback
 
 | Layer | What to watch | Command |
 |---|---|---|
 | Service | Running, restarting? | `sudo systemctl status strimserver` |
-| Logs | reconcile/event lines, stage errors | `sudo journalctl -u strimserver -f` |
-| Control plane | liveness + status | `curl -s localhost:4000/healthz`, `.../status`, `ws://.../subscribe` |
-| Host GPU | driver, temps, ffmpeg attach | `nvidia-smi`; `sudo systemctl status nvidia-persistenced` |
-| Containerd | containers / tasks in the namespace | `sudo ctr -n strimserver containers list`; `sudo ctr -n strimserver tasks list` |
+| Logs | pipeline/control/health lines | `sudo journalctl -u strimserver -f` |
+| Control plane | liveness + status + metrics | `curl -s localhost:4000/healthz`, `.../status`, `.../metrics`, `ws://.../subscribe` |
+| Host GPU | driver, temps, strimserver attach | `nvidia-smi`; `sudo systemctl status nvidia-persistenced` |
+| Containerd | container / task in the namespace | `sudo ctr -n strimserver containers list`; `sudo ctr -n strimserver tasks list` |
 | NVMe scratch | mount source, free space | `findmnt -n -o SOURCE,FSTYPE /mnt/nvme`; `df -h /mnt/nvme` |
 | Driver stage | leaf/parent readable and traversable | `sudo namei -l /mnt/nvme/nvidia-rpm`; `sudo stat -c '%a %U:%G' /mnt/nvme/nvidia-rpm` |
 | Driver version | staged validator contract (`%{VERSION}` = `620.70.06`; `kmod-nvidia-open*` covered; `nvidia-driver-selinux` exempt) | `rpm -q nvidia-open`; `rpm -qa 'kmod-nvidia-open*' 'nvidia-driver-selinux'` |
@@ -1075,15 +1070,28 @@ fails closed before any drain/uninstall/install, so a rollback is never needed
 for that case; do not pre-install `kernel-devel`/`kernel-headers` by name (see
 §1.1, *Kernel build prerequisites*).
 
-**Rollback:** the deployment tar is fully self-contained — the three image tars
-plus config/scripts live inside it, with no external runtime dependencies. To
-revert, point `DEPLOYMENT_SRC` at the previously published bundle (keeping
-`DEPLOYMENT_SHA256` authoritative), then relaunch the previous architecture
-(see `deploy/aws/STACKCTL_MIGRATION.md` for the current launch path). Tear down
-the abandoned
-instance with `deploy/aws/terminate -y` (matches the `Project` tag). This
-reverts the application only; driver rollback has a separate artifact
-requirement, covered next.
+**Rollback:** the v2 deploy does not prune images. On a host upgraded from v1,
+the old `controller`/`ffmpeg`/`mediamtx` images remain in containerd from the
+previous deploy; a fresh v2 host has none, and the deploy deletes each image tar
+after importing it, so the tar files are not retained. To revert to the previous
+release:
+
+1. `systemctl stop strimserver`; `ctr -n strimserver tasks kill <old-containers>`
+   and `ctr -n strimserver containers delete <old-containers>`.
+2. Restore the previous `strimserver.service` unit and
+   `/mnt/nvme/config/strimserver.env` (the env file is backward compatible).
+3. Re-import the old `controller-container.tar`, `ffmpeg-container.tar`, and
+   `mediamtx-container.tar` from the previously published v1 bundle (they are not
+   left on the host by the v2 deploy).
+4. Reinstall the old unit, then `systemctl daemon-reload` and
+   `systemctl start strimserver`.
+
+Alternatively, point `DEPLOYMENT_SRC` at the previously published bundle
+(keeping `DEPLOYMENT_SHA256` authoritative) and relaunch the previous
+architecture (see `deploy/aws/STACKCTL_MIGRATION.md` for the current launch
+path). Tear down an abandoned instance with `deploy/aws/terminate -y` (matches
+the `Project` tag). This reverts the application only; driver rollback has a
+separate artifact requirement, covered next.
 
 **Host-driver caveat:** the bundle contains no driver. Reverting
 `DEPLOYMENT_SRC` reverts the application, **not** the host driver — a host that
@@ -1107,11 +1115,9 @@ requirement*) remains in force before any destructive swap.
 ## 7. Known blockers / TODOs — CRITICAL
 
 The former arm64 **artifact** blockers are resolved and no longer gate the
-cutover: the arm64 ffmpeg artifact is published (`@ffmpeg_dist_arm64`,
-`ffmpeg-8.1-deb20261104-cuda13.5.0-sm75-1a748fe-arm64.tar.gz`) and the arm64
-OpenSSH RPM is published (`openssh-experimental-aarch64.rpm`), so the arm64
-image no longer embeds an amd64 ffmpeg binary and experimental sshd no longer
-warns "not published".
+cutover: the arm64 libav/FFmpeg inputs are available and the arm64 OpenSSH RPM
+is published (`openssh-experimental-aarch64.rpm`), so the arm64 image no longer
+embeds amd64 binaries and experimental sshd no longer warns "not published".
 
 | # | Blocker | Impact | Resolution track |
 |---|---|---|---|
@@ -1126,14 +1132,11 @@ Do not run a full arm64 production rollout until the T4G acceptance run
 - **Why arm64:** better cost / price-performance from Graviton2 CPUs plus the
   T4G GPU, versus the x86_64 GPU instances of the original deployment.
 - **Why `g5g.2xlarge`:** an NVIDIA-validated configuration (the smallest
-  `g5g.xlarge`, with 8 GiB RAM, fails this workload's controller + three-stage
-  container + NVMe/deploy memory footprint).
+  `g5g.xlarge`, with 8 GiB RAM, fails this workload's single `strimserver`
+  process + NVMe/deploy memory footprint).
 - **Same gencode:** T4G is Turing `sm_75`, identical to the T4. The FFmpeg
   build's `-gencode arch=compute_75,code=sm_75` needs no change — only a new
   architecture build.
-- **ISA floor:** the assembly controller targets armv8.2-a precisely (Neoverse
-  N1 / Graviton2 parity); `check-isa.sh` rejects anything above it, so the
-  binary is portable to production without recompiling.
 
 Region note: arm64 NVIDIA DLAMIs are availability-dependent. If the SSM float
 in your region comes up empty, fall back to a stock arm64 AL2023 AMI with the

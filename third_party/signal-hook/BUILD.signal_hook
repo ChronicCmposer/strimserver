@@ -1,0 +1,20 @@
+# Build overlay for the signal-hook crate archive fetched from crates.io.
+# Default features are channel+iterator. build.rs is empty unless
+# `extended-siginfo-raw` is enabled (it is not), so no build-script output is
+# needed and src/low_level/extract.c is not compiled.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "signal_hook",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["channel", "iterator"],
+    crate_name = "signal_hook",
+    edition = "2018",
+    version = "{{version}}",
+    deps = [
+        "@libc//:libc",
+        "@signal_hook_registry//:signal_hook_registry",
+    ],
+)

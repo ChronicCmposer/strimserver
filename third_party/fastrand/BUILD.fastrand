@@ -1,0 +1,15 @@
+# Build overlay for the fastrand crate archive fetched from crates.io.
+# The default `std` feature implies `alloc`. getrandom is only a dependency for
+# wasm32-unknown targets (target-gated in Cargo.toml), so Linux has no deps.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "fastrand",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["alloc", "std"],
+    crate_name = "fastrand",
+    edition = "2018",
+    version = "{{version}}",
+)

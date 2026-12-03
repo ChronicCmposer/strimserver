@@ -2,6 +2,7 @@ package extractorimpl
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -28,13 +29,104 @@ const (
 	// vendoredPinFileName is the machine-readable pin file inside each library
 	// directory.
 	vendoredPinFileName = "pin.json"
+	// rustManifestDir is the central single-source manifest directory. Its
+	// pins.json owns the pin data for every Rust crate, including the serde
+	// closure, so those crate directories intentionally carry no per-crate
+	// pin.json.
+	rustManifestDir = "rust"
+	// rustManifestFileName is the authoritative Rust pin manifest.
+	rustManifestFileName = "pins.json"
 )
 
+// rustCratePin is one entry of third_party/rust/pins.json. The extractor only
+// needs the identity and integrity fields; the build metadata is irrelevant to
+// freshness tracking.
+type rustCratePin struct {
+	Name     string `json:"name"`
+	Crate    string `json:"crate"`
+	Version  string `json:"version"`
+	URL      string `json:"url"`
+	Sha256   string `json:"sha256"`
+	Dir      string `json:"dir"`
+	MaxMajor int    `json:"max_major"`
+}
+
+type rustCrateManifest struct {
+	Crates []rustCratePin `json:"crates"`
+}
+
+// rustManifest is the trusted, parsed view of third_party/rust/pins.json: the
+// crate pins to emit plus the third_party directory names whose per-crate
+// pin.json was replaced by the central manifest. Parsing happens once at this
+// boundary; injection is never silently skipped.
+type rustManifest struct {
+	crates  []rustCratePin
+	managed map[string]bool
+}
+
+// loadRustManifest reads and validates the central Rust manifest. A missing
+// manifest (e.g. a small unit-test fixture) means no managed crates; a
+// present-but-malformed manifest is an ExtractionUnknown so the coverage gap
+// stays visible. Every emitted crate must have the identity/integrity fields
+// the dependency contract needs.
+func loadRustManifest(root string) (rustManifest, []common.ExtractionUnknown) {
+	manifest := rustManifest{managed: map[string]bool{}}
+	manifestFile := filepath.ToSlash(filepath.Join(vendoredThirdPartyDir, rustManifestDir, rustManifestFileName))
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(manifestFile)))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return manifest, nil
+		}
+		return manifest, []common.ExtractionUnknown{{
+			File:   manifestFile,
+			Reason: "cannot read Rust pin manifest: " + err.Error(),
+		}}
+	}
+	var parsed rustCrateManifest
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return manifest, []common.ExtractionUnknown{{
+			File:   manifestFile,
+			Reason: "malformed Rust pin manifest: " + err.Error(),
+		}}
+	}
+	for _, crate := range parsed.Crates {
+		if crate.Name == "" || crate.Version == "" || crate.URL == "" || crate.Sha256 == "" {
+			return manifest, []common.ExtractionUnknown{{
+				File:   manifestFile,
+				Reason: fmt.Sprintf("Rust pin %q is missing name/version/url/sha256", crate.Name),
+			}}
+		}
+		manifest.crates = append(manifest.crates, crate)
+		if crate.Dir != "" {
+			manifest.managed[filepath.Base(filepath.FromSlash(crate.Dir))] = true
+		}
+	}
+	return manifest, nil
+}
+
+// rustCrateDependency maps one central-manifest pin onto the shared dependency
+// contract. Source is the pinned archive URL and the note records the sha256,
+// mirroring how the per-library pin.json extractor reports vendored crates.
+func rustCrateDependency(crate rustCratePin, manifestFile string) common.Dependency {
+	return common.Dependency{
+		Category: common.CategoryToolBinary,
+		Name:     crate.Name,
+		Version:  crate.Version,
+		Source:   crate.URL,
+		File:     manifestFile,
+		Note:     "vendored; sha256 " + crate.Sha256,
+		MaxMajor: crate.MaxMajor,
+	}
+}
+
 // ExtractVendoredPins reads every machine-readable vendored-library pin under
-// third_party/<lib>/pin.json and emits one tool-binary dependency per pin. A
-// library directory without a pin.json, and a pin.json that cannot be parsed,
-// both become ExtractionUnknown records: coverage gaps and malformed pins stay
-// visible rather than silent.
+// third_party/<lib>/pin.json and emits one tool-binary dependency per pin. It
+// also emits every crate in the central third_party/rust/pins.json manifest, so
+// the managed Rust crates stay visible to freshness tracking. Their directories
+// have no per-crate pin.json, so those directories are skipped rather than
+// reported as missing. A library directory without a pin.json, and a pin.json
+// that cannot be parsed, both become ExtractionUnknown records: coverage gaps
+// and malformed pins stay visible rather than silent.
 func ExtractVendoredPins(root string) ([]common.Dependency, []common.ExtractionUnknown) {
 	entries, err := os.ReadDir(filepath.Join(root, vendoredThirdPartyDir))
 	if err != nil {
@@ -44,10 +136,25 @@ func ExtractVendoredPins(root string) ([]common.Dependency, []common.ExtractionU
 		}}
 	}
 
-	var deps []common.Dependency
-	var unknowns []common.ExtractionUnknown
+	manifest, unknowns := loadRustManifest(root)
+	manifestFile := filepath.ToSlash(filepath.Join(vendoredThirdPartyDir, rustManifestDir, rustManifestFileName))
+	deps := make([]common.Dependency, 0, len(manifest.crates))
+	for _, crate := range manifest.crates {
+		deps = append(deps, rustCrateDependency(crate, manifestFile))
+	}
+
 	for _, entry := range entries {
 		if !entry.IsDir() {
+			continue
+		}
+		if entry.Name() == rustManifestDir {
+			// The manifest package itself is not a vendored library.
+			continue
+		}
+		if manifest.managed[entry.Name()] {
+			// Pin data lives in third_party/rust/pins.json and was emitted
+			// above; there is deliberately no per-crate pin.json to parse, so
+			// do not report it as a coverage gap.
 			continue
 		}
 		pinFile := filepath.ToSlash(filepath.Join(vendoredThirdPartyDir, entry.Name(), vendoredPinFileName))

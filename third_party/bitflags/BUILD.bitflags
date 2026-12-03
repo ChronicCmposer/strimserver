@@ -1,0 +1,14 @@
+# Build overlay for the bitflags crate archive fetched from crates.io.
+# The `std` feature is the only one this tree needs; no dependencies.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "bitflags",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["std"],
+    crate_name = "bitflags",
+    edition = "2021",
+    version = "{{version}}",
+)

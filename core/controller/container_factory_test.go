@@ -409,12 +409,12 @@ func TestCreateMediaMTXContainerConstruction(t *testing.T) {
    f := newTestFactory(fake)
 
    if _, err := f.CreateMediaMTXContainer(
-      context.Background(), "mediamtx", "mediamtx-snapshot", "docker.io/library/mediamtx:latest"); err != nil {
+      context.Background(), "mediamtx", "mediamtx-snapshot", "mediamtx:latest"); err != nil {
       t.Fatalf("CreateMediaMTXContainer: %v", err)
    }
 
-   if !slices.Equal(fake.getImageNames, []string{"docker.io/library/mediamtx:latest"}) {
-      t.Errorf("GetImage called with %q; want [%q]", fake.getImageNames, "docker.io/library/mediamtx:latest")
+   if !slices.Equal(fake.getImageNames, []string{"mediamtx:latest"}) {
+      t.Errorf("GetImage called with %q; want [%q]", fake.getImageNames, "mediamtx:latest")
    }
    if !slices.Equal(fake.newContainerIDs, []string{"mediamtx"}) {
       t.Errorf("NewContainer called with ids %q; want [\"mediamtx\"]", fake.newContainerIDs)
@@ -429,13 +429,13 @@ func TestCreateFFmpegContainerConstruction(t *testing.T) {
    f := newTestFactory(fake)
 
    if _, err := f.CreateFFmpegContainer(
-      context.Background(), "normalize", "normalize-snapshot", "docker.io/library/ffmpeg:latest",
+      context.Background(), "normalize", "normalize-snapshot", "ffmpeg:latest",
       ctrTranscode, string(StageNormalize)); err != nil {
       t.Fatalf("CreateFFmpegContainer: %v", err)
    }
 
-   if !slices.Equal(fake.getImageNames, []string{"docker.io/library/ffmpeg:latest"}) {
-      t.Errorf("GetImage called with %q; want [%q]", fake.getImageNames, "docker.io/library/ffmpeg:latest")
+   if !slices.Equal(fake.getImageNames, []string{"ffmpeg:latest"}) {
+      t.Errorf("GetImage called with %q; want [%q]", fake.getImageNames, "ffmpeg:latest")
    }
    if !slices.Equal(fake.newContainerIDs, []string{"normalize"}) {
       t.Errorf("NewContainer called with ids %q; want [\"normalize\"]", fake.newContainerIDs)
@@ -456,15 +456,15 @@ func TestCreateMediaMTXContainerSnapshotReferencesImage(t *testing.T) {
    f := newTestFactory(fake)
 
    if _, err := f.CreateMediaMTXContainer(
-      context.Background(), "mediamtx", "mediamtx-snapshot", "docker.io/library/mediamtx:latest"); err != nil {
+      context.Background(), "mediamtx", "mediamtx-snapshot", "mediamtx:latest"); err != nil {
       t.Fatalf("CreateMediaMTXContainer: %v", err)
    }
 
    if len(fake.getImageNames) != 1 {
       t.Fatalf("factory did not resolve the image before NewContainer (snapshot would be empty-parented); GetImage calls = %v", fake.getImageNames)
    }
-   if fake.getImageNames[0] != "docker.io/library/mediamtx:latest" {
-      t.Errorf("GetImage called with %q; want %q", fake.getImageNames[0], "docker.io/library/mediamtx:latest")
+   if fake.getImageNames[0] != "mediamtx:latest" {
+      t.Errorf("GetImage called with %q; want %q", fake.getImageNames[0], "mediamtx:latest")
    }
 }
 

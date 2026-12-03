@@ -40,6 +40,11 @@ type Dependency struct {
 	// RoleIntegrity means the pin is an integrity hash with no upstream
 	// version to compare.
 	Role string
+	// MaxMajor constrains version resolution to major versions at or below it
+	// when non-zero. It models an intentional major-version split (e.g. a syn2
+	// pin alias that must not be compared against a breaking syn 3.x). Zero
+	// means no constraint.
+	MaxMajor int
 }
 
 // Role* constants enumerate the dependency roles. The zero value (empty

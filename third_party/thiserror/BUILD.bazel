@@ -1,0 +1,36 @@
+# In-repo package for the vendored thiserror facade and its thiserror-impl
+# proc-macro. Both rlibs are built inside the fetched @thiserror /
+# @thiserror_impl repositories by BUILD.thiserror and BUILD.thiserror-impl;
+# this package re-exports them and exposes those overlays, the private.rs source
+# patch, and the generated overlay. rust_crate.bzl injects both versions from
+# //third_party/rust:pins.json.
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "BUILD.thiserror",
+    "BUILD.thiserror-impl",
+    "overlays/private.rs",
+    "patches/thiserror_private_include.patch",
+])
+
+alias(
+    name = "thiserror",
+    actual = "@thiserror//:thiserror",
+)
+
+alias(
+    name = "thiserror_impl",
+    actual = "@thiserror_impl//:thiserror_impl",
+)
+
+# Exercises #[derive(thiserror::Error)] end-to-end through the vendored
+# thiserror facade and thiserror-impl proc-macro. CI is deliberately not wired
+# to this target yet (D7 residual), but it is buildable/testable locally.
+rust_test(
+    name = "thiserror_derive_test",
+    srcs = ["thiserror_derive_test.rs"],
+    edition = "2021",
+    deps = [":thiserror"],
+)

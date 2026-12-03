@@ -272,3 +272,93 @@ To refresh: resolve the new `v5.1-stable` HEAD commit, then bump the commit in
 the `url`, the archive `sha256`, the `strip_prefix` (`libwebsockets-<commit>`),
 the `version` attribute in `MODULE.bazel`, and the matching `upstream`/`sha256`/
 `version` fields in `third_party/libwebsockets/pin.json`.
+
+### Rust crates (bzlmod)
+
+Every Rust crate is fetched by one generic repo rule. Their single source of
+truth is `third_party/rust/pins.json`; `MODULE.bazel` only names the
+repositories (`rust_crate(name = "anyhow")`, ...). Each manifest entry records:
+
+- `name` (logical Bazel repository), `crate` (crates.io name), `version`,
+  `url` (https), `sha256`, `strip_prefix`, `license`;
+- optional `dir` (the in-repo package holding the alias/overlay), `patches`,
+  `overlays`, `patch_strip`, and `max_major`;
+- either `build_file` (a reviewable in-repo `BUILD.<crate>` overlay) or inline
+  `build_content` for tiny transitive crates.
+
+**Version and patch tokens.** `third_party/rust/rust_crate.bzl` validates the
+archive pin, then substitutes the single literal `{{version}}` token in the
+overlay or inline build content with the manifest version before installing
+`BUILD.bazel`. A missing or duplicated `{{version}}` fails the repository fetch
+loudly, so a stale hand-written version cannot ship. Overlays may additionally
+carry the optional `{{version_patch}}` token (the build-script `PRIVATE`
+template's `__private<patch>` name); the rule derives the numeric patch from the
+manifest version. After substitution the rule fails loudly if any `{{...}}`
+token remains unresolved. There is no generator: overlays are static committed
+files with a comment pointing at the upstream `build.rs` template, and the
+manifest is the only place a version value lives.
+
+**Bumping a crate.** Edit `version`, `url`, `sha256`, and `strip_prefix` in
+`third_party/rust/pins.json`; leave the overlay's tokens alone. Then build the
+affected `@crate//:crate` and `//third_party/<crate>:<crate>` targets. Adding a
+crate means adding a manifest entry, a `rust_crate(name=...)` line, and (usually)
+a small `third_party/<crate>/BUILD.<crate>` + alias package.
+
+**Major-version ceilings.** An optional `max_major` on a manifest entry tells
+`check-deps` not to compare a pin against a newer breaking major. `syn2`
+(`max_major: 2`) and `syn3` (`max_major: 3`) share the `syn` crate name but are
+deliberately different majors; without the ceiling `syn2` would be misreported
+as syn 3.x.
+
+**Guards.** `//tools/deps-pins:pins_test` checks the manifest (unique names,
+https URLs, 64-lowercase-hex sha256, strip_prefix), that `MODULE.bazel` repeats
+no version/url/sha256, that every build metadata file has exactly one
+`{{version}}` token, that version-derived overlays use `{{version_patch}}` (never
+a literal `__private<patch>`), and that no managed crate directory contains
+copied upstream `src/`, `tests/`, `benches/`, `Cargo*`, or `build.rs` (including
+the four serde packages). `//tools/check-deps` emits every manifest crate, so the
+managed Rust crates stay in the freshness report.
+
+**Non-obvious pins.** `typenum` is 1.20.1 rather than the older 1.17 because
+1.20.1 is `build = false` (no generated sources) and still satisfies
+`generic-array`/`crypto-common`. `libc` enables `extra_traits` because `nix`'s
+`TimeVal` derives `Eq`/`Hash` over libc's `timeval`.
+
+### serde (`@serde`, `@serde_core`, `@serde_derive`, `@serde_json`)
+
+The serde closure is no longer a bespoke generated bundle: `serde`, `serde_core`,
+`serde_derive`, and `serde_json` are normal central-manifest crates.io archive
+entries, each with its own in-repo package:
+
+| Repository | Package | Build overlay |
+|---|---|---|
+| `@serde` | `//third_party/serde` | `BUILD.serde` |
+| `@serde_core` | `//third_party/serde_core` | `BUILD.serde_core` |
+| `@serde_derive` | `//third_party/serde_derive` | `BUILD.serde_derive` |
+| `@serde_json` | `//third_party/serde_json` | `BUILD.serde_json` |
+
+The rest of the closure (`proc_macro2`, `quote`, `syn3`, `unicode_ident`,
+`memchr`, `zmij`) is also in the central manifest; those tiny entries use inline
+`build_content`. `itoa` is not duplicated: serde_json depends on the shared
+`@itoa` manifest entry. `syn2` remains the 2.x pin for thiserror-impl, while
+`syn3` is the 3.x pin for serde_derive.
+
+**Build scripts are skipped.** serde, serde_core, and thiserror normally
+generate `private.rs` in `OUT_DIR` and `include!` it. Committed patches redirect
+the `include!` at `src/private_build.rs`, and static overlays
+(`overlays/private.rs`) supply the build-script template with a
+`{{version_patch}}` token. The cfg flags the build scripts would emit
+(proc-macro2's `wrap_proc_macro`, quote's `no_diagnostic_namespace`, zmij's
+selection cfgs, serde's `no_*` cfgs, serde_json's `fast_arithmetic`) are passed
+explicitly as `rustc_flags`. No `cargo_build_script` target is used, and the old
+`serde_vendor` rule, `third_party/serde/gen/` generator, `pin.json`, `deps.json`,
+and `requirements.json` have been removed.
+
+**License posture.** The serde workspace is MIT OR Apache-2.0; each dependency's
+license is recorded in `pins.json` and `NOTICE`. serde_json, proc-macro2, quote,
+and syn are MIT OR Apache-2.0; unicode-ident is `(MIT OR Apache-2.0) AND
+Unicode-3.0`; memchr is `Unlicense OR MIT`; zmij is MIT.
+
+`//third_party/serde:serde_smoke_test` derives `Serialize`/`Deserialize`,
+round-trips through `serde_json`, and is the only target that links the rlibs;
+the vendored layer is not yet consumed by a `core/` target.

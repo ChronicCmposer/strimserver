@@ -76,7 +76,7 @@ static void lazy_connect_stage(void) {
   /* The first RPC must fail cleanly with STRIM_CTRD_ERR_CONNECT (never a
    * crash, never a hang), which is exactly the error the controller's
    * reconcile loop tolerates and retries. */
-  rc = strim_containerd_get_image(client, "docker.io/library/busybox:latest",
+  rc = strim_containerd_get_image(client, "busybox:latest",
                                   &img);
   report("lazy connect contract",
          rc == STRIM_CTRD_ERR_CONNECT && img == NULL,
@@ -153,7 +153,7 @@ int main(int argc, char **argv) {
     namespace_ = (argc > 2 && argv[2][0]) ? argv[2] : "default";
   if (image == NULL || image[0] == '\0')
     image = (argc > 3 && argv[3][0]) ? argv[3]
-                                     : "docker.io/library/busybox:latest";
+                                     : "busybox:latest";
 
   printf("=== containerd lane smoke test ===\n");
   printf("socket: %s, namespace: %s, image: %s\n", sock_path, namespace_,

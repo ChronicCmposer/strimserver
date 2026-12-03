@@ -185,10 +185,64 @@ func TestExtractVendoredPinsMixed(t *testing.T) {
 	}
 }
 
+// TestExtractVendoredPinsManagedRustDirs covers the central-manifest model: a
+// crate directory listed in third_party/rust/pins.json has no per-crate
+// pin.json. Its pin is emitted from the manifest, and the directory is skipped
+// (not reported as a coverage gap); the manifest package itself is not a
+// library. The managed dir contains no pin.json, so a broken skip branch would
+// surface an ExtractionUnknown and fail this test.
+func TestExtractVendoredPinsManagedRustDirs(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, filepath.Join(root, "third_party", "rust", "pins.json"), `{
+  "schema": "rust_crate_pins/v1",
+  "crates": [
+    {"name": "foo", "crate": "foo", "version": "2.3.4",
+     "url": "https://crates.io/foo-2.3.4.crate",
+     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "dir": "third_party/foo"}
+  ]
+}`)
+	if err := os.MkdirAll(filepath.Join(root, "third_party", "foo"), 0o755); err != nil {
+		t.Fatalf("creating managed dir: %v", err)
+	}
+	writeFixture(t, filepath.Join(root, "third_party", "foo", "BUILD.bazel"), "alias(name = \"foo\")\n")
+	writeFixture(t, filepath.Join(root, "third_party", "good", "pin.json"), `{
+  "name": "good", "version": "1", "upstream": "https://x/good.tar.gz",
+  "sha256": "d", "owner_repo": "o/good"
+}`)
+
+	deps, unknowns := ExtractVendoredPins(root)
+	if len(unknowns) != 0 {
+		t.Fatalf("unknowns = %v, want none (managed dirs are not gaps)", unknowns)
+	}
+	if len(deps) != 2 {
+		t.Fatalf("deps = %v, want the manifest pin plus the good pin", deps)
+	}
+	byName := map[string]common.Dependency{}
+	for _, dep := range deps {
+		byName[dep.Name] = dep
+	}
+	foo, ok := byName["foo"]
+	if !ok {
+		t.Fatalf("manifest pin foo was not emitted: %v", deps)
+	}
+	if foo.Version != "2.3.4" || foo.File != "third_party/rust/pins.json" {
+		t.Errorf("manifest pin foo = %+v, want version 2.3.4 from third_party/rust/pins.json", foo)
+	}
+	if !strings.Contains(foo.Note, "aaaaaaaa") {
+		t.Errorf("manifest pin foo Note = %q, want it to carry the sha256", foo.Note)
+	}
+	if got, ok := byName["good"]; !ok || got.Version != "1" {
+		t.Errorf("good pin missing or wrong: %+v", deps)
+	}
+}
+
 // TestExtractVendoredPinsRealRepo is the integration guard: every vendored
-// library directory that actually ships in this repo has a parseable pin.json.
-// It locates the repo root by walking up from the test working directory and
-// skips when third_party is absent (e.g. a hermetic test sandbox).
+// library directory that ships a pin.json parses, every managed Rust crate in
+// third_party/rust/pins.json is emitted, and the managed crate dirs themselves
+// are not reported as coverage gaps. It locates the repo root by walking up
+// from the test working directory and skips when third_party is absent (e.g. a
+// hermetic sandbox).
 func TestExtractVendoredPinsRealRepo(t *testing.T) {
 	root := findRepoRoot(t)
 
@@ -212,6 +266,54 @@ func TestExtractVendoredPinsRealRepo(t *testing.T) {
 		"nv-codec-headers": "n13.1.15.0",
 		"cuda":             "13.5.0",
 		"FFmpeg":           "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
+		// Every managed crate from third_party/rust/pins.json must be emitted
+		// too; managed directories themselves are skipped (they have no
+		// per-crate pin.json), so no unknowns may be produced above.
+		"anyhow":               "1.0.100",
+		"bitflags":             "2.9.4",
+		"bytes":                "1.10.1",
+		"crossbeam_channel":    "0.5.15",
+		"fastrand":             "2.3.0",
+		"httparse":             "1.10.1",
+		"libc":                 "0.2.177",
+		"log":                  "0.4.28",
+		"nix":                  "0.30.1",
+		"rand":                 "0.9.2",
+		"signal_hook":          "0.3.18",
+		"thiserror":            "2.0.17",
+		"thiserror_impl":       "2.0.17",
+		"tungstenite":          "0.27.0",
+		"zeroize":              "1.8.1",
+		"crossbeam_utils":      "0.8.21",
+		"cfg_if":               "1.0.4",
+		"rand_core":            "0.9.3",
+		"rand_chacha":          "0.9.0",
+		"ppv_lite86":           "0.2.17",
+		"getrandom":            "0.3.3",
+		"signal_hook_registry": "1.4.6",
+		"data_encoding":        "2.4.0",
+		"http":                 "1.3.1",
+		"sha1":                 "0.10.6",
+		"utf_8":                "0.7.6",
+		"fnv":                  "1.0.7",
+		"itoa":                 "1.0.19",
+		"digest":               "0.10.7",
+		"cpufeatures":          "0.2.17",
+		"crypto_common":        "0.1.6",
+		"block_buffer":         "0.10.4",
+		"generic_array":        "0.14.7",
+		"typenum":              "1.20.1",
+		"syn2":                 "2.0.119",
+		"serde":                "1.0.229",
+		"serde_core":           "1.0.229",
+		"serde_derive":         "1.0.229",
+		"serde_json":           "1.0.154",
+		"proc_macro2":          "1.0.107",
+		"quote":                "1.0.47",
+		"syn3":                 "3.0.10",
+		"unicode_ident":        "1.0.27",
+		"memchr":               "2.8.3",
+		"zmij":                 "1.0.23",
 	}
 	got := make(map[string]string, len(deps))
 	for _, dep := range deps {

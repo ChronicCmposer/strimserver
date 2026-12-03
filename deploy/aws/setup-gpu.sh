@@ -84,7 +84,7 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lib/nvidia.sh
+# shellcheck source=lib/nvidia.sh disable=SC1091
 source "$script_dir/lib/nvidia.sh"
 SUDO="${SUDO:-sudo}"
 
@@ -188,11 +188,11 @@ fi
 # config change below is picked up by the deploy's own config path or on the
 # next operator-run restart.
 if [[ "$ARCH" == "arm64" ]]; then
-   # arm64 (Option C): the assembly controller speaks the RAW containerd API,
-   # where CDI annotations and default_runtime_name are INERT. GPU stages get
-   # the GPU per-container: the runc shim execs nvidia-container-runtime
-   # (runc/options.Options{BinaryName} in the task options). That binary is
-   # shipped by nvidia-container-toolkit; it MUST exist on the host.
+   # arm64 legacy (Option C) v1 assembly controller: it speaks the RAW
+   # containerd API and asks the runc shim to exec nvidia-container-runtime for
+   # its GPU stages. That binary ships in nvidia-container-toolkit; keep the
+   # check so an operator using the legacy v1 path fails loudly. The v2 unit
+   # below does NOT use this path: it injects the GPU through CDI.
    printf "verifying the Option C runtime binary...\n"
    if [[ ! -x /usr/bin/nvidia-container-runtime ]]; then
       printf "\n*** ERROR: /usr/bin/nvidia-container-runtime not found. ***\n"
@@ -204,31 +204,26 @@ if [[ "$ARCH" == "arm64" ]]; then
       printf "then re-run this setup.\n\n"
       exit 1
    fi
-   # NOTE: no runtime configure (--set-as-default or otherwise) and no CDI
-   # generation here - both are CRI-only / unused by the raw-API assembly
-   # controller. The default runtime stays plain runc.
-   "$SUDO" systemctl enable --now nvidia-persistenced
-else
-   # amd64: the controllers inject CDI themselves (the Go controller via
-   # cdi.WithCDIDevices, the C controller via its JSON-only CDI scanner), so
-   # generate a JSON spec into /var/run/cdi, the directory bind-mounted into
-   # the controller container (strimserver.service). A copy is also kept in
-   # /etc/cdi for host-side tooling. The default runtime is deliberately left
-   # unchanged (behavior-preserving; no --set-as-default).
-   printf "generating the CDI device spec for the controllers...\n"
-   "$SUDO" mkdir -p /var/run/cdi /etc/cdi
-   # Remove stale YAML (and any old JSON) from the dynamic dir first: the Go
-   # CDI cache hard-fails when the same device appears in both nvidia.yaml and
-   # nvidia.json in the same directory ("unresolvable CDI devices"). We ship
-   # JSON only (canonical CDI format; both the C and Go controllers read it).
-   "$SUDO" rm -f /var/run/cdi/nvidia.yaml /var/run/cdi/nvidia.yml /var/run/cdi/nvidia.json
-   "$SUDO" nvidia-ctk cdi generate --format=json --output=/var/run/cdi/nvidia.json
-   # Same hygiene for the /etc/cdi copy: a stale YAML beside the JSON we copy
-   # would be a same-dir duplicate conflict for host-side Go CDI tooling.
-   "$SUDO" rm -f /etc/cdi/nvidia.yaml /etc/cdi/nvidia.yml
-   "$SUDO" cp /var/run/cdi/nvidia.json /etc/cdi/nvidia.json
-   "$SUDO" systemctl enable --now nvidia-persistenced
 fi
+
+# v2 injects the GPU via CDI on BOTH architectures: strimserver.service runs
+# `ctr run --device nvidia.com/gpu=0`, so an arm64 host needs the same JSON
+# spec an amd64 host does (D24). Without it the arm64 service dies at ctr run
+# with an unresolvable CDI device. The default runtime stays plain runc; no
+# --set-as-default is applied.
+printf "generating the CDI device spec (%s)...\n" "$ARCH"
+"$SUDO" mkdir -p /var/run/cdi /etc/cdi
+# Remove stale YAML (and any old JSON) from the dynamic dir first: the CDI
+# cache hard-fails when the same device appears in both nvidia.yaml and
+# nvidia.json in the same directory ("unresolvable CDI devices"). We ship
+# JSON only (canonical CDI format).
+"$SUDO" rm -f /var/run/cdi/nvidia.yaml /var/run/cdi/nvidia.yml /var/run/cdi/nvidia.json
+"$SUDO" timeout -k 5 60 nvidia-ctk cdi generate --format=json --output=/var/run/cdi/nvidia.json
+# Same hygiene for the /etc/cdi copy: a stale YAML beside the JSON we copy
+# would be a same-dir duplicate conflict for host-side CDI tooling.
+"$SUDO" rm -f /etc/cdi/nvidia.yaml /etc/cdi/nvidia.yml
+"$SUDO" cp /var/run/cdi/nvidia.json /etc/cdi/nvidia.json
+"$SUDO" systemctl enable --now nvidia-persistenced
 printf "NVIDIA runtime wiring done!\n"
 
 # --- NVENC userspace check (arm64 only; amd64 behavior unchanged) --------------

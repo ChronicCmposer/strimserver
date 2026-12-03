@@ -1,0 +1,32 @@
+# Build overlay for the anyhow crate archive fetched from crates.io.
+# anyhow's build.rs probes the compiler for generic-member-access/backtrace
+# support. On the pinned Rust 1.92 stable the probe fails and the script sets
+# only `std_backtrace`; this overlay sets it explicitly and skips the probe.
+# The crate's own edition is 2018; the feature set mirrors default (`std`).
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "anyhow",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["std"],
+    crate_name = "anyhow",
+    crate_root = "src/lib.rs",
+    edition = "2018",
+    rustc_flags = [
+        "--cfg=std_backtrace",
+        "--check-cfg=cfg(anyhow_build_probe)",
+        "--check-cfg=cfg(anyhow_nightly_testing)",
+        "--check-cfg=cfg(anyhow_no_clippy_format_args)",
+        "--check-cfg=cfg(anyhow_no_core_error)",
+        "--check-cfg=cfg(anyhow_no_core_unwind_safe)",
+        "--check-cfg=cfg(anyhow_no_fmt_arguments_as_str)",
+        "--check-cfg=cfg(anyhow_no_ptr_addr_of)",
+        "--check-cfg=cfg(anyhow_no_unsafe_op_in_unsafe_fn_lint)",
+        "--check-cfg=cfg(error_generic_member_access)",
+        "--check-cfg=cfg(std_backtrace)",
+        "--check-cfg=cfg(feature,values(\"backtrace\",\"default\",\"std\"))",
+    ],
+    version = "{{version}}",
+)

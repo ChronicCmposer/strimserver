@@ -1,0 +1,37 @@
+# Build overlay for the standalone crates.io serde_core archive. serde_core is
+# the trait-definition half of the serde workspace; it has no serde dependency.
+# Its build.rs emits the private.rs module (committed as overlays/private.rs)
+# and probes compiler cfgs; the source patch redirects the include! at the
+# overlay, and the cfg flags build.rs would emit are passed explicitly below.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# 'version' feeds CARGO_PKG_VERSION_PATCH so the __private<patch> module name
+# matches serde_derive's emitted identifiers.
+rust_library(
+    name = "serde_core",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = [
+        "std",
+        "result",
+    ],
+    crate_name = "serde_core",
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs)",
+        "--check-cfg=cfg(feature, values(\"alloc\",\"derive\",\"rc\",\"result\",\"std\",\"unstable\"))",
+        "--check-cfg=cfg(if_docsrs_then_no_serde_core)",
+        "--check-cfg=cfg(no_core_cstr)",
+        "--check-cfg=cfg(no_core_error)",
+        "--check-cfg=cfg(no_core_net)",
+        "--check-cfg=cfg(no_core_num_saturating)",
+        "--check-cfg=cfg(no_diagnostic_namespace)",
+        "--check-cfg=cfg(no_serde_derive)",
+        "--check-cfg=cfg(no_std_atomic)",
+        "--check-cfg=cfg(no_std_atomic64)",
+        "--check-cfg=cfg(no_target_has_atomic)",
+    ],
+    version = "{{version}}",
+)

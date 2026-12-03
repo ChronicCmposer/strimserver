@@ -230,6 +230,29 @@ Resources:
             Condition:
               StringEquals:
                 ec2:ResourceTag/Project: !Ref ProjectName
+          # Read-only account inventory used by operator tooling. Each entry is
+          # a read-only List/Get API; scope is as tight as AWS permits:
+          #   - ListRoles is evaluated against a role ARN, so role/* covers the
+          #     account's roles (including the /aws-service-role/ path).
+          #   - DescribeLogGroups has no resource types, so "*" is required;
+          #     aws:RequestedRegion bounds it to the deploy region.
+          #   - GetServiceQuota is resource-scoped to the EC2 G/VT vCPU quota
+          #     (L-DB2E81BA) consumed by the GPU instance.
+          - Sid: RoleInventoryRead
+            Effect: Allow
+            Action: iam:ListRoles
+            Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/*
+          - Sid: LogGroupInventoryRead
+            Effect: Allow
+            Action: logs:DescribeLogGroups
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+          - Sid: ServiceQuotaRead
+            Effect: Allow
+            Action: servicequotas:GetServiceQuota
+            Resource: !Sub arn:aws:servicequotas:${AWS::Region}:${AWS::AccountId}:ec2/L-DB2E81BA
           - Sid: ArtifactBucketList
             Effect: Allow
             Action: s3:ListBucket

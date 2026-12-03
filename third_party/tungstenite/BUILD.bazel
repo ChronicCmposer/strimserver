@@ -1,0 +1,12 @@
+# In-repo alias for the vendored tungstenite crate. The rlib is built by BUILD.tungstenite
+# inside the fetched @tungstenite repository; this package re-exports it under a
+# stable label and exports the build overlay used by MODULE.bazel. No upstream
+# source is committed here.
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUILD.tungstenite"])
+
+alias(
+    name = "tungstenite",
+    actual = "@tungstenite//:tungstenite",
+)

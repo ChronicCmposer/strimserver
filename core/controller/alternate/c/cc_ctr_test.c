@@ -259,7 +259,7 @@ static int local_checks(void) {
       spec.value.len = (uint32_t)strlen(spec_json);
       rt.name = (char *)"io.containerd.runc.v2";
       ctr.id = (char *)"ccctr-rt";
-      ctr.image = (char *)"docker.io/library/busybox:latest";
+      ctr.image = (char *)"busybox:latest";
       ctr.runtime = &rt;
       ctr.spec = &spec;
       ctr.snapshotter = (char *)"overlayfs";
@@ -278,7 +278,7 @@ static int local_checks(void) {
       } else {
         int inner = strcmp(dec->container->id, "ccctr-rt") == 0 &&
                     strcmp(dec->container->image,
-                           "docker.io/library/busybox:latest") == 0 &&
+                           "busybox:latest") == 0 &&
                     strcmp(dec->container->runtime->name,
                            "io.containerd.runc.v2") == 0 &&
                     strcmp(dec->container->snapshotter, "overlayfs") == 0 &&
@@ -711,7 +711,7 @@ static int live_block(const char *sock_path, const char *namespace_) {
       report("live container create", 0, "spec build failed");
       stages_ok = 0;
     } else {
-      rc = cc_ctr_create_container(h, ctr_id, "docker.io/library/busybox:latest",
+      rc = cc_ctr_create_container(h, ctr_id, "busybox:latest",
                                    NULL, "", NULL, (const uint8_t *)spec_json,
                                    (uint32_t)rc);
       if (rc != CC_GRPC_STATUS_OK) {

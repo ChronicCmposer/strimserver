@@ -234,6 +234,13 @@ func matchesCategory(category string) func(common.Dependency) bool {
 	}
 }
 
+// matchesCratesArchive selects the Rust crates vendored from
+// third_party/rust/pins.json: their Source is a static.crates.io archive URL.
+func matchesCratesArchive(dep common.Dependency) bool {
+	return dep.Category == common.CategoryToolBinary &&
+		strings.Contains(dep.Source, "static.crates.io/crates/")
+}
+
 // matchesGitOverrideModule selects the bazel-module dependencies a
 // git_override redirected to a GitHub remote (the extractor stamps the
 // remote into Source), so they resolve against the remote's tags instead of

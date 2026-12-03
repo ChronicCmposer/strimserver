@@ -1,0 +1,27 @@
+# Build overlay for the standalone crates.io serde_derive archive, the custom
+# derive proc-macro behind serde. It emits __private<patch> identifiers from
+# CARGO_PKG_VERSION_PATCH, so 'version' must be the serde workspace version to
+# match serde/serde_core's overlays. No build script runs.
+load("@rules_rs//rs:rust_proc_macro.bzl", "rust_proc_macro")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_proc_macro(
+    name = "serde_derive",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "serde_derive",
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    rustc_flags = [
+        "--check-cfg=cfg(check_cfg)",
+        "--check-cfg=cfg(feature, values(\"deserialize_in_place\"))",
+        "--check-cfg=cfg(test)",
+    ],
+    version = "{{version}}",
+    deps = [
+        "@proc_macro2//:proc_macro2",
+        "@quote//:quote",
+        "@syn3//:syn",
+        "@unicode_ident//:unicode_ident",
+    ],
+)

@@ -1,0 +1,29 @@
+# Build overlay for thiserror fetched from crates.io. thiserror is the
+# facade crate; the #[derive(Error)] proc macro lives in thiserror-impl,
+# vendored as its own archive (@thiserror_impl) from the same release.
+# thiserror's build.rs writes $OUT_DIR/private.rs and probes the compiler for
+# backtrace / generic-member-access support. The repo rule applies
+# patches/thiserror_private_include.patch to include the committed
+# overlays/private.rs (whose version-patch token rust_crate.bzl renders)
+# instead, and this overlay declares the probe cfgs explicitly, so no build
+# script runs under Bazel.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "thiserror",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["std"],
+    crate_name = "thiserror",
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    rustc_flags = [
+        "--check-cfg=cfg(thiserror_no_backtrace_type)",
+        "--check-cfg=cfg(thiserror_nightly_testing)",
+        "--check-cfg=cfg(error_generic_member_access)",
+        "--check-cfg=cfg(feature,values(\"default\",\"std\"))",
+    ],
+    version = "{{version}}",
+    deps = ["@thiserror_impl//:thiserror_impl"],
+)

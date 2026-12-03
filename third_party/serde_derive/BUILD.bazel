@@ -1,0 +1,11 @@
+# In-repo package for the serde_derive proc-macro. The rust_proc_macro is built
+# by BUILD.serde_derive inside the fetched @serde_derive crates.io repository;
+# this package exposes the stable alias and the reviewable build overlay.
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUILD.serde_derive"])
+
+alias(
+    name = "serde_derive",
+    actual = "@serde_derive//:serde_derive",
+)

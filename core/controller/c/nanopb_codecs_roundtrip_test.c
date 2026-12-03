@@ -87,7 +87,7 @@ static void test_container_roundtrip(void) {
 
     /* Plain string fields. */
     msg.id = "ctr-1";
-    msg.image = "docker.io/library/alpine:latest";
+    msg.image = "alpine:latest";
     msg.snapshotter = "overlayfs";
     msg.snapshot_key = "snap-1";
     msg.sandbox = "sbx-0";
@@ -122,7 +122,7 @@ static void test_container_roundtrip(void) {
     /* Compare every field. */
     CHECK(dec.id != NULL && strcmp(dec.id, "ctr-1") == 0);
     CHECK(dec.image != NULL &&
-          strcmp(dec.image, "docker.io/library/alpine:latest") == 0);
+          strcmp(dec.image, "alpine:latest") == 0);
     CHECK(dec.snapshotter != NULL && strcmp(dec.snapshotter, "overlayfs") == 0);
     CHECK(dec.snapshot_key != NULL && strcmp(dec.snapshot_key, "snap-1") == 0);
     CHECK(dec.sandbox != NULL && strcmp(dec.sandbox, "sbx-0") == 0);

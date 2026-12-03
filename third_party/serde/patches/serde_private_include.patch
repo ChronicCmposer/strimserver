@@ -1,0 +1,11 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -257,7 +257,7 @@
+         #[doc(hidden)]
+         mod private;
+ 
+-        include!(concat!(env!("OUT_DIR"), "/private.rs"));
++        include!("private_build.rs");
+     };
+ }
+ 

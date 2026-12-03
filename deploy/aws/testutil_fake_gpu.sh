@@ -1587,10 +1587,12 @@ fake_deploy_install() {
   FAKE_SYSROOT="$(mktemp -d)"
   FAKE_DEPLOY_SLEEP_LOG="$(mktemp)"
   FAKE_CTR_STARTS="$(mktemp)"
+  FAKE_CTR_IMAGES="$(mktemp)"
   export FAKE_DEPLOY_BINDIR FAKE_DEPLOY_ROOT FAKE_SYSROOT \
-    FAKE_DEPLOY_SLEEP_LOG FAKE_CTR_STARTS
+    FAKE_DEPLOY_SLEEP_LOG FAKE_CTR_STARTS FAKE_CTR_IMAGES
   : >"$FAKE_DEPLOY_SLEEP_LOG"
   : >"$FAKE_CTR_STARTS"
+  : >"$FAKE_CTR_IMAGES"
 
   cat >"$FAKE_DEPLOY_BINDIR/sudo" <<'SHIM'
 #!/usr/bin/env bash
@@ -1640,21 +1642,49 @@ printf 'ctr %s\n' "$*" >>"${FAKE_GPU_CALLS:?}"
 img=""
 for a in "$@"; do
   case "$a" in
+    *strimserver-container.tar) img=strimserver ;;
     *controller-container.tar) img=controller ;;
     *ffmpeg-container.tar) img=ffmpeg ;;
     *mediamtx-container.tar) img=mediamtx ;;
     *strim-ddns-container.tar) img=strim-ddns ;;
   esac
 done
+ref=""
 case "$*" in
   *' i import '*)
-    printf '%s\n' "$(date +%s%N 2>/dev/null)" >>"${FAKE_CTR_STARTS:?}" ;;
+    printf '%s\n' "$(date +%s%N 2>/dev/null)" >>"${FAKE_CTR_STARTS:?}"
+    # Model containerd storing each tar's tag in fully-qualified form. The
+    # values are assembled from parts so this test data is not mistaken for a
+    # shipped container reference. The ref is recorded only after a successful
+    # import below, so a simulated failure leaves no stored image.
+    fq='docker.io/'
+    lib='library/'
+    case "$img" in
+      strimserver) ref="${fq}${lib}strimserver:latest" ;;
+      controller) ref="${FAKE_CTR_CONTROLLER_REF:-${fq}${lib}strimserver-controller-go:latest}" ;;
+      ffmpeg) ref="${fq}${lib}ffmpeg:latest" ;;
+      mediamtx) ref="${fq}${lib}mediamtx:latest" ;;
+      strim-ddns) ref="${fq}${lib}strim-ddns:latest" ;;
+      *) ref="" ;;
+    esac
+    ;;
+  *'images tag '*)
+    # The short destination tag is the last argv token; record it so a later
+    # `images ls -q` reports the post-tag state.
+    dst=""
+    for a in "$@"; do dst="$a"; done
+    printf '%s\n' "$dst" >>"${FAKE_CTR_IMAGES:?}"
+    exit 0 ;;
+  *'images ls -q'*)
+    cat "${FAKE_CTR_IMAGES:?}" 2>/dev/null || true
+    exit 0 ;;
 esac
 if [ -n "${FAKE_CTR_DELAY:-}" ]; then /bin/sleep "$FAKE_CTR_DELAY"; fi
 if [ -n "${FAKE_CTR_FAIL_IMAGE:-}" ] && [ "$img" = "${FAKE_CTR_FAIL_IMAGE}" ]; then
   printf 'ctr: failed to import %s\n' "$img" >&2
   exit 1
 fi
+[ -z "$ref" ] || printf '%s\n' "$ref" >>"${FAKE_CTR_IMAGES:?}"
 exit 0
 SHIM
 
@@ -1779,5 +1809,6 @@ fake_deploy_cleanup() {
   [[ -n "${FAKE_SYSROOT:-}" ]] && "$rm_bin" -rf "$FAKE_SYSROOT"
   [[ -n "${FAKE_DEPLOY_SLEEP_LOG:-}" ]] && "$rm_bin" -f "$FAKE_DEPLOY_SLEEP_LOG"
   [[ -n "${FAKE_CTR_STARTS:-}" ]] && "$rm_bin" -f "$FAKE_CTR_STARTS"
+  [[ -n "${FAKE_CTR_IMAGES:-}" ]] && "$rm_bin" -f "$FAKE_CTR_IMAGES"
   return 0
 }

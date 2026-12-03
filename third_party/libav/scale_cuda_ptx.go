@@ -20,13 +20,6 @@ import (
 	"strings"
 )
 
-const (
-	ptxArraySymbol  = "unsigned char vf_scale_cuda_ptx[]"
-	ptxDataSymbol   = "const unsigned char ff_vf_scale_cuda_ptx_data[]"
-	ptxLengthSymbol = "uint32_t vf_scale_cuda_ptxLength = "
-	ptxLenSymbol    = "const unsigned int ff_vf_scale_cuda_ptx_len = "
-)
-
 type options struct {
 	nvcc             string
 	bin2c            string
@@ -70,17 +63,18 @@ func run(argv []string) error {
 	}
 	defer os.RemoveAll(scratch)
 
-	ptxPath := filepath.Join(scratch, "vf_scale_cuda.ptx")
+	base := strings.TrimSuffix(filepath.Base(opts.source), ".cu")
+	ptxPath := filepath.Join(scratch, base+".ptx")
 	if err := runNvcc(opts, ptxPath, scratch); err != nil {
 		return err
 	}
 
-	raw, err := runBin2c(opts, ptxPath, scratch)
+	raw, err := runBin2c(opts, base+"_ptx", ptxPath, scratch)
 	if err != nil {
 		return err
 	}
 
-	rewritten, err := rewriteSymbols(raw)
+	rewritten, err := rewriteSymbols(raw, base)
 	if err != nil {
 		return err
 	}
@@ -203,8 +197,8 @@ func nvccEnv(opts options, scratch string) []string {
 
 // runBin2c returns bin2c's stdout, which is the generated C source. stderr must
 // never enter the artifact, so it is captured only to enrich a failure message.
-func runBin2c(opts options, ptxPath, scratch string) ([]byte, error) {
-	cmd := exec.Command(opts.bin2c, "-n", "vf_scale_cuda_ptx", "-l", ptxPath)
+func runBin2c(opts options, name, ptxPath, scratch string) ([]byte, error) {
+	cmd := exec.Command(opts.bin2c, "-n", name, "-l", ptxPath)
 	cmd.Env = actionEnv(scratch, "PATH="+filepath.Dir(opts.bin2c))
 	output, err := cmd.Output()
 	if err != nil {
@@ -220,15 +214,19 @@ func runBin2c(opts options, ptxPath, scratch string) ([]byte, error) {
 	return output, nil
 }
 
-func rewriteSymbols(raw []byte) ([]byte, error) {
+func rewriteSymbols(raw []byte, base string) ([]byte, error) {
+	arraySymbol := "unsigned char " + base + "_ptx[]"
+	lengthSymbol := "uint32_t " + base + "_ptxLength = "
+	dataSymbol := "const unsigned char ff_" + base + "_ptx_data[]"
+	lenSymbol := "const unsigned int ff_" + base + "_ptx_len = "
 	text := string(raw)
-	if !strings.Contains(text, ptxArraySymbol) {
-		return nil, fmt.Errorf("bin2c output is missing %q", ptxArraySymbol)
+	if !strings.Contains(text, arraySymbol) {
+		return nil, fmt.Errorf("bin2c output is missing %q", arraySymbol)
 	}
-	if !strings.Contains(text, ptxLengthSymbol) {
-		return nil, fmt.Errorf("bin2c output is missing %q", ptxLengthSymbol)
+	if !strings.Contains(text, lengthSymbol) {
+		return nil, fmt.Errorf("bin2c output is missing %q", lengthSymbol)
 	}
-	text = strings.Replace(text, ptxArraySymbol, ptxDataSymbol, 1)
-	text = strings.Replace(text, ptxLengthSymbol, ptxLenSymbol, 1)
+	text = strings.Replace(text, arraySymbol, dataSymbol, 1)
+	text = strings.Replace(text, lengthSymbol, lenSymbol, 1)
 	return []byte(text), nil
 }

@@ -3,75 +3,73 @@
 `strimserver` is a GPU-accelerated live-stream relay and
 transcoding appliance for running a cloud-side streaming
 endpoint. It accepts an encrypted SRT contribution feed,
-routes it through MediaMTX, normalizes video/audio timing
-and format with FFmpeg, records the normalized stream, and
-publishes a Twitch-compatible RTMP egress stream.
+demuxes the MPEG-TS input, decodes HEVC on the GPU, scales and
+re-times the video, encodes H.264/AAC, and publishes a
+Twitch-compatible RTMP egress stream.
 
-A small Go **controller** (`strimserver-controller`)
-orchestrates the whole pipeline. Rather than baking
-everything into one container, the controller drives the
-containerd API directly to create, start, stop, and
-supervise the individual pipeline stages, reconciling their
-actual state toward a desired state and exposing an
-HTTP/WebSocket API for status and control.
+The whole pipeline runs in a single Rust binary,
+`strimserver` (`core/v2`). It listens for the SRT
+contribution feed, demuxes the MPEG-TS input, decodes HEVC
+on CUDA, scales and re-times to 60 fps, encodes H.264/AAC,
+and muxes FLV over RTMP to Twitch — all in-process, with no
+MediaMTX, no RTSP loopback, no shell transcode stage, and no
+separate controller process. The binary exposes the same
+HTTP/WebSocket control surface the Stream Deck plugin
+already uses, plus a Prometheus `/metrics` endpoint and a
+structured `health` object.
 
 The project is designed around a local encoder plus an AWS
 GPU instance. A local OBS/FFmpeg workflow sends MPEG-TS over
-SRT to the EC2 host; the EC2 host uses NVIDIA
-CUDA/NVENC/NVDEC to normalize the input into low-latency
-HEVC Main10, scale it to an egress resolution, encode
-H.264/AAC, and forward the result to Twitch. Deployment
-scripts package the container images, configuration,
-transcode scripts, systemd service, and offline fallback
-media into a deployment bundle that can be attached to a
-GitHub release, uploaded to S3, or used directly as a local
-file.
+SRT to the EC2 host; the host uses NVIDIA
+CUDA/NVENC/NVDEC to decode, scale, and re-encode the input
+into H.264/AAC and forwards the result to Twitch. Deployment
+scripts package one OCI image, the configuration, the
+systemd unit, and a baked-in offline fallback clip into a
+deployment bundle that can be attached to a GitHub release,
+uploaded to S3, or used directly as a local file.
 
 ## Architecture
 
-> **strimserver depends directly on
-> [containerd](https://github.com/containerd/containerd).**
-> There is no Docker, Kubernetes, or higher-level orchestrator
-> in the loop. The controller links the `containerd/v2` client
-> library and drives the containerd API directly to create,
-> snapshot, start, stop, and supervise stage containers.
-> containerd is a hard requirement on the EC2 runtime host,
-> which the controller drives directly. Every OCI image is
-> assembled by Bazel (`rules_oci`) from pinned inputs.
+> **strimserver depends on [containerd](https://github.com/containerd/containerd)
+> only to run its single OCI image.** There is no Docker,
+> Kubernetes, or higher-level orchestrator in the loop, and
+> there are no per-stage containers to reconcile. The pinned
+> `debian:trixie-slim`-based `strimserver:latest` image is
+> assembled by Bazel (`rules_oci`) from pinned inputs and
+> imported with `ctr`.
 
-The runtime is split across three independent OCI images,
-all managed by the controller:
+v2 runs the entire pipeline in one process, `strimserver`:
 
-| Image | Source target | Role |
-| --- | --- | --- |
-| `strimserver-controller-go:latest` | `core/controller/BUILD.bazel` (rules_oci from `debian:trixie` snapshot apt packages via the `@trixie` apt extension in `MODULE.bazel`) | Go control plane: drives containerd, reconciles stages, serves the HTTP/WebSocket API |
-| `mediamtx:latest` | `core/BUILD.bazel` (rules_oci from `@mediamtx_dist` + the static musl `/entrypoint` binary) | MediaMTX media server: SRT ingest, RTSP routing, Unix MPEG-TS source, recording |
-| `ffmpeg:latest` | `core/BUILD.bazel` (rules_oci from the pinned `@ffmpeg_dist` S3 artifact, `s3_http_archive`) | FFmpeg + NVIDIA HW accel; the same image backs both ffmpeg stages |
+```
+SRT publish (streamid publish:ingress0)
+  → MPEG-TS demux (libavformat)
+  → HEVC decode (hevc_cuvid / CUDA)
+  → scale_cuda + fps=60 + setpts
+  → H.264 NVENC (h264_nvenc)
+  → AAC (libfdk_aac; silence when the source has no audio)
+  → FLV over RTMP to Twitch
+```
 
-Each bundle carries exactly one controller image — the Go default
-`strimserver-controller-go:latest`, or `strimserver-controller-c:latest` in the
-C bundles — alongside the `ffmpeg` and `mediamtx` images.
+A live publisher outranks the baked offline clip. With no
+publisher, egress start still succeeds and streams the offline
+"be right back" clip; a publisher taking over preempts it, and
+publisher loss restores it without stopping egress.
 
-The controller supervises **three pipeline stages**, each a
-container whose desired/actual state it reconciles:
+The single image contains only `/usr/local/bin/strimserver`
+(statically linked libav/libsrt, dynamic glibc) and the baked
+`/video-files/strimserver-offline-2160p60.mp4`. It has no
+shell, no `ffmpeg` binary, no MediaMTX, and no controller.
+NVIDIA driver libraries and the GPU are injected at runtime via
+CDI (`nvidia.com/gpu`); they are not baked into the image.
 
-- `mediamtx` — the MediaMTX server (the `ffmpeg` image is *not* used here).
-- `normalize` — the `ffmpeg` image running `transcode.sh normalize`.
-- `scale_and_egress` — the `ffmpeg` image running `transcode.sh scale_and_egress`.
-
-The media-plane images are built `FROM scratch`. The ffmpeg
-image ships busybox plus a minimal set of copied shared
-libraries; the mediamtx image is fully static — the
-mediamtx binary and a static musl C `/entrypoint` binary,
-with no busybox, glibc (loader, libc set, or nsswitch.conf),
-nice, envsubst, or CA certs. Debian and the CUDA toolchain
-appear only in intermediate build stages. NVIDIA driver
-libraries and the GPU are injected into the ffmpeg stages at
-runtime via CDI (`nvidia.com/gpu`), not baked into the image.
+The six deployment bundle names (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar`)
+are retained during the migration so the on-box `deploy.sh` is shared, but
+every v2 bundle carries the same `strimserver-container.tar` image regardless
+of its `CONTROLLER_VARIANT` label.
 
 ### NVIDIA GPU access via CDI
 
-The ffmpeg images deliberately ship **without** any NVIDIA
+The `strimserver` image deliberately ships **without** any NVIDIA
 driver libraries. Instead, the GPU is attached at
 container-creation time using the **Container Device
 Interface (CDI)** — a runtime-agnostic specification
@@ -81,8 +79,8 @@ describe, in a JSON/YAML spec under `/etc/cdi` or
 libraries/sonames, and environment edits a container needs
 in order to use a device. The NVIDIA container toolkit
 generates that spec from the host's installed driver, and
-containerd applies it when the controller requests
-`nvidia.com/gpu=0`. This keeps the image
+containerd applies it when the systemd unit passes
+`--device nvidia.com/gpu=0`. This keeps the image
 driver-version-agnostic, smaller, and decoupled from
 whatever driver the DLAMI happens to ship. For more on CDI,
 see the specification at
@@ -126,31 +124,52 @@ to verify the stage before any drain or install; exporting it locally before
 `setup_strimserver` is not forwarded. See `deploy/aws/README.md` §1.1
 (*Staged-version validation* and *Staging directory access*) and §6 (*Rollback*).
 
-### Controller API and behavior
+### Control API and behavior
 
-The controller listens on `CONTROLLER_HTTP_PORT` (default
-`4000`) and exposes:
+The binary listens on `CONTROLLER_HTTP_PORT` (default `4000`,
+bound to `CONTROLLER_BIND_ADDR`, default `0.0.0.0`) and exposes
+the plugin-compatible wire contract:
 
-- `POST /event` — path-readiness events
-  (`ingress0`/`normalized` becoming `ready`/`not-ready`),
-  posted by MediaMTX hooks through the `notify` binary.
-- `POST /control` — start/stop commands for controllable
-  components (currently `egress`), plus `timer` `arm`/`clear`
-  commands and an optional `durationSec` on egress `start`
-  (see *Egress stream timer* below).
-- `GET /status` — current paths, per-stage desired/actual
-  state, and the egress `timer` object as JSON.
-- `GET /subscribe` — WebSocket stream of controller status,
-  including the `timer` object, consumed by the Stream Deck
-  plugin.
-- `GET /healthz` — liveness probe.
+- `POST /event` — legacy path-readiness events
+  (`ingress0`/`normalized` becoming `ready`/`not-ready`). v2
+  logs them and returns `200 {"accepted":true}`, but they are
+  non-authoritative: the SRT listener owns `ingress0`
+  readiness.
+- `POST /control` — `egress` `start`/`stop` and `timer`
+  `arm`/`clear`, with an optional `durationSec` on egress
+  `start` (see *Egress stream timer* below). Success is `204`
+  with an empty body.
+- `GET /status` — the frozen legacy `paths`/`stages`/`timer`
+  shape plus additive fields (see below).
+- `GET /subscribe` — WebSocket stream of the same status,
+  consumed by the Stream Deck plugin.
+- `GET /healthz` — readiness probe: `200 ok\n` only once the
+  GPU, NVENC/CUVID, SRT bind, control listener, and supervisor
+  gates pass; otherwise `503` with a JSON
+  `{"status","reason","detail"}` body.
+- `GET /metrics` — Prometheus text metrics.
 
-Internally the controller serializes all state changes
-through a single actions channel, learns actual stage state
-from containerd `TaskStart`/`TaskExit` events, runs a
-periodic reconcile ticker, re-issues stage operations that
-exceed an in-flight timeout, and tears down running stages
-gracefully on shutdown.
+Every response carries `X-Strimserver-Version` and
+`X-Strimserver-Commit`.
+
+`/status` keeps the legacy three top-level keys and their value
+domains, so an unmodified Stream Deck plugin keeps working. In
+v2 the legacy `mediamtx`, `normalize`, and `scale_and_egress`
+stages are always `stopped` (those processes no longer exist),
+and the live stage is `single_stage_egress`. Additive fields on
+`single_stage_egress` are `restartCount`, `lastError`,
+`lastExit`, `droppedFrames`, and `reconnectCount`; a top-level
+`health` object carries `{status, supervisor, gpu, srt,
+control, reason}`. Readers ignore unknown keys, so the additions
+are backward compatible.
+
+Internally, blocking OS threads run the SRT listener, the
+libav demux/decode/filter/encode/mux pipeline, the HTTP/WS
+connections, and a single-writer control/supervisor core. A
+bounded command channel serializes control changes; a periodic
+reconcile tick (5 s by default) evaluates the timer and
+converges desired/actual state. Shutdown drains the pipeline in
+order, bounded by `STAGE_STOP_TIMEOUT`.
 
 #### Egress stream timer
 
@@ -203,84 +222,61 @@ startup error. With a positive value the controller starts
 start re-arms the default. `timer.clear` suppresses that
 re-arm for the current run until an explicit `arm`, an
 explicit egress `start`, or a manual egress stop. The value is
-read at controller start only, so editing `strimserver.env`
+read at process startup only, so editing `strimserver.env`
 mid-stream has no effect — use the API.
 
 Expiry is checked once per reconcile tick (5 s by default), so
 egress is stopped within one reconcile interval plus the
-stage stop duration. Twitch may take additional time to show
-the channel offline.
+pipeline drain. Twitch may take additional time to show the
+channel offline.
 
-Defense in depth: when egress starts with a known target, the
-controller writes the effective remaining seconds to
-`/tmp/strimserver-egress-timeout`, and `transcode.sh` passes
-that to ffmpeg as `-t`. The backstop has limits — it bounds
-media duration, not wall-clock time, so a stalled input can
-overrun; a mid-stream `arm` does not update an already-running
-ffmpeg (the controller stops it instead); and it relies on the
-host `/tmp` bind mount shared by the controller and ffmpeg
-containers (a startup warning is logged if the path is not
-writable). While the controller is alive, its timer is
-authoritative.
+The timer deadline is enforced by the process itself. There is
+no `/tmp/strimserver-egress-timeout` file and no ffmpeg `-t`
+backstop: v2 has no separate ffmpeg stage and no shared `/tmp`
+dependency. The timer commits the stop and the supervisor
+drains the in-process pipeline.
 
-Compatibility is additive: an older controller ignores the
-extra `timer` field, and the current plugin treats a missing
-`timer` as `idle`.
+Compatibility is additive: an older client ignores the extra
+`timer` field, and the current plugin treats a missing `timer`
+as `idle`.
 
 ## Features and capabilities
 
 - Encrypted SRT ingest on a configurable port, defaulting to
-  `9000`.
-- MediaMTX-based stream routing with separate `ingress0` and
-  `normalized` paths.
-- RTSP readback inside the media plane for FFmpeg
-  processing, defaulting to port `8554`.
-- Always-available fallback playback for `ingress0` using
-  `strimserver-offline-2160p60.mp4` when the live source is
-  not ready.
-- Controller-managed, three-stage pipeline with
-  desired/actual reconciliation:
-  - `normalize`: reads `ingress0`, forces 60 fps constant
-    frame-rate timing, uploads frames to CUDA, encodes HEVC
-    Main10 with `hevc_nvenc`, resamples audio to 48 kHz
-    stereo, and writes MPEG-TS to a Unix socket.
-  - `scale_and_egress`: reads `normalized`, decodes HEVC on
-    CUDA, scales to the configured output height, encodes
-    H.264 with `h264_nvenc`, encodes AAC audio with
-    `libfdk_aac`, and pushes RTMP/FLV to Twitch.
-- HTTP/WebSocket control surface for live status and manual
-  egress start/stop, including a `/healthz` endpoint and
+  `9000`, requiring stream ID `publish:ingress0` and the
+  negotiated passphrase.
+- In-process single-stage pipeline: MPEG-TS demux, HEVC decode
+  on CUDA (`hevc_cuvid`), `scale_cuda` + `fps=60` + `setpts`,
+  H.264 encode (`h264_nvenc`), AAC encode (`libfdk_aac`), and
+  FLV over RTMP to Twitch.
+- Always-available fallback playback from the baked
+  `strimserver-offline-2160p60.mp4` while no live publisher is
+  present. A live publisher preempts it; publisher loss
+  restores it without stopping egress.
+- HTTP/WebSocket control surface for live status, manual egress
+  start/stop, `/healthz` readiness, `/metrics`, and legacy
   path-readiness eventing.
 - Stream Deck plugin providing a "Toggle Egress" button
-  backed by the controller's status stream.
-- Optional bounded egress: a controller-owned timer stops the
-  egress stage at a target duration set through `/control` or
-  `STREAM_TARGET_DURATION`, with an in-container ffmpeg `-t`
-  backstop and a Stream Deck countdown warning.
-- Low-latency FFmpeg settings, including small probe/analyze
-  windows, no B-frames, NVENC ultra-low-latency tuning,
-  constant bitrate control, direct I/O flags, and short
-  GOPs.
-- Configurable normalized and egress video bitrate, maxrate,
-  minrate, buffer size, audio bitrate, output height, Twitch
-  ingest server, and Twitch stream key.
+  backed by the status stream.
+- Optional bounded egress: an in-process timer stops egress at
+  a target duration set through `/control` or
+  `STREAM_TARGET_DURATION`, with a Stream Deck countdown
+  warning. The deadline is enforced in-process; there is no
+  `/tmp` backstop file.
+- Low-latency encode profile: constant bitrate (`cbr`), high
+  profile, NVENC `p7`/`hq`/`qres`, 120-frame GOP, up to 4
+  B-frames, and configurable spatial/temporal AQ.
+- Configurable egress video bitrate, maxrate, minrate, buffer
+  size, audio bitrate, output height, and NVENC overrides via
+  `EGRESS_NVENC_*`.
 - Optional Twitch bandwidth-test mode via the
   `BANDWIDTH_TEST` environment variable.
-- MPEG-TS recording of the normalized stream through
-  MediaMTX, with 10-second recording parts, one-hour
-  segments, 50 MB max part size, and no automatic deletion
-  by default.
-- Runtime configuration rendering by the static `/entrypoint`
-  binary: it renders `/mediamtx.yaml` from
-  `core/mediamtx.yaml.template` and `core/strimserver.env`,
-  applies `MEDIAMTX_NICE` via `setpriority`, and execs
-  mediamtx.
-- containerd runtime: the controller container runs with
-  host networking and `CAP_SYS_ADMIN`; the stage containers
-  it creates run with host networking, `CAP_SYS_NICE`,
-  elevated scheduling priority, GPU access via CDI (ffmpeg
-  stages), and bind-mounted config, scripts, secrets, and
-  video files.
+- No recording, no RTSP server, and no `normalized` tap; v2
+  streams the single egress path only.
+- containerd runtime: one `strimserver:latest` container with
+  host networking, `CAP_SYS_NICE`, GPU access via CDI, and
+  bind-mounted config and SRT passphrase. No `CAP_SYS_ADMIN`,
+  no containerd socket, and no host `/tmp` mount.
 - Deployment packaging through `make package` (build a
   redistributable bundle plus SHA-256 checksum locally),
   `make release` (attach the bundle and checksum to a GitHub
@@ -305,7 +301,8 @@ extra `timer` field, and the current plugin treats a missing
   optional, safety-checked override. It enforces/upgrades the host
   GPU driver to the pinned `620.70.06` floor (fail-closed, no
   reboot; see `deploy/aws/lib/nvidia.sh`), installing the systemd
-  unit, importing the OCI images into containerd, generating the
+  unit, generating the CDI device spec, importing the
+  `strimserver` OCI image into containerd, generating the
   SRT passphrase (`0600`; printed only in the final encoder command),
   and preparing
   config/log/video directories (logs `0755`/`0640` root:root). The
@@ -320,9 +317,10 @@ extra `timer` field, and the current plugin treats a missing
   1080p60, 1440p60, and 2160p60 HEVC files.
 - Optional `iperf3` bandwidth-test container and deployment
   scripts.
-- Experimental OpenSSH RPM, always bundled: built
-  out-of-band by `tools/openssh/publish.sh` and fetched
-  from the pinned `@openssh_dist` artifact.
+- Experimental OpenSSH RPM, bundled in the six
+  `{go,c,rust}-{amd64,arm64}` release tars: built out-of-band by
+  `tools/openssh/publish.sh` and fetched from the pinned
+  `@openssh_dist` / `@openssh_dist_arm64` artifacts.
 
 ## Build dependencies and versions
 
@@ -331,20 +329,22 @@ extra `timer` field, and the current plugin treats a missing
 | Component | Version / source | Where used |
 | --- | --- | --- |
 | NVIDIA CUDA redistributables | `13.5.0` (`cuda_nvcc`, `cuda_cudart`, `cuda_crt`, `libnvvm`; per-component sha256 pinned via the `redistrib_13.5.0.json` manifest) | Compile the FFmpeg artifact in `tools/ffmpeg-dist` (producer-only; not needed for a normal package build) |
-| Prebuilt FFmpeg artifact | `ffmpeg-8.1-deb20261104-cuda13.5.0-sm75-1a748fe.tar.gz` (sha256 pinned in `MODULE.bazel` via `s3_http_archive(name = "ffmpeg_dist", ...)`) | The single `ffmpeg` binary the image ships; fetched once and assembled by rules_oci |
+| Prebuilt FFmpeg artifact | `ffmpeg-8.1-deb20261104-cuda13.5.0-sm75-1a748fe.tar.gz` (sha256 pinned in `MODULE.bazel` via `s3_http_archive(name = "ffmpeg_dist", ...)`) | Legacy v1 ffmpeg image binary; v2 links the `@libav` libraries directly and ships no `ffmpeg` binary |
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg) | `8.1` at commit `1a748fe` (tip of `release/8.1`, 2026-08-28; pinned and baked into the prebuilt artifact) | Custom FFmpeg build with NVENC/NVDEC, CUDA filters, RTSP/SRT/RTMP-related muxing, and `libfdk_aac` |
 | [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | `n13.1.15.0` at commit `0a6fba9` (pinned in the artifact build) | NVIDIA codec integration for FFmpeg |
 | FFmpeg CUDA `-gencode` | `arch=compute_75,code=sm_75` (Turing / T4 class) | Baked into the prebuilt artifact; see the EC2 note below |
-| Runtime Debian snapshot | `20261104T000000Z` | The single Debian snapshot for both the prebuilt FFmpeg artifact (`DEBIAN_SNAPSHOT` in `tools/ffmpeg-dist/{build,publish}.sh`) and the scratch-image runtime debs (`@trixie` rules_distroless apt extension in `MODULE.bazel`); see FFmpeg reproducibility below |
-| Go toolchain | `go 1.27.4` (rules_go `go_sdk` from `core/controller/go.mod`) | Controller build and test targets |
-| [Bazel](https://bazel.build) | `9.3.3` (pinned in `.bazelversion`; launched via Bazelisk) | Build system for every target; downloads the pinned Go, Node.js, and other toolchains |
-| [MediaMTX](https://github.com/bluenviron/mediamtx) | `v1.21.4`, Linux amd64 release tarball (`@mediamtx_dist` http_archive) | SRT ingest, RTSP routing, Unix MPEG-TS source, recording hooks, and process hooks |
-| Vendored SRT | `1.5.7` (`@libsrt` `http_archive`, sha256 `017cd1e4…`) | Vendored for the ARM C controller's `third_party` layer (phase-3a gate); not yet linked by a `core/` target |
-| Vendored FDK AAC | `3.0.0` (`@libfdk_aac` `http_archive`, sha256 `8538ea8f…`) | Vendored for the ARM C controller's `third_party` layer (phase-3a gate); not yet linked by a `core/` target |
-| Vendored nv-codec-headers | `n13.1.15.0` (`@nv_codec_headers` `http_archive`, sha256 `2255bc74…`) | FFmpeg NVENC/NVDEC/ffnvcodec headers for the out-of-band FFmpeg build; not linked by a `core/` target |
-| Vendored libav | `1a748fe` (`@libav` commit archive, sha256 `519e42c1…`) | FFmpeg `libav*` family (avutil/avcodec/avformat/avfilter/swresample/swscale) vendored for the ARM C controller's `third_party` layer (phase-3a gate); not linked by a `core/` target |
-| `libfdk-aac` | `libfdk-aac2t64` (Debian trixie package from `@trixie`) | AAC encode support through FFmpeg (`libfdk-aac.so.2` in the ffmpeg image); distinct from the vendored `@libfdk_aac` build above |
-| busybox / `gettext-base` (`envsubst`) | Debian trixie packages from `@trixie` | Shell + tools for the scratch ffmpeg runtime image |
+| Runtime Debian snapshot | `20261104T000000Z` | The single Debian snapshot for the prebuilt FFmpeg artifact (`DEBIAN_SNAPSHOT` in `tools/ffmpeg-dist/{build,publish}.sh`) and the `strimserver:latest` runtime image (`@trixie` rules_distroless apt extension in `MODULE.bazel`); see FFmpeg reproducibility below |
+| Rust toolchain | GNU targets `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` (registered in `MODULE.bazel`) | Builds `//core/v2:strimserver` and its tests |
+| Go toolchain | `go 1.27.4` (rules_go `go_sdk` from `core/controller/go.mod`) | Legacy v1 controller build/test targets (retained for rollback) |
+| [Bazel](https://bazel.build) | `9.3.3` (pinned in `.bazelversion`; launched via Bazelisk) | Build system for every target; downloads the pinned Rust, Go, Node.js, and other toolchains |
+| [MediaMTX](https://github.com/bluenviron/mediamtx) | `v1.21.4`, Linux amd64 release tarball (`@mediamtx_dist` http_archive) | Legacy v1 image only (retained for rollback); v2 has no MediaMTX process |
+| Vendored SRT | `1.5.7` (`@libsrt` `http_archive`, sha256 `017cd1e4…`) | Linked by `//core/v2:strimserver` for the in-process SRT listener |
+| Vendored FDK AAC | `3.0.0` (`@libfdk_aac` `http_archive`, sha256 `8538ea8f…`) | Linked by `//core/v2:strimserver` for AAC encoding |
+| Vendored nv-codec-headers | `n13.1.15.0` (`@nv_codec_headers` `http_archive`, sha256 `2255bc74…`) | FFmpeg NVENC/NVDEC/ffnvcodec headers for the out-of-band FFmpeg build |
+| Vendored libav | `1a748fe` (`@libav` commit archive, sha256 `519e42c1…`) | FFmpeg `libav*` family (avutil/avcodec/avformat/avfilter/swresample/swscale) linked directly by `//core/v2:strimserver` |
+| Vendored serde | `1.0.229` (plus serde_json `1.0.154` closure; each crate is its own crates.io archive pinned in the single central `third_party/rust/pins.json` and fetched by `third_party/rust/rust_crate.bzl`, exposed through the split packages `third_party/serde`, `third_party/serde_core`, `third_party/serde_derive`, and `third_party/serde_json`) | Rust JSON/serialization rlibs for `//core/v2` |
+| `libfdk-aac` | `libfdk-aac2t64` (Debian trixie package from `@trixie`) | Legacy v1 ffmpeg image; v2 links the vendored `@libfdk_aac` build above |
+| busybox / `gettext-base` (`envsubst`) | Debian trixie packages from `@trixie` | Legacy v1 scratch ffmpeg image only |
 | iperf3 | `3.19.1-r1` `.apk` (`@iperf3_apk` http_file) on alpine `3.23.3` (digest-pinned `@alpine_linux_amd64` oci.pull) | Optional bandwidth-test image |
 | Node.js | `26.13.1` (from `tools/streamdeck-plugin/.nvmrc` via rules_nodejs `node_version_from_nvmrc`) | Stream Deck plugin build |
 | [pnpm](https://pnpm.io) | `12.23.0` (from `tools/streamdeck-plugin/package.json` `packageManager`) | Stream Deck plugin dependency install and build |
@@ -356,27 +356,34 @@ extra `timer` field, and the current plugin treats a missing
 > target (`GENCODE`) in `tools/ffmpeg-dist` when rebuilding
 > the artifact, or run on a matching instance type.
 
-> **Architecture: host-native by default, dual-arch from any
-> host.** The `strimserver` targets build for the architecture
-> of whatever host runs Bazel — amd64 on an x86_64 host, arm64
-> on an aarch64 host. Both the Go and C controller bundles are
-> produced for **amd64 and arm64 from any host**, and
-> cross-compiling needs no emulator: the Go controller
-> cross-compiles, and the C controller uses the hermetic zig
-> musl toolchains. `--config=amd64` / `--config=arm64` select
-> the zig musl toolchain for C and set the target platform. On
-> an arm64 host, for example, `--config=amd64` builds and tests
-> the amd64 artifacts; *running* amd64 test binaries
-> additionally requires `qemu-user` binfmt registered on the
-> host (an OS-level setup, not a Bazel one).
+> **Architecture: host-native by default, per-arch release
+> bundles.** The `strimserver` targets build for the
+> architecture of whatever host runs Bazel — amd64 on an x86_64
+> host, arm64 on an aarch64 host. The release bundles use a
+> per-architecture build path: the **amd64** bundles build under
+> the hermetic zig-musl `--config=amd64` transition
+> (`c_controller_transition`), because the clang/glibc
+> `amd64_sysroot` path cannot compile libav's atomics; the
+> **arm64** bundles build on the host-native glibc
+> `//tools/bazel:linux_arm64` platform (`arch_transition`).
+> There is no registered arm64 glibc C/C++ cross toolchain, so
+> **building arm64 bundles on an amd64 host is not proven** —
+> run that direction on an arm64 host. On an aarch64 host,
+> `bazel build //:package_all` builds all six release tars
+> in one invocation. *Running* cross-arch test binaries additionally
+> requires `qemu-user` binfmt registered on the host (an OS-level
+> setup, not a Bazel one).
 >
 > `//:package` is the amd64 primary bundle, `//:package_arm64`
-> is the Go arm64 bundle, and `//:package_all` builds all four
-> bundles (Go + C x amd64 + arm64). With no config, tests run
-> natively on the host, and the Stream Deck plugin builds and
-> tests natively (it is architecture-independent JavaScript).
-> The default amd64 deployment target is the **AMD EPYC 7R13**
-> processor used in current-generation AWS GPU instances.
+> is the arm64 bundle, and `//:package_all` builds all six
+> bundles (the `{go,c,rust}-{amd64,arm64}` names). Every v2
+> bundle carries the same `strimserver-container.tar` image
+> regardless of its `CONTROLLER_VARIANT` label. With no config,
+> tests run natively on the host, and the Stream Deck plugin
+> builds and tests natively (it is architecture-independent
+> JavaScript). The default amd64 deployment target is the
+> **AMD EPYC 7R13** processor used in current-generation AWS GPU
+> instances.
 
 ### Host build and deployment tools
 
@@ -389,10 +396,9 @@ pinned by the source tree:
   `MODULE.bazel`); you don't need either installed separately
   just to build. `make` is kept as a thin facade over `bazel`
   for muscle memory — see `Makefile`.
-- **containerd** — runs on the EC2 runtime host, which the
-  controller drives directly. All bundled OCI images are
-  assembled natively by Bazel (`rules_oci`) from pinned
-  inputs.
+- **containerd** — runs on the EC2 runtime host and runs the
+  single `strimserver:latest` image. The image is assembled
+  natively by Bazel (`rules_oci`) from pinned inputs.
 - AWS CLI with credentials authorized to read and write the
   configured S3 bucket and launch/manage EC2 instances.
 - `jq`, used by AWS helper scripts.
@@ -420,12 +426,12 @@ pinned by the source tree:
   bucket's default private ACL; the policy above is the only
   access gate).
 
-The old `check-env.sh` helper is gone (the controller image is
-built by Bazel now), but the controller binary keeps the same
-self-check as a flag: build it with `bazel build
-//core/controller:strimserver-controller` and run
-`./strimserver-controller -check-env` to validate the required
-env vars and exit.
+The old `check-env.sh` helper is gone. The v2 binary carries the
+same self-check as a flag: build it with `bazel build
+//core/v2:strimserver` and run `./strimserver --check-env` to
+validate the required environment and exit. `--print-env-example`
+emits the generated example file, and `--version` prints the
+version and commit.
 
 ### Bazel S3 fetch rules (`STRIMSERVER_S3_BUCKET` / `STRIMSERVER_S3_REGION`)
 
@@ -505,8 +511,8 @@ enabled or a domain set). The operator sets `ENABLE_DDNS` /
 `setup_strimserver` / `deploy.sh` propagate them to the box at
 deploy time, exactly like the Twitch key.
 
-`core/strimserver.env.example` is generated from the
-controller's environment spec. If you change that spec,
+`core/strimserver.env.example` is generated from the v2
+`strimserver` configuration spec. If you change that spec,
 regenerate the example (and the Stream Deck wire types)
 with:
 
@@ -557,9 +563,9 @@ prints the `gh release upload` command for the GitHub Release mirror
 On a Mac that also has AWS credentials configured, running
 `./publish.sh` with no subcommand generates and uploads in one flow.
 
-The pinned clip is bundled directly into the deployment tar as
-`strimserver-offline-2160p60.mp4` (no local override flag); to ship a
-new clip, regenerate and republish it via `tools/brb-screen/publish.sh`
+The pinned clip is baked into the v2 image at
+`/video-files/strimserver-offline-2160p60.mp4` (no local override flag); to ship
+a new clip, regenerate and republish it via `tools/brb-screen/publish.sh`
 and update the `s3_http_file` pin in `MODULE.bazel`.
 
 No daemon or SSH tunnel is needed for any build: the
@@ -569,13 +575,19 @@ fetched through `@openssh_dist` (built out-of-band by
 image is assembled by rules_oci from the digest-pinned alpine
 base plus the pinned `@iperf3_apk` layer. The main
 `make package` / `bazel build //:package` path — including
-the `ffmpeg` image, which is assembled by rules_oci from the
-pinned `@ffmpeg_dist` artifact — needs no daemon and no
+the `strimserver` image, which is assembled by rules_oci from the
+pinned binary and offline clip — needs no daemon and no
 `sudo`.
 
 ## FFmpeg reproducibility and artifact pipeline
 
-The `ffmpeg` image's binary is a pinned, checksummed prebuilt
+> v2 links the pinned libav sources (`@libav`) directly into
+> `strimserver`, so the single v2 image does not contain an
+> `ffmpeg` binary. The artifact pipeline below still builds and
+> pins the prebuilt FFmpeg 8.1 artifact used by the legacy v1
+> images retained for rollback.
+
+The legacy `ffmpeg` image's binary is a pinned, checksummed prebuilt
 artifact fetched by Bazel through `MODULE.bazel`'s
 `s3_http_archive(name = "ffmpeg_dist", ...)`. The FFmpeg compile
 does not run in the Bazel graph — it happens out-of-band, once
@@ -700,33 +712,35 @@ red. The Tier 2 fallback compares a semantic fingerprint instead
 `-encoders` / `-filters` lists): weaker, but it still catches a
 pin drift that silently drops `libfdk_aac`.
 
-Build the deployment bundle. The build produces **four** bundles — the Go
-controller and the C controller, each for amd64 and arm64 — from a single Bazel
-invocation (`bazel build //:package_all`), under fully-explicit names:
-`strimserver-deployment-{go,c}-{amd64,arm64}.tar` (each with a `.sha256`).
-The Go arm64 bundle is the same tar graph rebuilt under
-`//tools/bazel:linux_arm64` via a platform transition; the C bundles rebuild
-the tar graph with the C controller image via `//:c_controller_transition`.
+Build the deployment bundle. The build produces **six** bundles under the
+`{go,c,rust}-{amd64,arm64}` names from a single Bazel invocation
+(`bazel build //:package_all`), under fully-explicit filenames:
+`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar` (each with a `.sha256`).
+Every v2 bundle carries the same `strimserver-container.tar` image. The arm64
+bundles are the same tar graph rebuilt under `//tools/bazel:linux_arm64` via a
+platform transition.
 There are three ways to produce and publish them, depending on how you want
 consumers to fetch them (each shown as the `make` facade and the underlying
 `bazel` command it runs):
 
 ```bash
-# A) Build all four redistributable bundles + SHA-256s locally (no upload).
-#    Output: bazel-bin/strimserver-deployment-go-amd64.tar(.sha256)  Go amd64
-#            bazel-bin/strimserver-deployment-go-arm64.tar(.sha256)  Go arm64
-#            bazel-bin/strimserver-deployment-c-amd64.tar(.sha256)   C amd64
-#            bazel-bin/strimserver-deployment-c-arm64.tar(.sha256)   C arm64
+# A) Build all six redistributable bundles + SHA-256s locally (no upload).
+#    Output: bazel-bin/strimserver-deployment-go-amd64.tar(.sha256)
+#            bazel-bin/strimserver-deployment-go-arm64.tar(.sha256)
+#            bazel-bin/strimserver-deployment-c-amd64.tar(.sha256)
+#            bazel-bin/strimserver-deployment-c-arm64.tar(.sha256)
+#            bazel-bin/strimserver-deployment-rust-amd64.tar(.sha256)
+#            bazel-bin/strimserver-deployment-rust-arm64.tar(.sha256)
 make package-all
 bazel build //:package_all
-# Go amd64 alone: bazel build //:package   | Go arm64 alone: bazel build //:package_arm64
+# amd64 alone: bazel build //:package   | arm64 alone: bazel build //:package_arm64
 
-# B) Build, then attach all four bundles + checksums to an existing GitHub
+# B) Build, then attach all six bundles + checksums to an existing GitHub
 #    release. Requires the GitHub CLI (`gh auth login`) and a pushed tag.
 make release GIT_TAG=v1.0.0
 bazel run //:release   # reads GIT_TAG from the environment
 
-# C) Build and upload all four single-tenant bundles + checksums to S3 (the
+# C) Build and upload all six single-tenant bundles + checksums to S3 (the
 #    default goal).
 export S3_BUCKET="s3://your-bucket-name"
 make publish-strimserver
@@ -736,21 +750,21 @@ bazel run //:publish_strimserver   # reads S3_BUCKET from the environment
 The Stream Deck plugin ships as its own distributable,
 published **alongside** the deployment tars — never inside them:
 
-- `make release` / `bazel run //:release` attach all four deployment tars
-  (`strimserver-deployment-{go,c}-{amd64,arm64}.tar`), all four
+- `make release` / `bazel run //:release` attach all six deployment tars
+  (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar`), all six
   `.sha256` files, and the Stream Deck plugin bundles
   (`com.chroniccmposer.strimserver.sdPlugin.zip` + `.tar.gz`) to the GitHub
   release.
 - `make publish-strimserver` / `bazel run
   //:publish_strimserver` also upload the plugin bundles to
   `$S3_BUCKET/strimserver-streamdeck-plugin.zip` and
-  `$S3_BUCKET/strimserver-streamdeck-plugin.tar.gz`, alongside the eight
-  deployment keys (`strimserver-deployment-{go,c}-{amd64,arm64}.tar` and
+  `$S3_BUCKET/strimserver-streamdeck-plugin.tar.gz`, alongside the twelve
+  deployment keys (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar` and
   each `.sha256`).
 - `make publish-all` / `bazel run //:publish_all` publishes
   **everything** to S3 in a single bazel run (one
-  server/analysis pass): all four strimserver deployment tars
-  (`strimserver-deployment-{go,c}-{amd64,arm64}.tar`), all four
+  server/analysis pass): all six strimserver deployment tars
+  (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar`), all six
   `.sha256` checksums, the Stream Deck plugin bundles (both
   `strimserver-streamdeck-plugin.zip` and `.tar.gz`), and the
   iperf3 bundle (`iperf3-deployment.tar`). Requires AWS
@@ -761,53 +775,51 @@ published **alongside** the deployment tars — never inside them:
   `strimserver-streamdeck-plugin.zip` / `.tar.gz` keys. This
   mirrors `make publish-iperf3`.
 - `make package` / `bazel build //:package` builds only the
-  deployment tar (+ checksum; the Go amd64 bundle); the plugin bundles are a
+  deployment tar (+ checksum; the Rust v2 amd64 bundle); the plugin bundles are a
   separate artifact produced by `bazel build
   //tools/streamdeck-plugin:streamdeck_plugin_bundle` and
   `//tools/streamdeck-plugin:streamdeck_plugin_tar_gz`.
 
-All three deployment paths build the same controller-agnostic images per
-architecture — `ffmpeg:latest` and `mediamtx:latest` — plus the bundle's own
-controller image (`strimserver-controller-go:latest` for Go bundles,
-`strimserver-controller-c:latest` for C bundles), all assembled natively by
-Bazel (`rules_oci`) from pinned inputs — then package those images together
-with the configuration, scripts, the generated systemd unit, and the offline
-segment into the deployment tars.
-`make package` and `make release` also produce `.sha256`
-checksums for the tars they build (consumers verify them via
-`DEPLOYMENT_SHA256`; see *AWS EC2 deployment target*) and
-require `TWITCH_STREAM_KEY` to be empty and DDNS disabled
-(`ENABLE_DDNS="false"`, `DDNS_DOMAIN=""`) in
-`core/strimserver.env`; `make publish-strimserver` does not,
-and bakes whatever key and DDNS settings are present. The experimental OpenSSH
-RPM is always included: it is fetched from the pinned
-`@openssh_dist` (amd64) / `@openssh_dist_arm64` (aarch64)
-artifacts (built out-of-band by `tools/openssh/publish.sh`).
+Every deployment path builds the same single v2 image,
+`strimserver:latest`, from `//core/v2:strimserver_image_tar_file` (the
+`oci_load` raw tar, not the docker-load wrapper). It is assembled natively by
+Bazel (`rules_oci`) on the pinned `debian:trixie-slim` glibc base and packages
+the binary, the baked offline clip, and the `libstdc++6`/`libgcc-s1` donor
+libraries. The Rust v2 bundles are first-class (`strimserver-deployment-rust-
+{amd64,arm64}.tar`), and the legacy `{go,c}-{amd64,arm64}` bundle names are
+retained for migration; every variant carries this same image.
 
-Thanks to the `FROM scratch` images (no base OS, no bundled
-NVIDIA driver — the driver is injected at runtime via CDI)
-and statically/minimally linked binaries, the bundle stays
-small. This keeps download/transfer and EC2 setup fast and
-makes the bundle cheap to rebuild and redeploy.
+`make package` and `make release` also produce `.sha256` checksums for the tars
+they build (consumers verify them via `DEPLOYMENT_SHA256`; see *AWS EC2
+deployment target*) and require `TWITCH_STREAM_KEY` to be empty and DDNS
+disabled (`ENABLE_DDNS="false"`, `DDNS_DOMAIN=""`) in `core/strimserver.env`;
+`make publish-strimserver` does not, and bakes whatever key and DDNS settings
+are present. The experimental OpenSSH RPM is baked into the AMI rather than
+shipped in the deployment bundles: the bundle targets do not include it. It is
+fetched from the pinned `@openssh_dist` (amd64) / `@openssh_dist_arm64`
+(aarch64) artifacts (built out-of-band by `tools/openssh/publish.sh`).
 
-The deployment bundle contains:
+The v2 image contains no base OS tooling, no bundled NVIDIA driver (the driver
+is injected at runtime via CDI), no `ffmpeg`, and no MediaMTX or controller
+process, so the bundle stays small and EC2 setup stays fast.
 
-- `controller-container.tar`, `ffmpeg-container.tar`, `mediamtx-container.tar`
-- `strimserver-offline-2160p60.mp4`
-- `deploy.sh`, `fish-deploy.sh`, `imdslib.sh`, `prompt_login.fish`
-- `setup-gpu.sh`, `lib/nvidia.sh` (driver floor/upgrade mechanics),
-  `lib/deploy.sh` (pure deploy helpers sourced by `deploy.sh`)
-- `strimserver.service` — the per-bundle systemd unit generated from `deploy/aws/strimserver.service.template`, carrying the bundle's controller image and container name
-- `strimserver.env`, `mediamtx.yaml.template`, `transcode.sh`, `notify` (the static `notify` binary, bind-mounted into the mediamtx container at `/mnt/nvme/bin/notify`)
-- `openssh-experimental.rpm` (always included; from the pinned `@openssh_dist` artifact)
+The `{rust,go,c}-{amd64,arm64}` deployment bundle contains:
+
+- `strimserver-container.tar`
+- `strimserver.service` — the generated systemd unit from `deploy/aws/strimserver.service.template`, running the `strimserver:latest` image with CDI and the env/passphrase mounts
+- `deploy.sh`, `setup-gpu.sh`, `stackctl-setup.sh`, `transcode.sh`, `notify`
+- `containerd-config.toml`, `containerd-nvme.conf`, `fish-deploy.sh`, `imdslib.sh`, `prompt_login.fish`, `strimserver.env`, `mediamtx.yaml.template`, `strim-ddns-verify.service.template`
+- `lib/nvidia.sh` (driver floor/upgrade mechanics), `lib/deploy.sh` (pure deploy helpers sourced by `deploy.sh`)
+- no `openssh-experimental.rpm` member (the RPM is baked into the AMI, not the bundle)
+- `strim-ddns-container.tar`, `strim-ddns.service`, and `strim-ddns.timer` (carried in every bundle; `deploy.sh` imports and enables them only when DDNS is enabled)
 
 Other useful targets:
 
 ```bash
-make controller        # bazel build //core/controller:strimserver-controller
-make test-controller   # bazel test //core/controller:all (go test, lint, codegen staleness)
-make generate          # bazel run //core/controller:generate -- regenerate strimserver.env.example + Stream Deck wire types
-make check-generated   # bazel test //core/controller:generate_test -- fail if those files are stale in git
+bazel build //core/v2:strimserver   # the v2 binary
+bazel test //core/v2:all            # v2 unit and FFI tests
+make generate          # regenerate strimserver.env.example + Stream Deck wire types
+make check-generated   # fail if those generated files are stale in git
 make publish-iperf3    # bazel run //tools/bandwidth-test:publish_iperf3 -- build and publish the iperf3 bandwidth-test bundle to S3
 ```
 
@@ -846,51 +858,51 @@ git tag v1.0.0 && git push origin v1.0.0
 ```
 
 Then `make release GIT_TAG=v1.0.0` (or `bazel run //:release`)
-attaches all four deployment bundles + checksums (and the Stream Deck
+attaches all six deployment bundles + checksums (and the Stream Deck
 plugin bundles) to the GitHub release.
 
-`make test-controller` runs natively on the host by default.
-To build and test the amd64 artifacts on an arm64 host, pass
-`--config=amd64`; *running* those amd64 test binaries also
-requires `qemu-user`/`qemu-user-binfmt` registered on the host,
-as described in *Host build and deployment tools*.
-
-`bazel test //...` runs every test in the repo: controller unit tests,
-lint, generated-file staleness, and the image smoke tests
-(`//core/controller:image_smoke_test`, `//core:mediamtx_smoke_test`,
-and `//core:ffmpeg_smoke_test` — the latter also asserts every
-`DT_NEEDED` library is packaged in the image).
+`bazel test //core/v2:all` runs the v2 unit and FFI tests,
+including config/env parsing, timer transitions, the HTTP/WS
+route contract, queues/backpressure, timestamp/discontinuity
+handling, PAT/PMT parsing, NVENC option construction, FLV
+`codecpar`/sequence headers, SRT lifecycle, and redaction. The
+generated-file staleness check covers `strimserver.env.example`
+and the Stream Deck wire types.
 
 ### Version provenance and mismatch troubleshooting
 
-Build provenance comes from two environment variables, passed to
-Bazel via `--action_env` (see the top of the `Makefile`):
+The v2 binary's semver is the static `version` attribute on
+`//core/v2:strimserver` (`2.0.0`), surfaced as `CARGO_PKG_VERSION`; it is not
+derived from the git tag. The commit is injected at compile time from
+`STRIMSERVER_COMMIT` (which defaults to `GIT_COMMIT`, the full 40-hex SHA) via
+`--action_env` (see the top of the `Makefile`). `GIT_TAG` / `GIT_COMMIT` are
+still passed for the legacy Go/C controller build-info genrules and for release
+stamping.
 
-- `GIT_TAG` — the git tag, normalized (`v1.2.3` -> `1.2.3`).
-- `GIT_COMMIT` — the full 40-hex commit SHA.
+Ordinary `make` targets supply the provenance automatically; `make release` and
+every `make publish-*` **require both `GIT_TAG` and `GIT_COMMIT`** and fail if
+either is empty. A v2 build with no injected commit reports version `2.0.0` and
+commit `unknown`.
 
-Ordinary `make` targets supply them automatically; `make release`
-and every `make publish-*` **require both** and fail if either is
-empty. Untagged/dev builds report version `0.0.0` and commit
-`unknown`.
-
-The Go and C controllers stamp this provenance onto **all** HTTP
+`strimserver` stamps this provenance onto **all** HTTP
 responses, including `404`/`405` and the WebSocket `101` upgrade:
 
 ```text
-X-Strimserver-Version: X.Y.Z
+X-Strimserver-Version: 2.0.0
 X-Strimserver-Commit: <full 40-hex sha>
 ```
 
-The headers are always present (dev builds included). Both
-controllers also log `strimserver <version> (commit <short12>)` to
-stderr at startup, on the normal run path and before `starting
-control plane`.
+The headers are always present (dev builds included). The binary also
+logs `control listening addr=<addr> version=<v> commit=<sha>` at
+startup and supports `--version`, which prints
+`strimserver <semver> (<commit>)` — for example
+`strimserver 2.0.0 (<full 40-hex sha>)`, or `strimserver 2.0.0 (unknown)` for a
+build with no injected commit.
 
 The Stream Deck plugin logs its own version+commit at init. On each
 WebSocket connect it probes the server (`GET /healthz`, falling back
 to `GET /status`) and logs the server's version+commit at INFO. If
-either side is a dev build (`0.0.0`/`unknown`) it logs INFO only; if
+either side is a dev build (commit `unknown`) it logs INFO only; if
 both are real and their `major.minor.patch` differ it logs a WARNING
 (repeated on each reconnect); the same semver with a different
 commit logs INFO.
@@ -1166,10 +1178,10 @@ bundle from: an `https://` URL (e.g. a GitHub release asset
 — no AWS credentials needed), an `s3://` URI (the instance
 role needs S3 read), or a local path (uploaded over scp).
 Point it at the asset for the instance's architecture and
-controller language — the Go controller is the default
+retained bundle label — the Go-labelled bundle is the default
 (`strimserver-deployment-go-amd64.tar` for amd64,
-`strimserver-deployment-go-arm64.tar` for arm64); the C
-controller bundles use
+`strimserver-deployment-go-arm64.tar` for arm64); the C-labelled
+bundles use
 `strimserver-deployment-c-{amd64,arm64}.tar` (`launch` defaults
 the unset arm64 vars to the Go arm64 asset, so an arm64 launch
 never silently fetches the amd64 tar). The on-box filename is
@@ -1238,19 +1250,19 @@ tar.
 
 It then places the deployment bundle on the box (HTTPS
 download, S3 pull, or scp upload, per `DEPLOYMENT_SRC`),
-unpacks it, and runs `deploy.sh`, which stages config/bin/video-file directories
+unpacks it, and runs `deploy.sh`, which stages config/video-file directories
 under `/mnt/nvme`, applies the containerd config (restarting only on change) and
-ensures containerd is running,
-installs the generated systemd unit from the bundle
+ensures containerd is running, then
+**imports the `strimserver` OCI image**
+(`strimserver-container.tar`, plus `strim-ddns-container.tar` when DDNS is
+enabled) into the `strimserver` containerd
+namespace. After the imports, it installs the generated systemd unit from the
+bundle
 (`install -D -m 644 strimserver.service /etc/systemd/system/strimserver.service`,
 then `systemctl daemon-reload` and `systemctl enable strimserver.service` —
-the first start stays an operator action),
-**imports the OCI images**
-(`controller-container.tar`, `ffmpeg-container.tar`,
-`mediamtx-container.tar`, plus `strim-ddns-container.tar` when DDNS is
-enabled) into the `strimserver` containerd
-namespace, generates the SRT passphrase, and creates the
-logs and video-files directories.
+the first start stays an operator action), generates the SRT passphrase, and
+creates the logs and video-files directories. The offline clip is baked into
+the image, not shipped as a separate bundle member.
 
 `deploy.sh` reports two milestones: `M1: service ready (<Xs>)` as the last line
 before the blocking DDNS stages (a 60s target that only warns on overrun), and
@@ -1274,30 +1286,24 @@ deploy/aws/start_strimserver
 deploy/aws/stop_strimserver
 ```
 
-The systemd unit is generated per bundle from
+The systemd unit is generated from
 `deploy/aws/strimserver.service.template` and ships inside the deployment tar
-as `strimserver.service`; every bundle carries exactly one unit matching its
-controller — the Go bundles reference the image
-`docker.io/library/strimserver-controller-go:latest` and the container
-`strimserver-controller-go`, the C bundles reference
-`docker.io/library/strimserver-controller-c:latest` and the container
-`strimserver-controller-c`. `deploy.sh` installs the unit to
-`/etc/systemd/system/strimserver.service`, runs `systemctl daemon-reload` and
-`systemctl enable strimserver.service`, and defers the first start to the
-operator. The unit runs the imported controller image through `ctr` in the
-`strimserver` namespace, with host networking and `CAP_SYS_ADMIN`, and
-bind-mounts the containerd socket, `/tmp`, the containerd root under
-`/mnt/nvme`, the CDI directory, `/dev`, and `strimserver.env`. The controller
-then creates and supervises the `mediamtx`, `normalize`, and
-`scale_and_egress` stage containers, attaching the GPU to the ffmpeg stages
-via CDI.
+as `strimserver.service`; every bundle carries the same v2 unit. `deploy.sh`
+installs the unit to `/etc/systemd/system/strimserver.service`, runs
+`systemctl daemon-reload` and `systemctl enable strimserver.service`, and
+defers the first start to the operator. The unit runs the imported
+`strimserver:latest` image through `ctr` in the `strimserver` namespace, with
+host networking and `CAP_SYS_NICE`, the CDI GPU device (`nvidia.com/gpu=0`),
+and bind-mounts `strimserver.env` and the read-only SRT passphrase. It has no
+`CAP_SYS_ADMIN`, no containerd socket, no `/tmp`, and no `/dev` mount; the
+single process owns the media pipeline and control plane.
 
-**Tag/upgrade note:** the Go controller image tag gained the `-go` suffix —
-`strimserver-controller-go:latest` replaces the previous bare
-`strimserver-controller` tag. Hosts deployed under the previous scheme imported
-the old tag and must re-import the new one — deploying a fresh bundle
-re-imports `controller-container.tar`, which carries the image under its new
-`-go` tag and installs the matching generated unit.
+**Upgrade note:** v2 replaces the three v1 stage images with one
+`strimserver:latest` image. A fresh bundle imports `strimserver-container.tar`
+and installs the v2 unit. The v2 deploy does not prune images; on a host
+upgraded from v1 the old controller/ffmpeg/mediamtx images remain in containerd
+for rollback (a fresh v2 host has none). See the rollback procedure in
+`deploy/aws/README.md`.
 
 ## Local encoder setup
 
@@ -1409,7 +1415,7 @@ the `STRIMSERVER_URL` environment variable (defaulting to
 `http://localhost:4000`); the port must match
 `CONTROLLER_HTTP_PORT`. The plugin's wire types in
 `src/client/types.generated.ts` are produced by `make
-generate` from the controller's Go definitions.
+generate` from the v2 configuration definitions.
 
 When a timer is running, the button shows a warning state
 with an `m:ss` countdown once 20 minutes or less remain and
@@ -1421,9 +1427,6 @@ were idle.
 
 ## Possible future enhancements
 
-- Wire up the automatic `normalized → scale_and_egress`
-  route so egress can start without manual control, with the
-  existing readiness prerequisite.
 - Add first-class support for additional egress targets
   beyond Twitch, such as YouTube, Kick, custom RTMP
   endpoints, HLS, or SRT output.
@@ -1433,38 +1436,27 @@ were idle.
   (e.g. a music-free or alternately-mixed AAC track) so
   archives/VODs can avoid muted segments and copyright
   strikes without affecting the live broadcast.
-- Extend the controller's reconciliation with
-  restart/backoff policies for repeated stage failures,
-  building on the existing in-flight timeouts and `/healthz`
-  probe.
-- Add structured metrics and dashboards for ingest bitrate,
-  dropped frames, encoder load, GPU utilization, RTMP
-  reconnects, SRT latency, and recording status.
-- Add alerting for missing ingest, failed Twitch egress,
-  failed recordings, or full NVMe storage.
-- Add automatic cleanup/retention policies for recorded
-  segments, with configurable upload/archive to S3.
-- Make the MediaMTX recording path configurable from
-  `strimserver.env`.
+- Extend the supervisor with richer dashboards and alerting
+  built on the existing `/metrics` endpoint and structured
+  `health` object.
+- Add alerting for missing ingest, failed Twitch egress, or
+  full NVMe storage.
 - Add a local `docker compose` or containerd development
   profile for non-AWS smoke tests.
 - Add integration tests that emulate SRT ingest and verify
-  normalized stream creation, recording, and RTMP egress
-  behavior.
+  decode/filter/encode and RTMP egress behavior.
 - Add explicit version pinning for host tooling and
   distro-installed runtime packages.
 - Parameterize the FFmpeg CUDA `-gencode` target to support
   additional NVIDIA architectures (e.g. `sm_89` for `g6`).
 - Extend the parameterized build platform beyond
   amd64/arm64 (the two supported today) to further CPU/GPU
-  combinations, along with the library copy paths, the
-  `-gencode` target, and the upstream binary download URLs
-  (MediaMTX, etc.).
+  combinations.
 - Add safer secret handling for Twitch stream keys and SRT
   passphrases through AWS Secrets Manager or SSM Parameter
   Store.
-- Add a documented path for updating MediaMTX, FFmpeg, CUDA,
-  nv-codec-headers, and Go versions together.
+- Add a documented path for updating FFmpeg, CUDA,
+  nv-codec-headers, and Rust versions together.
 - Extend the existing CloudFormation infrastructure
   (`deploy/aws/strimserver-infra.yaml`, which already
   provisions the security group, IAM instance profile, and
@@ -1472,8 +1464,8 @@ were idle.
   or provide equivalent Terraform/CDK — covering S3, the
   instance lifecycle, and on-box configuration.
 - Provide a packaged deployment for orchestrated
-  environments — e.g. a Helm chart running the stages as
-  Kubernetes pods with the NVIDIA device plugin / CDI.
+  environments — e.g. a Helm chart running the image as a
+  Kubernetes pod with the NVIDIA device plugin / CDI.
 
 ## Contributing
 
@@ -1489,11 +1481,11 @@ Recommended workflow:
 
 3. Make the change with focused commits.
 4. Test the affected path. Examples include building the
-   controller/ffmpeg/mediamtx images, running `make
-   test-controller` and `make check-generated`, running
-   shell scripts with a safe test configuration, validating
-   the SRT test image, or testing EC2 deployment changes
-   against a disposable instance.
+   `strimserver` image, running `bazel test //core/v2:all`
+   and `make check-generated`, running shell scripts with a
+   safe test configuration, validating the SRT test image, or
+   testing EC2 deployment changes against a disposable
+   instance.
 5. Update documentation when behavior, configuration,
    deployment steps, or defaults change.
 6. Open a pull request against `ChronicCmposer/strimserver`
@@ -1525,23 +1517,22 @@ container tarballs, or recorded video files.
 
 Core dependencies:
 
-- [MediaMTX](https://github.com/bluenviron/mediamtx) — the
-  media server used for SRT ingest, RTSP routing, the Unix
-  MPEG-TS source, and recording.
-- [FFmpeg](https://github.com/FFmpeg/FFmpeg) — the normalize
-  and scale/egress stages run a pinned prebuilt FFmpeg 8.1
-  artifact (see *FFmpeg reproducibility and artifact
-  pipeline*).
+- [FFmpeg](https://github.com/FFmpeg/FFmpeg) — the pinned
+  libav libraries are linked directly into `strimserver`
+  (demux, decode, filter, encode, mux); see *FFmpeg
+  reproducibility and artifact pipeline*.
 - [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers)
   — NVIDIA codec headers enabling NVENC/NVDEC/CUVID in the
   FFmpeg build.
+- [libsrt](https://github.com/Haivision/srt) — the vendored SRT
+  library that backs the in-process listener.
 - [containerd](https://github.com/containerd/containerd) —
-  the container runtime the controller drives directly via
-  the `containerd/v2` client.
+  the container runtime that runs the single `strimserver`
+  image.
 - [Container Device Interface
   (CDI)](https://github.com/cncf-tags/container-device-interface)
   — the specification used to inject the NVIDIA GPU and
-  driver libraries into the ffmpeg stages at runtime.
+  driver libraries into the `strimserver` container at runtime.
 
 Related / prior art:
 

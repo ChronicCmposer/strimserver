@@ -153,7 +153,7 @@ check directly, substituting the box's public IP:
 sudo ctr -n strimserver run --rm --net-host \
   --mount type=bind,src=/etc/resolv.conf,dst=/etc/resolv.conf,options=rbind:ro \
   --mount type=bind,src=/etc/hosts,dst=/etc/hosts,options=rbind:ro \
-  docker.io/library/strim-ddns:latest strim-ddns /strim-ddns check strim example.com <expected-ip>
+  strim-ddns:latest strim-ddns /strim-ddns check strim example.com <expected-ip>
 ```
 
 The check prints one line per NS on stderr (`check <fqdn> ns <host> -> <ip|none>`)

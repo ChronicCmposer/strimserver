@@ -1,0 +1,38 @@
+[Unit]
+Description=Strimserver
+After=network.target containerd.service
+Wants=containerd.service
+# Serving requires the NVMe volume; after a reboot without it the unit fails
+# visibly (degraded) instead of serving from an absent volume.
+AssertPathIsMountPoint=/mnt/nvme
+
+[Service]
+Type=simple
+User=root
+# The unit process priority; FFMPEG_NICE applies only to encoder threads.
+Nice=-10
+CPUWeight=150
+
+# before starting, kill & delete any leftover container/task
+ExecStartPre=-/usr/bin/ctr -n strimserver tasks kill --signal SIGKILL __CONTAINER__
+ExecStartPre=-/usr/bin/ctr -n strimserver containers delete __CONTAINER__
+# v2: one process owns media + control. CAP_SYS_NICE is the only added
+# capability (no CAP_SYS_ADMIN), the GPU is injected through the CDI device
+# (no /dev bind; the deploy generates the same JSON CDI spec on amd64 and
+# arm64), and the SRT passphrase is mounted read-only from the deploy-created
+# host path (mode 0600). The image is the single v2 image imported by deploy.sh
+# as strimserver-container.tar; the container name is the only build-time
+# placeholder, and __GPU_CDI_DEVICE__ is rendered on the host.
+ExecStart=/usr/bin/ctr -n strimserver run --net-host --cap-add CAP_SYS_NICE \
+   --device __GPU_CDI_DEVICE__ \
+   --mount type=bind,src=/mnt/nvme/config/strimserver.env,dst=/strimserver.env,options=rbind:rw \
+   --mount type=bind,src=/mnt/nvme/srt-passphrase,dst=/run/secrets/srt-passphrase,options=rbind:ro \
+   strimserver:latest __CONTAINER__
+
+# on stop, terminate task, then delete container
+ExecStop=/usr/bin/ctr -n strimserver tasks kill --signal SIGTERM __CONTAINER__
+ExecStopPost=-/usr/bin/ctr -n strimserver containers delete __CONTAINER__
+
+
+[Install]
+WantedBy=multi-user.target

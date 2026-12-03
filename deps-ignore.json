@@ -26,7 +26,7 @@
   {
     "id": "go/github.com/containerd/containerd/v2",
     "file": "core/controller/go.mod",
-    "reason": "pinned to LTS v2.3.6 for CVE-2026-53493; v2.4.1 forces grpc ≥ v1.82.1 (open deadlock regression grpc/grpc-go #9330).",
+    "reason": "pinned to LTS v2.3.6 for CVE-2026-53493; v2.4.1 forces grpc \u2265 v1.82.1 (open deadlock regression grpc/grpc-go #9330).",
     "until": "2027-03-31"
   },
   {

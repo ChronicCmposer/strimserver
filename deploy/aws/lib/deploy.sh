@@ -161,6 +161,7 @@ deploy_prepend_containerd_root_state() {
     printf '[containerd] ERROR: cannot create a temporary file beside %s\n' "$out" >&2
     return 1
   }
+  # shellcheck disable=SC2094 # $tmp is only written here, never piped in
   {
     cat -- "$source" || {
       rm -f "$tmp"
@@ -347,8 +348,14 @@ deploy_apply_containerd_config() {
   fi
   rm -f "$out"
 
-  if ! deploy__run "$sudo_cmd" systemctl restart containerd.service; then
-    printf '[containerd] ERROR: cannot restart containerd.service\n' >&2
+  # Bound the restart explicitly (EF5/D25): a hung containerd must not hang the
+  # deploy. timeout wraps the privilege command so the sudo argv stays intact.
+  local -a restart_cmd=(systemctl restart containerd.service)
+  if [ -n "$sudo_cmd" ]; then
+    restart_cmd=("$sudo_cmd" "${restart_cmd[@]}")
+  fi
+  if ! timeout -k 5 60 "${restart_cmd[@]}"; then
+    printf '[containerd] ERROR: cannot restart containerd.service within 60s\n' >&2
     return 1
   fi
   printf 'changed\n'

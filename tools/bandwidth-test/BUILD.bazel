@@ -85,7 +85,7 @@ oci_image(
 oci_load(
     name = "iperf3_image_tarball",
     image = ":iperf3_image",
-    repo_tags = ["docker.io/library/iperf3:latest"],
+    repo_tags = ["iperf3:latest"],
 )
 
 # Promotes oci_load's named "tarball" output group (the raw OCI tar) into a
