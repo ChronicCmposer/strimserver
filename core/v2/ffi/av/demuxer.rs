@@ -630,6 +630,18 @@ impl InputDemuxer {
         if let Some(io) = self._srt_io.as_mut() {
             io.cancelled = cancelled;
         }
+        // A read that observed cancellation (or the bounded SRT timeout)
+        // returns AVERROR_EIO, which libavformat latches on the AVIOContext.
+        // Clear that sticky error when a retained session is re-armed for the
+        // next egress run, so the same connection keeps producing packets
+        // (D134). The SRT socket and demuxer allocation are untouched.
+        if let Some(avio) = self.avio {
+            // SAFETY: `avio` is the live AVIOContext owned by this demuxer.
+            unsafe {
+                (*avio.as_ptr()).error = 0;
+                (*avio.as_ptr()).eof_reached = 0;
+            }
+        }
     }
 
     /// Read the next packet, tagging its selected stream.

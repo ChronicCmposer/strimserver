@@ -517,7 +517,8 @@ mod runtime {
     use strimserver_v2::media::filter::{audio_filter_chain, rescale, video_filter_chain};
     use strimserver_v2::media::ingest_srt::ListenerConfig;
     use strimserver_v2::media::session_source::{
-        run_srt_listener, LiveSessionSource, SessionSource,
+        run_srt_listener, HandoffGuard, LiveReadEnd, LiveSession, LiveSessionGuard,
+        LiveSessionSource, SessionSource,
     };
     use strimserver_v2::media::mux_rtmp::{
         IngestUrl, MuxConfig, RtmpSession, WriteDeadline,
@@ -1063,6 +1064,14 @@ mod runtime {
         /// Replace the source-dependent pipeline for an accepted live
         /// publisher; the fixed encoder and muxer are untouched (D74).
         fn install_live_source(&mut self, demux: &InputDemuxer) -> Result<(), String> {
+            // The software test harness encodes with mpeg4, which accepts only
+            // `yuv420p`; the production chain ends in `nv12`. Test builds must
+            // therefore use the software vehicle's matching terminator so the
+            // real `run_media` live path is reachable (D138).
+            #[cfg(all(test, feature = "software"))]
+            let source =
+                SourcePipeline::software_test_from_demux(self.scaled_height, demux)?;
+            #[cfg(not(all(test, feature = "software")))]
             let source =
                 SourcePipeline::build(self.hw.as_ref(), demux, self.scaled_height)?;
             self.source = source;
@@ -1072,6 +1081,14 @@ mod runtime {
         /// Restore the offline clip's source pipeline after a live end or a
         /// failed reconfiguration (D74/Q9a).
         fn restore_offline_source(&mut self) -> Result<(), String> {
+            // The software test harness encodes with mpeg4, which accepts only
+            // `yuv420p`; the production chain ends in `nv12`. Test builds must
+            // use the software vehicle's matching terminator so the real
+            // `run_media` offline/live transitions are reachable (D138).
+            #[cfg(all(test, feature = "software"))]
+            let source =
+                SourcePipeline::software_test_from_demux(self.scaled_height, &self.offline)?;
+            #[cfg(not(all(test, feature = "software")))]
             let source = SourcePipeline::build(
                 self.hw.as_ref(),
                 &self.offline,
@@ -1775,6 +1792,28 @@ mod runtime {
         config: &RuntimeConfig,
         context: &TaskCtx,
     ) -> Result<(), TaskError> {
+        run_media_with(resources, config, context, open_session)
+    }
+
+    /// The testable body of [`run_media`] with an injectable mux opener (D138).
+    ///
+    /// Production passes [`open_session`] verbatim, so behaviour is unchanged;
+    /// the reachability test drives the same loop with a recording mux and a
+    /// real live publisher to prove the install seam actually adopts it.
+    fn run_media_with<S, F>(
+        resources: &mut StartupResources,
+        config: &RuntimeConfig,
+        context: &TaskCtx,
+        open: F,
+    ) -> Result<(), TaskError>
+    where
+        S: RtmpSession,
+        F: FnOnce(
+            &StartupResources,
+            &RuntimeConfig,
+            Arc<WriteDeadline>,
+        ) -> Result<S, TaskError>,
+    {
         let sessions = SRT_SESSIONS.get().ok_or_else(|| {
             TaskError::Fatal(FatalError::Config(
                 "SRT session source not installed".to_owned(),
@@ -1796,7 +1835,7 @@ mod runtime {
         // the sustained-error restart rule.
         let mut video_tracker = DecodeErrorTracker::new();
         let mut audio_tracker = DecodeErrorTracker::new();
-        let mut mux = open_session(resources, config, deadline)?;
+        let mut mux = open(resources, config, deadline)?;
         log::info!(target: "media", "egress started url={}", config.ingest_url);
 
         // A fresh media run gets a fresh output clock; seek the offline clip
@@ -1817,7 +1856,11 @@ mod runtime {
         // Every new RTMP session (including a supervisor restart after a
         // reconnect) must start with an IDR (D70).
         let mut force_idr = true;
-        let mut live: Option<InputDemuxer> = None;
+        // RAII live-session ownership (D132/D138/D139): `Drop` returns the
+        // publisher to the listener-owned Discard drain at end of run, so the
+        // retention cannot be omitted. The demuxer and its accept sequence are
+        // one value (`LiveSession`), so they can never be split.
+        let mut live = LiveSessionGuard::new(sessions.as_ref());
         // After a handoff start the live epoch on the publisher's first video
         // keyframe instead of mid-GOP (D125).
         let mut live_await_keyframe = false;
@@ -1832,17 +1875,39 @@ mod runtime {
             // dropping the old demuxer closes its SRT socket first. The
             // listener has been draining this same open demuxer since accept
             // (D120), so the handoff reconnects nothing and loses no sequence.
-            if let Some(demux) = sessions.take(cancelled.clone(), SRT_HANDOFF_TIMEOUT) {
+            // The rejected-publisher skip is session state now, so it survives
+            // a restart (D140).
+            let handoff = sessions.take_with_sequence(cancelled.clone(), SRT_HANDOFF_TIMEOUT);
+            if let Some((demux, sequence)) = handoff {
+                // Own the session from the instant it is taken: if any branch
+                // below drops this guard without installing it into `live`, the
+                // guard retains the publisher in the drain as rejected (D135),
+                // so a forgotten or unreachable explicit retain call cannot
+                // close it (D138).
+                let handoff =
+                    HandoffGuard::new(sessions.as_ref(), LiveSession::new(demux, sequence));
+                // A handoff that completes after the media token was set (the
+                // egress stop began while take was waiting) is already
+                // cancelled. Keep the publisher and leave the loop so the
+                // guardian's drop retains it instead of closing it (D134).
+                if cancelled.load(Ordering::Acquire) {
+                    log::info!(
+                        target: "srt",
+                        "live handoff completed after cancellation; retaining publisher"
+                    );
+                    handoff.install_into(&mut live);
+                    break Ok(());
+                }
                 // HEVC-only live input (Q7a); geometry/format/audio
                 // are reconfigured from the live codecpar below.
-                if let Err(error) = resources.validate_live_source(&demux) {
+                if let Err(error) = resources.validate_live_source(handoff.source()) {
                     log::warn!(
                         target: "srt",
                         "rejecting live publisher: {error}; offline fallback remains active"
                     );
                     continue;
                 }
-                if let Err(error) = resources.install_live_source(&demux) {
+                if let Err(error) = resources.install_live_source(handoff.source()) {
                     log::error!(
                         target: "srt",
                         "live source reconfigure failed: {error}; rebuilding the offline pipeline"
@@ -1856,7 +1921,6 @@ mod runtime {
                         break Err(restartable(RestartableError::DecodeDied(reset)));
                     }
                     video_sink_tb = resources.source.video_filter.sink_time_base();
-                    live = None;
                     rebaser.on_discontinuity();
                     audio_samples = 0;
                     video_tracker.reset();
@@ -1871,7 +1935,14 @@ mod runtime {
                 }
                 video_sink_tb = resources.source.video_filter.sink_time_base();
                 log::info!(target: "srt", "live publisher connected");
-                live = Some(demux);
+                // The publisher is now a successful live install: only now does
+                // it become media authority (D141). A newer accept that fails
+                // validation/reconfigure before this point never supersedes the
+                // live publisher it would otherwise close at egress end.
+                sessions.confirm_authority(sequence);
+                // Installing a newer session drops (closes) the old one, which
+                // is the documented override behavior.
+                handoff.install_into(&mut live);
                 live_await_keyframe = true;
                 rebaser.on_discontinuity();
                 audio_samples = 0;
@@ -1882,19 +1953,31 @@ mod runtime {
             }
 
             let mut live_ended = false;
-            let live_item = match live.as_mut() {
-                Some(demux) => match demux.next_packet() {
-                    Ok(Some(item)) => Some(item),
-                    Ok(None) => {
-                        log::info!(target: "srt", "live publisher ended the stream");
-                        live = None;
-                        live_await_keyframe = false;
-                        live_ended = true;
-                        None
+            let read = match live.session_mut() {
+                Some(session) => Some(session.next_packet()),
+                None => None,
+            };
+            let live_item = match read {
+                Some(Ok(Some(item))) => Some(item),
+                Some(Ok(None)) => {
+                    log::info!(target: "srt", "live publisher ended the stream");
+                    // The stream itself ended: the socket is closed, not
+                    // retained.
+                    live.publisher_ended();
+                    live_await_keyframe = false;
+                    live_ended = true;
+                    None
+                }
+                Some(Err(error)) => match live.end_read_on_error(&cancelled) {
+                    LiveReadEnd::GracefulStop => {
+                        log::info!(
+                            target: "srt",
+                            "live read interrupted by graceful stop: {error}; retaining publisher"
+                        );
+                        break Ok(());
                     }
-                    Err(error) => {
+                    LiveReadEnd::PublisherLost => {
                         log::warn!(target: "srt", "live read failed: {error}");
-                        live = None;
                         live_await_keyframe = false;
                         live_ended = true;
                         None
@@ -1933,7 +2016,7 @@ mod runtime {
             let item_from_live = live_item.is_some();
             let item = match live_item {
                 Some(item) => item,
-                None if live.is_some() => continue,
+                None if live.is_live() => continue,
                 None => {
                     // No publisher/session active: fall back to the offline
                     // BRB clip.  EOF is never a task exit.
@@ -1985,6 +2068,16 @@ mod runtime {
                 break Err(error);
             }
         };
+
+        // D132/D133/D138: egress end (graceful stop, timer expiry, or a
+        // restartable error) must not close an established publisher. Return
+        // the still-live demuxer to the listener-owned Discard drain on its
+        // existing socket; the next egress start takes the same connection with
+        // no reconnect. Publisher loss already cleared `live`, and override
+        // happens in the loop above, so anything left here is worth retaining.
+        // Even if this explicit call is ever deleted, `live`'s `Drop` performs
+        // the same retention, so the ownership transfer cannot be omitted.
+        live.return_to_drain();
 
         // A graceful stop (cancellation/egress stop) is the only true run end:
         // drain the filter and encoder tails before the trailer so the last
@@ -2857,6 +2950,7 @@ mod runtime {
         use std::cell::Cell;
         use std::net::TcpListener;
         use std::rc::Rc;
+        use std::sync::atomic::AtomicUsize;
         use strimserver_v2::media::av::RtmpMuxer;
         use strimserver_v2::media::mux_rtmp::{
             FlvOptions, MuxError, RtmpSession, WriteDeadline,
@@ -3276,6 +3370,198 @@ mod runtime {
                 trailer_at: None,
             };
             (mux, peer, captured)
+        }
+
+        /// D138: a real `run_media` body (`run_media_with`) must adopt the
+        /// publisher taken from `SessionSource` into its live guard and keep it
+        /// there. Wrapping the recording mux lets the test observe the first
+        /// media packet and then request a graceful stop, so the fixture never
+        /// reaches EOF before cancellation.
+        struct AdoptionRecordingMux {
+            inner: RecordingMux,
+            sessions: Arc<LiveSessionSource>,
+            live_packets: Arc<AtomicUsize>,
+            cancel_on_first_packet: Arc<AtomicBool>,
+        }
+
+        impl RtmpSession for AdoptionRecordingMux {
+            fn write_header(&mut self) -> Result<(), MuxError> {
+                self.inner.write_header()
+            }
+
+            fn write_packet(&mut self, packet: &mut EncodedPacket) -> Result<(), MuxError> {
+                // Media authority is confirmed only after a successful live
+                // install, so any packet produced after that is live. The first
+                // one requests a graceful stop; offline packets before the
+                // install must not end the run.
+                if self.sessions.authority_sequence().is_some()
+                    && self.live_packets.fetch_add(1, Ordering::AcqRel) == 0
+                {
+                    self.cancel_on_first_packet.store(true, Ordering::Release);
+                }
+                self.inner.write_packet(packet)
+            }
+
+            fn write_trailer(&mut self) -> Result<(), MuxError> {
+                self.inner.write_trailer()
+            }
+        }
+
+        /// D138: the install seam is production-reachable. This drives the real
+        /// `run_media` loop with a real `InputDemuxer` offered to a real
+        /// `SessionSource`, a recording mux, and the production handoff/guard
+        /// path. The media task must confirm the publisher as authority and
+        /// produce a live packet; a graceful stop must return it to the drain,
+        /// not close it. Wrapping `install_into` in `if false { ... }` leaves
+        /// the publisher rejected in the drain, so the reclaim fails.
+        #[test]
+        fn d138_run_media_adopts_and_retains_a_live_publisher() {
+            // A real, never-EOF HEVC publisher over TCP, like an SRT publisher:
+            // the drain worker must never reach EOF while `take` races it.
+            const LIVE_TS: &[u8] = include_bytes!("../tests/data/live_loop_fixture.ts");
+            const OFFLINE_TS: &[u8] = include_bytes!("../tests/data/ingest_fixture.ts");
+            let offline_fixture = std::env::temp_dir()
+                .join(format!("strimserver-d138-offline-{}.ts", std::process::id()));
+            std::fs::write(&offline_fixture, OFFLINE_TS).expect("offline fixture writes");
+
+            let listener = TcpListener::bind(("127.0.0.1", 0)).expect("live listener binds");
+            let live_port = listener.local_addr().expect("live listener addr").port();
+            let live_stop = Arc::new(AtomicBool::new(false));
+            let server_stop = live_stop.clone();
+            let server = thread::spawn(move || {
+                use std::io::Write;
+                let (mut stream, _) = listener.accept().expect("media demuxer connects");
+                'streaming: while !server_stop.load(Ordering::Acquire) {
+                    // One 188-byte TS packet per millisecond keeps reads
+                    // returning promptly without ever closing the stream.
+                    for packet in LIVE_TS.chunks(188) {
+                        if server_stop.load(Ordering::Acquire) {
+                            break 'streaming;
+                        }
+                        if stream.write_all(packet).is_err() {
+                            break 'streaming;
+                        }
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            });
+
+            let (video_encoder, _audio_encoder) =
+                software_test_encoders(36).expect("software encoders build");
+            let mut resources = software_startup_resources(video_encoder);
+            // Keep the offline fallback small so it does not perturb the live
+            // handoff timing.
+            resources.offline =
+                InputDemuxer::open_url(offline_fixture.to_str().expect("utf8 fixture path"))
+                    .expect("the offline fixture opens");
+            let config = RuntimeConfig {
+                ingest_url: IngestUrl::new(
+                    "127.0.0.1:1935",
+                    "d138",
+                    strimserver_v2::media::mux_rtmp::BandwidthTest::Disabled,
+                ),
+                offline_file: String::new(),
+                scaled_height: 36,
+                video_encoder: VideoEncoderConfig::default(),
+                audio_bitrate: 0,
+                mux_config: MuxConfig::default(),
+            };
+
+            let sessions: Arc<LiveSessionSource> = Arc::new(SessionSource::new());
+            assert!(
+                SRT_SESSIONS.set(sessions.clone()).is_ok(),
+                "the test installs the session source once"
+            );
+            let shutdown = ShutdownToken::new();
+            let context = TaskCtx::new(MEDIA_TASK_NAME, shutdown.clone());
+            let cancel = context.shutdown.shared_flag();
+            let (recording, peer, _captured) = tcp_recording_mux(&resources.video_encoder);
+            let live_packets = Arc::new(AtomicUsize::new(0));
+            let mux = AdoptionRecordingMux {
+                inner: recording,
+                sessions: sessions.clone(),
+                live_packets: live_packets.clone(),
+                cancel_on_first_packet: cancel.clone(),
+            };
+
+            let media = thread::spawn(move || {
+                let config = config;
+                let context = context;
+                run_media_with(&mut resources, &config, &context, move |_res, _cfg, _deadline| {
+                    Ok(mux)
+                })
+            });
+
+            // Offer the publisher only after the media loop is already polling
+            // `take`. The TCP stream never ends, so the drain worker always
+            // reaches a handoff boundary for the next `take` request.
+            thread::sleep(Duration::from_millis(50));
+            let demux = InputDemuxer::open_url(&format!("tcp://127.0.0.1:{live_port}"))
+                .expect("the real HEVC TCP publisher opens");
+            let sequence = sessions.accept();
+            sessions
+                .offer_sequenced(demux, Arc::new(AtomicBool::new(false)), sequence)
+                .expect("the live publisher installs into the drain");
+
+            // The first media packet requests a graceful stop, so the run
+            // ends on its own. Wait for it, then prove it owned the publisher
+            // while producing that packet.
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !media.is_finished() {
+                if Instant::now() >= deadline {
+                    shutdown.cancel();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+
+            let result = media.join().expect("the media thread exits");
+            assert!(
+                live_packets.load(Ordering::Acquire) >= 1,
+                "the media task must adopt the publisher and produce a live packet (D138)"
+            );
+            assert!(
+                sessions.authority_sequence().is_some(),
+                "a successful live install must confirm media authority (D141)"
+            );
+            assert!(
+                result.is_ok(),
+                "the graceful stop requested by the first live packet must end the run cleanly: {result:?}"
+            );
+
+            assert_eq!(sessions.len(), 1, "the publisher must be retained in the drain");
+            // The return worker may be mid-read on the live stream; retry until
+            // it reaches a handoff boundary.
+            let reclaim_deadline = Instant::now() + Duration::from_secs(10);
+            let (retained, retained_sequence) = loop {
+                if let Some(retained) = sessions.take_with_sequence(
+                    Arc::new(AtomicBool::new(false)),
+                    Duration::from_secs(2),
+                ) {
+                    break retained;
+                }
+                assert!(
+                    Instant::now() < reclaim_deadline,
+                    "a retained publisher must be reusable, not rejected (D138)"
+                );
+                thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(
+                sessions.authority_sequence(),
+                Some(retained_sequence),
+                "the media task must confirm the publisher it successfully installed (D141)"
+            );
+            assert_eq!(
+                retained_sequence, sequence,
+                "the reclaimed publisher must be the one media installed (D138)"
+            );
+            drop(retained);
+
+            sessions.shutdown(Duration::from_secs(1));
+            live_stop.store(true, Ordering::Release);
+            server.join().expect("the live publisher exits");
+            peer.join().expect("the recording peer exits");
+            std::fs::remove_file(&offline_fixture).ok();
         }
 
         /// Test seam: replies from a real `Encoder`, but emits injected packets

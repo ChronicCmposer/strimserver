@@ -314,7 +314,9 @@ rust_test(
 rust_test(
     name = "srt_drain_test",
     srcs = ["tests/srt_drain_test.rs"],
-    compile_data = ["tests/data/ingest_fixture.ts"],
+    # `src/main.rs` is compile_data so the diff-scoped D133/D134/D135 pins can
+    # assert the production `run_media` call sites are present.
+    compile_data = ["tests/data/ingest_fixture.ts", "src/main.rs"],
     edition = "2024",
     deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
 )
@@ -384,8 +386,13 @@ rust_test(
     name = "strimserver_main_test",
     srcs = ["src/main.rs"],
     # The offline clip is the real run-start seek fixture (D92 T4b); the test
-    # only demuxes it and never decodes.
+    # only demuxes it and never decodes. The live loop TS is the real HEVC
+    # publisher for the D138 run_media reachability test.
     data = ["@offline_segment_dist//file"],
+    compile_data = [
+        "tests/data/ingest_fixture.ts",
+        "tests/data/live_loop_fixture.ts",
+    ],
     crate_features = select({
         ":software": ["software"],
         "//conditions:default": [],
