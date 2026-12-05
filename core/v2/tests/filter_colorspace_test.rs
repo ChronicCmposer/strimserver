@@ -60,6 +60,10 @@ fn d113_buffer_source_advertises_bt709_tv_and_sends_no_property_warnings() {
     let path = offline_clip_path();
     let mut demux = InputDemuxer::open_url(path.to_str().expect("utf8 fixture path"))
         .expect("the offline fixture opens");
+    // Production run start seeks to the first keyframe before reading; the
+    // input `fflags nobuffer` policy can otherwise present a mid-GOP packet at
+    // offset 0 to a direct reader.
+    demux.seek_to_start().expect("the offline clip rewinds to its first keyframe");
     let info = demux
         .video_stream_info()
         .expect("the fixture has a video stream");

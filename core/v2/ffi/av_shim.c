@@ -441,6 +441,16 @@ int strim_avctx_set_err_recognition(AVCodecContext *ctx, int flags)
     return 0;
 }
 
+int strim_avctx_get_flags2(AVCodecContext *ctx)
+{
+    return ctx ? ctx->flags2 : 0;
+}
+
+int strim_avctx_get_err_recognition(AVCodecContext *ctx)
+{
+    return ctx ? ctx->err_recognition : 0;
+}
+
 int strim_avctx_set_sample_rate(AVCodecContext *ctx, int rate)
 {
     if (!ctx)

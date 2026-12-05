@@ -21,9 +21,10 @@ use super::{
     av_dict_free, av_dict_set, av_find_input_format, av_free, av_get_sample_fmt_name,
     av_malloc, av_read_frame, av_seek_frame, avformat_alloc_context, avformat_close_input,
     avformat_find_stream_info, avformat_open_input, avio_alloc_context, avio_context_free,
-    strim_channel_layout_describe, AVDictionary, AVFormatContext, AVInputFormat, AVIOContext,
-    AVStream, AVERROR_EIO, AVERROR_EOF, AVERROR_EINVAL, AVERROR_ENOMEM, AVMEDIA_TYPE_AUDIO,
-    AVMEDIA_TYPE_VIDEO, AVRational, AVSEEK_FLAG_BACKWARD, AVFMT_FLAG_CUSTOM_IO,
+    strim_avformat_get_flags, strim_channel_layout_describe, AVDictionary, AVFormatContext,
+    AVInputFormat, AVIOContext, AVStream, AVERROR_EIO, AVERROR_EOF, AVERROR_EINVAL,
+    AVERROR_ENOMEM, AVMEDIA_TYPE_AUDIO, AVMEDIA_TYPE_VIDEO, AVRational, AVSEEK_FLAG_BACKWARD,
+    AVFMT_FLAG_CUSTOM_IO,
 };
 use crate::media::demux::{DemuxError, DemuxSource, DemuxedPacket, PacketKind};
 
@@ -32,6 +33,11 @@ use crate::media::demux::{DemuxError, DemuxSource, DemuxedPacket, PacketKind};
 /// Matches the SRT receive timeout (`media::ingest_srt::RECV_TIMEOUT_MS`), so a
 /// stalled publisher is detected by whichever layer notices it first.
 pub const DEFAULT_DEMUX_TIMEOUT: Duration = Duration::from_millis(12_000);
+
+/// Input `fflags` matching `core/transcode.sh`'s `+nobuffer+discardcorrupt+genpts`
+/// (D128). Applied to both the generic URL open and the SRT custom-IO open so
+/// the runtime demux policy is the same as the reference ffmpeg invocation.
+const INPUT_FFLAGS: &str = "+nobuffer+discardcorrupt+genpts";
 
 const DISARMED_US: i64 = i64::MAX;
 
@@ -45,6 +51,10 @@ const DISARMED_US: i64 = i64::MAX;
 struct DemuxDeadline {
     deadline_us: AtomicI64,
     aborted: AtomicBool,
+    /// Cancellation flag observed during a blocking open/probe (D122). The
+    /// generic URL path leaves this `None`; the SRT probe shares the listener's
+    /// per-session flag so shutdown aborts an in-flight probe promptly.
+    cancelled: Option<Arc<AtomicBool>>,
 }
 
 impl DemuxDeadline {
@@ -52,6 +62,15 @@ impl DemuxDeadline {
         Self {
             deadline_us: AtomicI64::new(DISARMED_US),
             aborted: AtomicBool::new(false),
+            cancelled: None,
+        }
+    }
+
+    fn with_cancel(cancelled: Arc<AtomicBool>) -> Self {
+        Self {
+            deadline_us: AtomicI64::new(DISARMED_US),
+            aborted: AtomicBool::new(false),
+            cancelled: Some(cancelled),
         }
     }
 
@@ -67,6 +86,12 @@ impl DemuxDeadline {
     }
 
     fn expired(&self) -> bool {
+        if let Some(cancelled) = &self.cancelled {
+            if cancelled.load(Ordering::Acquire) {
+                self.aborted.store(true, Ordering::Release);
+                return true;
+            }
+        }
         let deadline = self.deadline_us.load(Ordering::Acquire);
         if deadline == DISARMED_US || now_us() <= deadline {
             return false;
@@ -195,7 +220,7 @@ impl InputDemuxer {
     ) -> Result<Self, AvError> {
         const AVIO_BUFFER_BYTES: usize = 64 * 1024;
 
-        let deadline = Arc::new(DemuxDeadline::new());
+        let deadline = Arc::new(DemuxDeadline::with_cancel(cancelled.clone()));
         let deadline_ptr = Arc::as_ptr(&deadline) as *mut c_void;
         let mut srt_io = Box::new(SrtIo {
             session,
@@ -258,18 +283,29 @@ impl InputDemuxer {
         }
         let empty_url = CString::new("").expect("empty static url");
 
+        let mut options: *mut AVDictionary = core::ptr::null_mut();
+        let options_rc = add_input_fflags(&mut options);
+        if options_rc < 0 {
+            // SAFETY: `options` is NULL or an owned dictionary.
+            unsafe { av_dict_free(&mut options) };
+            free_custom_io(&mut ctx, pb);
+            return Err(AvError::new(options_rc, "av_dict_set(fflags)"));
+        }
+
         deadline.arm(timeout);
-        // SAFETY: `ctx` is pre-allocated with our custom pb; the empty URL and
-        // format descriptor are valid for the call.
+        // SAFETY: `ctx` is pre-allocated with our custom pb; the empty URL,
+        // format descriptor, and owned options are valid for the call.
         let rc = unsafe {
             avformat_open_input(
                 &mut ctx,
                 empty_url.as_ptr(),
                 input_format,
-                core::ptr::null_mut(),
+                &mut options,
             )
         };
         deadline.disarm();
+        // SAFETY: libav may leave unconsumed options in the dictionary.
+        unsafe { av_dict_free(&mut options) };
         if rc < 0 {
             free_custom_io(&mut ctx, pb);
             return Err(AvError::new(rc, "avformat_open_input(srt)"));
@@ -368,6 +404,11 @@ impl InputDemuxer {
                 )
             }
         };
+        let dict_rc = if dict_rc < 0 {
+            dict_rc
+        } else {
+            add_input_fflags(&mut options)
+        };
         if dict_rc < 0 {
             // SAFETY: `options` is NULL or an owned dictionary; `ctx` is owned.
             unsafe {
@@ -425,6 +466,15 @@ impl InputDemuxer {
             avio: None,
             _srt_io: None,
         })
+    }
+
+    /// The input `AVFormatContext.flags` after option parsing (D128).
+    ///
+    /// Exposes the bits `fflags` set (`NOBUFFER|DISCARD_CORRUPT|GENPTS`) so a
+    /// test can assert the parity policy actually reached libav.
+    pub fn input_flags(&self) -> c_int {
+        // SAFETY: `self.ctx` is a live, owned input context.
+        unsafe { strim_avformat_get_flags(self.ctx.as_ptr()) }
     }
 
     /// Index of the first video stream, if any.
@@ -570,6 +620,18 @@ impl InputDemuxer {
         self.seek(-1, 0, AVSEEK_FLAG_BACKWARD)
     }
 
+    /// Replace the cancellation flag observed by the custom SRT read callback.
+    ///
+    /// A session handed from the listener's discard drain to the media task
+    /// must stop watching the drain's cancel flag and start watching the media
+    /// task's own cancellation flag (D120). This only rewrites the shared flag
+    /// pointer; the SRT socket and libav demuxer state are untouched.
+    pub fn set_cancelled(&mut self, cancelled: Arc<AtomicBool>) {
+        if let Some(io) = self._srt_io.as_mut() {
+            io.cancelled = cancelled;
+        }
+    }
+
     /// Read the next packet, tagging its selected stream.
     pub fn next_packet(&mut self) -> Result<Option<DemuxedPacket>, DemuxError> {
         let mut packet = Packet::new().map_err(|error| DemuxError::ReadFailed {
@@ -650,6 +712,15 @@ impl DemuxSource for InputDemuxer {
     fn next_packet(&mut self) -> Result<Option<DemuxedPacket>, DemuxError> {
         InputDemuxer::next_packet(self)
     }
+}
+
+/// Add the parity input `fflags` to a libavformat options dictionary.
+fn add_input_fflags(options: &mut *mut AVDictionary) -> c_int {
+    let key = CString::new("fflags").expect("static option name");
+    let value = CString::new(INPUT_FFLAGS).expect("static fflags value");
+    // SAFETY: `options` is a writable out-pointer and both strings outlive the
+    // call; libav copies them into its own dictionary.
+    unsafe { av_dict_set(options, key.as_ptr(), value.as_ptr(), 0) }
 }
 
 fn now_us() -> i64 {

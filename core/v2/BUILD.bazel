@@ -309,6 +309,16 @@ rust_test(
     deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
 )
 
+# D120: real libsrt listener + continuously-drained session handoff, plus
+# deterministic override/shutdown coverage.
+rust_test(
+    name = "srt_drain_test",
+    srcs = ["tests/srt_drain_test.rs"],
+    compile_data = ["tests/data/ingest_fixture.ts"],
+    edition = "2024",
+    deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
+)
+
 # D61: real libsrt listener + publisher session in its own process so it owns
 # the process-global libsrt state.
 rust_test(

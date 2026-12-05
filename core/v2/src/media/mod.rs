@@ -44,6 +44,7 @@ pub mod mux_rtmp;
 pub mod offline;
 pub mod pacing;
 pub mod patpmt;
+pub mod session_source;
 pub mod silence;
 pub mod video_ledger;
 
@@ -55,5 +56,8 @@ pub use demux::{
 pub use ingest_srt::{
     IngressReadiness, IngestSession, ListenerConfig, NotReadyReason, PublisherId,
     PublisherTracker, SrtConfigError,
+};
+pub use session_source::{
+    run_srt_listener, DrainSource, LiveSessionSource, SessionSource,
 };
 pub use patpmt::{parse_pat_pmt, ProgramInfo, ProbeError, TeeBuffer, TS_PROBE_MAX_BYTES};

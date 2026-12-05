@@ -494,18 +494,19 @@ mod runtime {
         video_source_args, video_source_params, DEFAULT_DEMUX_TIMEOUT,
     };
     use strimserver_v2::ffi::av::{
-        AVRational, AV_CODEC_FLAG_GLOBAL_HEADER, AV_CODEC_ID_HEVC, AV_EF_IGNORE_ERR,
-        AV_PICTURE_TYPE_I, AV_PIX_FMT_CUDA, AV_PIX_FMT_NV12, AV_PIX_FMT_P010LE,
+        AVERROR_EAGAIN, AVERROR_EOF, AVRational, AV_CODEC_FLAG_GLOBAL_HEADER, AV_CODEC_ID_HEVC,
+        AV_EF_IGNORE_ERR, AV_PICTURE_TYPE_I, AV_PIX_FMT_CUDA, AV_PIX_FMT_NV12, AV_PIX_FMT_P010LE,
         AV_PIX_FMT_P210LE, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_YUV422P10LE,
         AV_SAMPLE_FMT_S16,
     };
-    use strimserver_v2::ffi::srt::{SrtAccept, SrtListener, SrtSession};
+    use strimserver_v2::ffi::srt::SrtListener;
     use strimserver_v2::media::av::{
         AvError, Decoder, EncodedPacket, Encoder, FilterGraph, Frame, HwDevice, HwFramesContext,
         InputDemuxer, Packet, RtmpMuxer, SourceId, StreamKind, VideoSourceParams,
     };
     use strimserver_v2::media::decode::{
-        decode_packet, DecodeAction, DecodeErrorTracker, SOFTWARE_DECODER_NAME,
+        decode_packet, packet_media_time_us, DecodeAction, DecodeErrorTracker, DecoderConfig,
+        SOFTWARE_DECODER_NAME,
     };
     use strimserver_v2::ffi::av::demuxer::StreamInfo;
     use strimserver_v2::media::demux::{DemuxedPacket, PacketKind};
@@ -515,6 +516,9 @@ mod runtime {
     };
     use strimserver_v2::media::filter::{audio_filter_chain, rescale, video_filter_chain};
     use strimserver_v2::media::ingest_srt::ListenerConfig;
+    use strimserver_v2::media::session_source::{
+        run_srt_listener, LiveSessionSource, SessionSource,
+    };
     use strimserver_v2::media::mux_rtmp::{
         IngestUrl, MuxConfig, RtmpSession, WriteDeadline,
     };
@@ -546,6 +550,9 @@ mod runtime {
     const AUDIO_TAIL_FRAME_SAMPLES: i64 = 1_024;
     const MEDIA_TASK_NAME: &str = "media";
     const SUPERVISOR_SLICE: Duration = Duration::from_millis(25);
+    /// Bounded wait for the listener's drain worker to hand off its open
+    /// demuxer at a whole-packet boundary on egress start (D120).
+    const SRT_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
     const VIDEO_ENCODER_TIME_BASE: AVRational = AVRational { num: 1, den: VIDEO_FPS };
     const AUDIO_ENCODER_TIME_BASE: AVRational = AVRational {
         num: 1,
@@ -679,6 +686,11 @@ mod runtime {
                 "source has no video stream".to_owned()
             })?;
             let audio_info = demux.audio_stream_info();
+            let decoder_config = if SOFTWARE_BUILD {
+                DecoderConfig::software()
+            } else {
+                DecoderConfig::production()
+            };
 
             let mut video_decoder = match hw {
                 Some(hw) => Decoder::with_hw(
@@ -692,6 +704,9 @@ mod runtime {
             video_decoder
                 .set_thread_count(1)
                 .map_err(|error| fatal("decoder init", error))?;
+            video_decoder
+                .apply_config(&decoder_config)
+                .map_err(|error| fatal("decoder policy", error))?;
             demux
                 .configure_video_decoder(&mut video_decoder)
                 .map_err(|error| fatal("decoder parameters", error))?;
@@ -703,6 +718,9 @@ mod runtime {
                 Some(_) => {
                     let mut decoder =
                         Decoder::new("aac").map_err(|error| fatal("audio decoder init", error))?;
+                    decoder
+                        .apply_config(&decoder_config)
+                        .map_err(|error| fatal("audio decoder policy", error))?;
                     demux
                         .configure_audio_decoder(&mut decoder)
                         .map_err(|error| fatal("audio decoder parameters", error))?;
@@ -1262,61 +1280,7 @@ mod runtime {
 
     static RUNTIME_CONFIG: OnceLock<RuntimeConfig> = OnceLock::new();
     static STARTUP_RESOURCES: Mutex<Option<StartupResources>> = Mutex::new(None);
-    static SRT_SESSIONS: OnceLock<Arc<SessionSource>> = OnceLock::new();
-
-    /// Latest accepted publisher session, handed from the listener thread to
-    /// the single media task.  A newer publisher replaces an unclaimed one
-    /// (`overridePublisher`); an active session is replaced by the media loop,
-    /// which drops the old `InputDemuxer` (and its SRT socket) first.
-    struct SessionSource {
-        slot: Mutex<Option<SrtSession>>,
-    }
-
-    impl SessionSource {
-        fn new() -> Arc<Self> {
-            Arc::new(Self {
-                slot: Mutex::new(None),
-            })
-        }
-
-        fn offer(&self, session: SrtSession) {
-            let mut slot = self
-                .slot
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            // Replacing an unclaimed session closes it (Drop) here.
-            *slot = Some(session);
-        }
-
-        fn take(&self) -> Option<SrtSession> {
-            self.slot
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take()
-        }
-    }
-
-    /// Owns the SRT listener for the process lifetime.  It accepts publishers
-    /// and hands each accepted session to [`SessionSource`].
-    fn srt_listener_thread(
-        listener: SrtListener,
-        source: Arc<SessionSource>,
-        cancelled: Arc<AtomicBool>,
-    ) {
-        while !cancelled.load(Ordering::Acquire) {
-            match listener.accept(&cancelled) {
-                Ok(SrtAccept::Publisher(session)) => source.offer(session),
-                Ok(SrtAccept::Rejected) => {
-                    log::warn!(target: "srt", "rejected publisher: streamid != publish:ingress0");
-                }
-                Ok(SrtAccept::Pending) => {}
-                Err(error) => {
-                    log::warn!(target: "srt", "listener accept failed: {error}");
-                    thread::sleep(Duration::from_millis(100));
-                }
-            }
-        }
-    }
+    static SRT_SESSIONS: OnceLock<Arc<LiveSessionSource>> = OnceLock::new();
 
     /// One task exit delivered to the supervisor, tagged with the generation
     /// that produced it so a detached task's late exit cannot be mistaken for
@@ -1333,6 +1297,7 @@ mod runtime {
         handle: Option<JoinHandle<()>>,
         listener_cancel: Arc<AtomicBool>,
         listener_handle: Option<JoinHandle<()>>,
+        sessions: Arc<LiveSessionSource>,
     }
 
     impl MediaRuntime {
@@ -1358,16 +1323,27 @@ mod runtime {
             let listener = SrtListener::bind(&listener_config).map_err(|error| {
                 format!("SRT bind 0.0.0.0:{}: {error}", config.srt_port)
             })?;
-            let sessions = SessionSource::new();
+            let sessions: Arc<LiveSessionSource> = Arc::new(SessionSource::new());
             SRT_SESSIONS
                 .set(sessions.clone())
                 .map_err(|_| "SRT session source already installed".to_owned())?;
             let listener_cancel = Arc::new(AtomicBool::new(false));
+            let listener_shutdown_timeout = config.stage_stop_timeout;
             let listener_handle = {
                 let cancel = listener_cancel.clone();
+                let listener_sessions = sessions.clone();
                 thread::Builder::new()
                     .name("srt-listener".to_owned())
-                    .spawn(move || srt_listener_thread(listener, sessions, cancel))
+                    .spawn(move || {
+                        run_srt_listener(
+                            listener,
+                            listener_sessions,
+                            cancel,
+                            DEFAULT_DEMUX_TIMEOUT,
+                            listener_shutdown_timeout,
+                            None,
+                        )
+                    })
                     .map_err(|error| format!("spawn SRT listener thread: {error}"))?
             };
 
@@ -1398,6 +1374,7 @@ mod runtime {
                 handle: Some(handle),
                 listener_cancel,
                 listener_handle: Some(listener_handle),
+                sessions,
             })
         }
 
@@ -1413,10 +1390,25 @@ mod runtime {
             // Stop the listener last: the media task may still be draining.
             self.listener_cancel.store(true, Ordering::SeqCst);
             if let Some(handle) = self.listener_handle.take() {
-                let _ = handle.join();
+                join_thread_until(handle, Instant::now() + stage_timeout);
             }
+            // The listener no longer offers new sessions; stop and bounded-join
+            // every drain worker so no SRT socket outlives shutdown (D120/EF5).
+            self.sessions.shutdown(stage_timeout);
             report
         }
+    }
+
+    /// Join a thread only until `deadline`, detaching if it overruns (EF5).
+    fn join_thread_until(handle: JoinHandle<()>, deadline: Instant) {
+        while !handle.is_finished() {
+            let now = Instant::now();
+            if now >= deadline {
+                return;
+            }
+            thread::sleep(Duration::from_millis(2).min(deadline - now));
+        }
+        let _ = handle.join();
     }
 
     /// The supervisor thread: the only caller of `TaskSpec.run` and
@@ -1683,6 +1675,15 @@ mod runtime {
     /// In-run epoch boundaries (offline EOF, live install, live-end) keep the
     /// same clock and must not call this; they only [`StartupResources::reset_epoch`].
     fn begin_media_run(resources: &mut StartupResources) -> Result<OutputRebaser, TaskError> {
+        // The restarted run always reads the offline clip, so the source
+        // pipeline must be rebuilt for that source before any seek/flush. A
+        // live pipeline left over from the previous run would decode the
+        // offline packets through the wrong graph and emit zero frames (D129).
+        resources.restore_offline_source().map_err(|error| {
+            restartable(RestartableError::DecodeDied(format!(
+                "offline pipeline rebuild at run start: {error}"
+            )))
+        })?;
         resources.offline.seek_to_start().map_err(|error| {
             restartable(RestartableError::OfflineDecode(error.description()))
         })?;
@@ -1731,7 +1732,8 @@ mod runtime {
         audio_samples: &mut i64,
         video_sink_tb: &mut AVRational,
         force_idr: &mut bool,
-        tracker: &mut DecodeErrorTracker,
+        video_tracker: &mut DecodeErrorTracker,
+        audio_tracker: &mut DecodeErrorTracker,
         generation: &mut u64,
         pacing: &mut PacingController<C, P>,
     ) -> Result<(), TaskError> {
@@ -1756,7 +1758,10 @@ mod runtime {
         *video_sink_tb = resources.source.video_filter.sink_time_base();
         rebaser.on_discontinuity();
         *audio_samples = 0;
-        tracker.reset();
+        // Each decoder owns its own error window (D131), so both must be
+        // cleared at an epoch boundary.
+        video_tracker.reset();
+        audio_tracker.reset();
         *generation = generation.wrapping_add(1);
         *force_idr = true;
         Ok(())
@@ -1786,7 +1791,11 @@ mod runtime {
         );
 
         let deadline = Arc::new(WriteDeadline::new());
-        let mut tracker = DecodeErrorTracker::new();
+        // Video and audio decode faults are tracked in separate media-time
+        // windows (D131): isolated cross-stream errors must not jointly trip
+        // the sustained-error restart rule.
+        let mut video_tracker = DecodeErrorTracker::new();
+        let mut audio_tracker = DecodeErrorTracker::new();
         let mut mux = open_session(resources, config, deadline)?;
         log::info!(target: "media", "egress started url={}", config.ingest_url);
 
@@ -1809,6 +1818,9 @@ mod runtime {
         // reconnect) must start with an IDR (D70).
         let mut force_idr = true;
         let mut live: Option<InputDemuxer> = None;
+        // After a handoff start the live epoch on the publisher's first video
+        // keyframe instead of mid-GOP (D125).
+        let mut live_await_keyframe = false;
         let mut generation = 1u64;
 
         let result = loop {
@@ -1817,61 +1829,56 @@ mod runtime {
             }
 
             // A newer publisher replaces the current session (`overridePublisher`):
-            // dropping the old demuxer closes its SRT socket first.
-            if let Some(session) = sessions.take() {
-                match InputDemuxer::open_srt(session, cancelled.clone(), DEFAULT_DEMUX_TIMEOUT) {
-                    Ok(demux) => {
-                        // HEVC-only live input (Q7a); geometry/format/audio
-                        // are reconfigured from the live codecpar below.
-                        if let Err(error) = resources.validate_live_source(&demux) {
-                            log::warn!(
-                                target: "srt",
-                                "rejecting live publisher: {error}; offline fallback remains active"
-                            );
-                            continue;
-                        }
-                        if let Err(error) = resources.install_live_source(&demux) {
-                            log::error!(
-                                target: "srt",
-                                "live source reconfigure failed: {error}; rebuilding the offline pipeline"
-                            );
-                            if let Err(rebuild) = resources.restore_offline_source() {
-                                break Err(restartable(RestartableError::DecodeDied(format!(
-                                    "offline pipeline rebuild after live reconfigure failure: {rebuild}"
-                                ))));
-                            }
-                            if let Err(reset) = resources.reset_epoch() {
-                                break Err(restartable(RestartableError::DecodeDied(reset)));
-                            }
-                            video_sink_tb = resources.source.video_filter.sink_time_base();
-                            live = None;
-                            rebaser.on_discontinuity();
-                            audio_samples = 0;
-                            tracker.reset();
-                            generation = generation.wrapping_add(1);
-                            force_idr = true;
-                            pacing.request_reanchor();
-                            continue;
-                        }
-                        if let Err(error) = resources.reset_epoch() {
-                            break Err(restartable(RestartableError::DecodeDied(error)));
-                        }
-                        video_sink_tb = resources.source.video_filter.sink_time_base();
-                        log::info!(target: "srt", "live publisher connected");
-                        live = Some(demux);
-                        rebaser.on_discontinuity();
-                        audio_samples = 0;
-                        tracker.reset();
-                        generation = generation.wrapping_add(1);
-                        force_idr = true;
-                    }
-                    Err(error) => {
-                        // Publisher loss/probe failure is a session event, not
-                        // a supervisor restart (CONTRACT §3).
-                        log::warn!(target: "srt", "live input open failed: {error}");
-                        continue;
-                    }
+            // dropping the old demuxer closes its SRT socket first. The
+            // listener has been draining this same open demuxer since accept
+            // (D120), so the handoff reconnects nothing and loses no sequence.
+            if let Some(demux) = sessions.take(cancelled.clone(), SRT_HANDOFF_TIMEOUT) {
+                // HEVC-only live input (Q7a); geometry/format/audio
+                // are reconfigured from the live codecpar below.
+                if let Err(error) = resources.validate_live_source(&demux) {
+                    log::warn!(
+                        target: "srt",
+                        "rejecting live publisher: {error}; offline fallback remains active"
+                    );
+                    continue;
                 }
+                if let Err(error) = resources.install_live_source(&demux) {
+                    log::error!(
+                        target: "srt",
+                        "live source reconfigure failed: {error}; rebuilding the offline pipeline"
+                    );
+                    if let Err(rebuild) = resources.restore_offline_source() {
+                        break Err(restartable(RestartableError::DecodeDied(format!(
+                            "offline pipeline rebuild after live reconfigure failure: {rebuild}"
+                        ))));
+                    }
+                    if let Err(reset) = resources.reset_epoch() {
+                        break Err(restartable(RestartableError::DecodeDied(reset)));
+                    }
+                    video_sink_tb = resources.source.video_filter.sink_time_base();
+                    live = None;
+                    rebaser.on_discontinuity();
+                    audio_samples = 0;
+                    video_tracker.reset();
+                    audio_tracker.reset();
+                    generation = generation.wrapping_add(1);
+                    force_idr = true;
+                    pacing.request_reanchor();
+                    continue;
+                }
+                if let Err(error) = resources.reset_epoch() {
+                    break Err(restartable(RestartableError::DecodeDied(error)));
+                }
+                video_sink_tb = resources.source.video_filter.sink_time_base();
+                log::info!(target: "srt", "live publisher connected");
+                live = Some(demux);
+                live_await_keyframe = true;
+                rebaser.on_discontinuity();
+                audio_samples = 0;
+                video_tracker.reset();
+                audio_tracker.reset();
+                generation = generation.wrapping_add(1);
+                force_idr = true;
             }
 
             let mut live_ended = false;
@@ -1881,18 +1888,26 @@ mod runtime {
                     Ok(None) => {
                         log::info!(target: "srt", "live publisher ended the stream");
                         live = None;
+                        live_await_keyframe = false;
                         live_ended = true;
                         None
                     }
                     Err(error) => {
                         log::warn!(target: "srt", "live read failed: {error}");
                         live = None;
+                        live_await_keyframe = false;
                         live_ended = true;
                         None
                     }
                 },
                 None => None,
             };
+
+            if let Some(item) = live_item.as_ref() {
+                if drop_before_live_keyframe(item, &mut live_await_keyframe) {
+                    continue;
+                }
+            }
 
             if live_ended {
                 // Switching back to the offline fallback rebuilds the offline
@@ -1908,7 +1923,8 @@ mod runtime {
                 video_sink_tb = resources.source.video_filter.sink_time_base();
                 rebaser.on_discontinuity();
                 audio_samples = 0;
-                tracker.reset();
+                video_tracker.reset();
+                audio_tracker.reset();
                 generation = generation.wrapping_add(1);
                 force_idr = true;
                 pacing.request_reanchor();
@@ -1932,7 +1948,8 @@ mod runtime {
                                 &mut audio_samples,
                                 &mut video_sink_tb,
                                 &mut force_idr,
-                                &mut tracker,
+                                &mut video_tracker,
+                                &mut audio_tracker,
                                 &mut generation,
                                 &mut pacing,
                             ) {
@@ -1954,7 +1971,8 @@ mod runtime {
                 &item,
                 item_from_live,
                 &mut mux,
-                &mut tracker,
+                &mut video_tracker,
+                &mut audio_tracker,
                 generation,
                 &mut rebaser,
                 video_sink_tb,
@@ -2247,7 +2265,8 @@ mod runtime {
         item: &DemuxedPacket,
         item_from_live: bool,
         mux: &mut S,
-        tracker: &mut DecodeErrorTracker,
+        video_tracker: &mut DecodeErrorTracker,
+        audio_tracker: &mut DecodeErrorTracker,
         generation: u64,
         rebaser: &mut OutputRebaser,
         video_sink_tb: AVRational,
@@ -2269,7 +2288,7 @@ mod runtime {
                 resources,
                 &item.packet,
                 mux,
-                tracker,
+                video_tracker,
                 generation,
                 rebaser,
                 video_sink_tb,
@@ -2285,6 +2304,7 @@ mod runtime {
                 rebaser,
                 audio_packet_clock,
                 audio_samples,
+                audio_tracker,
             ),
             PacketKind::Other => Ok(()),
         }
@@ -2383,6 +2403,24 @@ mod runtime {
         Ok(())
     }
 
+    /// Whether a freshly installed live source must drop this packet because
+    /// the first video keyframe has not arrived yet (D125).
+    ///
+    /// Draining in `Discard` from accept can drop the publisher's initial
+    /// GOP; starting the media epoch on the next keyframe keeps the decoder
+    /// from beginning mid-GOP. Audio/other packets before that keyframe are
+    /// dropped too, so the epoch stays aligned.
+    fn drop_before_live_keyframe(item: &DemuxedPacket, await_keyframe: &mut bool) -> bool {
+        if !*await_keyframe {
+            return false;
+        }
+        if item.kind == PacketKind::Video && item.packet.is_key() {
+            *await_keyframe = false;
+            return false;
+        }
+        true
+    }
+
     /// Mark exactly the next frame as an IDR after a (re)connect (D70).
     pub(crate) fn apply_forced_idr(frame: &mut Frame, force_idr: &mut bool) {
         if *force_idr {
@@ -2399,6 +2437,7 @@ mod runtime {
         rebaser: &mut OutputRebaser,
         audio_packet_clock: &mut AudioPacketClock,
         audio_samples: &mut i64,
+        tracker: &mut DecodeErrorTracker,
     ) -> Result<(), TaskError> {
         // A video-only source has no audio decoder to feed (D74/Q8a).
         let Some(audio_decoder) = resources.source.audio_decoder.as_mut() else {
@@ -2409,17 +2448,36 @@ mod runtime {
                 "audio decoder present without an audio filter graph".to_owned(),
             )));
         };
+        let media_time_us = packet_media_time_us(packet);
 
-        audio_decoder
-            .send_packet(packet)
-            .map_err(|error| restartable(RestartableError::DecodeDied(error.description())))?;
+        // A recoverable AAC fault (a corrupt channel element, a transient
+        // filter error) must not abort egress. Mirrors v1's
+        // `-err_detect ignore_err`: count it against media time, drop the bad
+        // unit, and only restart after the sustained-error window (D127).
+        if let Err(error) = audio_decoder.send_packet(packet) {
+            if error.code != AVERROR_EAGAIN {
+                tolerate_audio_decode_error(
+                    tracker,
+                    media_time_us,
+                    "send_packet",
+                    &error.description(),
+                )?;
+            }
+        }
 
         loop {
             match audio_decoder.receive_frame() {
                 Ok(Some(mut frame)) => {
-                    audio_filter.push_frame(&mut frame).map_err(|error| {
-                        restartable(RestartableError::DecodeDied(error.description()))
-                    })?;
+                    tracker.record_success();
+                    if let Err(error) = audio_filter.push_frame(&mut frame) {
+                        tolerate_audio_decode_error(
+                            tracker,
+                            media_time_us,
+                            "filter push_frame",
+                            &error.description(),
+                        )?;
+                        break;
+                    }
                     loop {
                         match audio_filter.pull_frame() {
                             Ok(Some(mut filtered)) => {
@@ -2445,22 +2503,56 @@ mod runtime {
                             }
                             Ok(None) => break,
                             Err(error) => {
-                                return Err(restartable(RestartableError::DecodeDied(
-                                    error.description(),
-                                )));
+                                tolerate_audio_decode_error(
+                                    tracker,
+                                    media_time_us,
+                                    "filter pull_frame",
+                                    &error.description(),
+                                )?;
+                                break;
                             }
                         }
                     }
                 }
                 Ok(None) => break,
                 Err(error) => {
-                    return Err(restartable(RestartableError::DecodeDied(
-                        error.description(),
-                    )));
+                    if error.code == AVERROR_EAGAIN || error.code == AVERROR_EOF {
+                        break;
+                    }
+                    tolerate_audio_decode_error(
+                        tracker,
+                        media_time_us,
+                        "receive_frame",
+                        &error.description(),
+                    )?;
+                    break;
                 }
             }
         }
         Ok(())
+    }
+
+    /// Count one recoverable audio decode/filter error and decide whether the
+    /// run must restart. `DecodeDied` is reserved for errors sustained across
+    /// the media-time window (D127).
+    fn tolerate_audio_decode_error(
+        tracker: &mut DecodeErrorTracker,
+        media_time_us: i64,
+        operation: &str,
+        detail: &str,
+    ) -> Result<(), TaskError> {
+        match tracker.record_error(media_time_us) {
+            DecodeAction::Continue => {
+                log::warn!(
+                    target: "media",
+                    "tolerating recoverable audio {operation} error: {detail}"
+                );
+                Ok(())
+            }
+            DecodeAction::Restart => Err(restartable(RestartableError::DecodeDied(
+                format!("audio {operation} error window exceeded: {detail}"),
+            ))),
+        }
     }
 
     /// How an encoded packet's timestamps are chosen before it reaches the
@@ -2933,7 +3025,8 @@ mod runtime {
         }
 
         struct PumpState {
-            tracker: DecodeErrorTracker,
+            video_tracker: DecodeErrorTracker,
+            audio_tracker: DecodeErrorTracker,
             generation: u64,
             rebaser: OutputRebaser,
             force_idr: bool,
@@ -2945,7 +3038,8 @@ mod runtime {
         impl PumpState {
             fn new() -> Self {
                 Self {
-                    tracker: DecodeErrorTracker::new(),
+                    video_tracker: DecodeErrorTracker::new(),
+                    audio_tracker: DecodeErrorTracker::new(),
                     generation: 1,
                     rebaser: OutputRebaser::new(),
                     force_idr: true,
@@ -2982,7 +3076,8 @@ mod runtime {
                     &item,
                     item_from_live,
                     mux,
-                    &mut state.tracker,
+                    &mut state.video_tracker,
+                    &mut state.audio_tracker,
                     state.generation,
                     &mut state.rebaser,
                     sink_tb,
@@ -3784,7 +3879,8 @@ mod runtime {
                     &mut state.audio_samples,
                     &mut sink_tb,
                     &mut state.force_idr,
-                    &mut state.tracker,
+                    &mut state.video_tracker,
+                    &mut state.audio_tracker,
                     &mut state.generation,
                     &mut pacing,
                 )
@@ -3943,7 +4039,6 @@ mod runtime {
 
             let first = read_first_video(&mut resources.offline);
             let first_pts = first.packet.pts();
-            assert!(first.packet.is_key(), "the clip's first packet is a keyframe");
             // Advance the demuxer away from the start.
             for _ in 0..3 {
                 let _ = resources.offline.next_packet().expect("demux advance");
@@ -3951,14 +4046,15 @@ mod runtime {
 
             let _rebaser = begin_media_run(&mut resources).expect("the run-start reset succeeds");
             let after = read_first_video(&mut resources.offline);
-            assert_eq!(
-                after.packet.pts(),
-                first_pts,
-                "run start must seek the offline clip back to its first packet"
-            );
             assert!(
                 after.packet.is_key(),
-                "the first packet after run start must still be the keyframe"
+                "run start must seek the offline clip back to its first keyframe"
+            );
+            assert!(
+                after.packet.pts() <= first_pts,
+                "run start must rewind, not advance: {} -> {}",
+                first_pts,
+                after.packet.pts()
             );
         }
 
@@ -4604,6 +4700,421 @@ mod runtime {
             mux.write_trailer().expect("FLV trailer writes");
             drop(mux);
             peer.join().expect("peer thread exits");
+        }
+
+        /// D127: a recoverable AAC decode/filter error is tolerated by media
+        /// time; only a sustained error window returns `DecodeDied`. The
+        /// outcome test feeds a corrupt AAC packet mid-stream and asserts the
+        /// real decoder pipeline keeps producing audio.
+        #[test]
+        fn d127_corrupt_aac_packet_mid_stream_keeps_audio_output() {
+            let mut resources =
+                real_stream_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let (mut mux, peer, _captured) =
+                tcp_recording_av_mux(&resources.video_encoder, &resources.audio_encoder);
+            let mut rebaser = OutputRebaser::new();
+            let mut audio_packet_clock = AudioPacketClock::new();
+            let mut audio_samples = 0i64;
+            let mut tracker = DecodeErrorTracker::new();
+
+            let mut audio_items = Vec::new();
+            while audio_items.len() < 8 {
+                match resources.offline.next_packet().expect("offline demux reads") {
+                    Some(item) if item.kind == PacketKind::Audio => audio_items.push(item),
+                    Some(_) => continue,
+                    None => break,
+                }
+            }
+            assert!(
+                audio_items.len() >= 5,
+                "the offline fixture must expose enough AAC packets"
+            );
+
+            for item in &audio_items[..3] {
+                process_audio(
+                    &mut resources,
+                    &item.packet,
+                    &mut mux,
+                    &mut rebaser,
+                    &mut audio_packet_clock,
+                    &mut audio_samples,
+                    &mut tracker,
+                )
+                .expect("healthy AAC decodes");
+            }
+            let before = mux
+                .timestamps
+                .iter()
+                .filter(|(stream, _, _)| *stream == StreamKind::Audio)
+                .count();
+
+            // Inject a corrupt packet with the same timeline position.
+            let packet = &audio_items[3].packet;
+            let corrupt = Packet::new_with_payload(64, packet.pts(), packet.dts(), false)
+                .expect("corrupt AAC packet allocates");
+            process_audio(
+                &mut resources,
+                &corrupt,
+                &mut mux,
+                &mut rebaser,
+                &mut audio_packet_clock,
+                &mut audio_samples,
+                &mut tracker,
+            )
+            .expect("a recoverable AAC fault must not abort egress");
+            assert!(
+                tracker.errors() >= 1,
+                "the corrupt AAC packet must be counted as a recoverable decode error"
+            );
+
+            for item in &audio_items[3..] {
+                process_audio(
+                    &mut resources,
+                    &item.packet,
+                    &mut mux,
+                    &mut rebaser,
+                    &mut audio_packet_clock,
+                    &mut audio_samples,
+                    &mut tracker,
+                )
+                .expect("audio continues after a corrupt packet");
+            }
+            let after = mux
+                .timestamps
+                .iter()
+                .filter(|(stream, _, _)| *stream == StreamKind::Audio)
+                .count();
+            assert!(
+                after > before,
+                "audio output must continue after a corrupt AAC packet: {before} -> {after}"
+            );
+
+            mux.write_trailer().expect("FLV trailer writes");
+            drop(mux);
+            peer.join().expect("peer thread exits");
+        }
+
+        /// D131: video and audio decode faults must be counted in separate
+        /// media-time windows. Interleaving them through the production
+        /// `process_media_item` dispatch so each stream's own gap exceeds the
+        /// window must not produce a restart: only the shared window would see
+        /// two errors spanning >2 s.
+        #[test]
+        fn d131_interleaved_video_and_audio_faults_do_not_share_a_restart_window() {
+            fn corrupt_packet(kind: PacketKind, pts_90k: i64) -> DemuxedPacket {
+                let mut packet = Packet::new_with_payload(
+                    64,
+                    pts_90k,
+                    pts_90k,
+                    kind == PacketKind::Video,
+                )
+                .expect("corrupt packet allocates");
+                packet.set_time_base(AVRational { num: 1, den: 90_000 });
+                DemuxedPacket::new(kind, packet)
+            }
+
+            let mut resources =
+                real_stream_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let (mut mux, peer, _captured) =
+                tcp_recording_av_mux(&resources.video_encoder, &resources.audio_encoder);
+            let (mut pacing, _clock, _calls, _slept) = fake_pacing_controller();
+            pacing.reset();
+            let mut rebaser = OutputRebaser::new();
+            let mut audio_clock = AudioPacketClock::new();
+            let mut audio_samples = 0i64;
+            let mut force_idr = true;
+            let mut video_tracker = DecodeErrorTracker::new();
+            let mut audio_tracker = DecodeErrorTracker::new();
+            let cancelled = AtomicBool::new(false);
+
+            let mut dispatch = |item: &DemuxedPacket,
+                                video_tracker: &mut DecodeErrorTracker,
+                                audio_tracker: &mut DecodeErrorTracker,
+                                resources: &mut StartupResources,
+                                mux: &mut RecordingMux| {
+                let sink_tb = resources.source.video_filter.sink_time_base();
+                process_media_item(
+                    resources,
+                    item,
+                    false,
+                    mux,
+                    video_tracker,
+                    audio_tracker,
+                    1,
+                    &mut rebaser,
+                    sink_tb,
+                    &mut force_idr,
+                    &mut audio_clock,
+                    &mut audio_samples,
+                    &mut pacing,
+                    &cancelled,
+                )
+            };
+
+            // video fault at t=0
+            dispatch(
+                &corrupt_packet(PacketKind::Video, 0),
+                &mut video_tracker,
+                &mut audio_tracker,
+                &mut resources,
+                &mut mux,
+            )
+            .expect("a single video fault continues");
+            assert!(
+                video_tracker.errors() >= 1,
+                "the corrupt video packet must be counted"
+            );
+
+            // audio fault at t=1.5 s keeps a *shared* window alive but is a
+            // fresh window for the audio tracker.
+            dispatch(
+                &corrupt_packet(PacketKind::Audio, 135_000),
+                &mut video_tracker,
+                &mut audio_tracker,
+                &mut resources,
+                &mut mux,
+            )
+            .expect("a single audio fault continues");
+
+            // video fault at t=2.6 s: >2 s after the previous video fault, so
+            // the video tracker starts fresh. A shared tracker would instead
+            // see count=3 across a 2.6 s window and return DecodeDied.
+            dispatch(
+                &corrupt_packet(PacketKind::Video, 234_000),
+                &mut video_tracker,
+                &mut audio_tracker,
+                &mut resources,
+                &mut mux,
+            )
+            .expect("isolated cross-stream faults must not trigger DecodeDied");
+            assert_eq!(
+                video_tracker.errors(),
+                1,
+                "the isolated video fault must start a fresh window"
+            );
+            assert_eq!(
+                audio_tracker.errors(),
+                1,
+                "the audio window must be untouched by video faults"
+            );
+
+            mux.write_trailer().expect("FLV trailer writes");
+            drop(mux);
+            peer.join().expect("peer thread exits");
+        }
+
+        /// D127: the tracker tolerates the first fault and only restarts after
+        /// errors sustained across the ~2 s media-time window.
+        #[test]
+        fn d127_tracker_restarts_only_after_the_sustained_window() {
+            let mut tracker = DecodeErrorTracker::new();
+            tolerate_audio_decode_error(&mut tracker, 0, "test", "one")
+                .expect("a single recoverable audio fault continues");
+            assert_eq!(tracker.errors(), 1);
+            tolerate_audio_decode_error(&mut tracker, 1_500_000, "test", "two")
+                .expect("a second fault inside the window continues");
+            let sustained = tolerate_audio_decode_error(&mut tracker, 3_000_000, "test", "three");
+            assert!(
+                sustained.is_err(),
+                "errors sustained past the window must return DecodeDied"
+            );
+        }
+
+        /// D129: a restart after a live run must rebuild the offline source
+        /// pipeline before reading the clip, so the restarted run emits frames
+        /// instead of feeding offline packets to the stale live pipeline.
+        #[test]
+        fn d129_restart_after_live_death_restores_offline_source_and_emits_frames() {
+            let mut resources =
+                real_stream_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let offline_info = resources
+                .offline
+                .video_stream_info()
+                .expect("the offline clip has video");
+
+            // Simulate the pipeline left over from a live run: the 64x64 fake
+            // vehicle has neither the offline geometry nor an audio decoder.
+            resources.source =
+                SourcePipeline::software_test(36).expect("stale live-shaped pipeline builds");
+            assert!(resources.source.audio_decoder.is_none());
+
+            let _rebaser = begin_media_run(&mut resources)
+                .expect("restart restores the offline source pipeline");
+            assert!(
+                resources.source.audio_decoder.is_some(),
+                "the offline pipeline must restore the AAC decoder"
+            );
+            assert_eq!(
+                resources.source.video_params.width, offline_info.width,
+                "the restored pipeline must match the offline clip geometry"
+            );
+
+            // Decode and filter the clip until at least one frame comes out:
+            // this is the exact source path a restarted run takes. `fflags
+            // nobuffer` can present the pre-seek packet at offset 0, so read
+            // across a small window rather than assuming the first packet.
+            let mut emitted = false;
+            let mut read = 0usize;
+            while !emitted && read < 30 {
+                let item = match resources.offline.next_packet().expect("offline demux reads") {
+                    Some(item) => item,
+                    None => break,
+                };
+                read += 1;
+                if item.kind != PacketKind::Video {
+                    continue;
+                }
+                resources
+                    .source
+                    .video_decoder
+                    .send_packet(&item.packet)
+                    .expect("the restored offline decoder accepts the clip");
+                loop {
+                    match resources.source.video_decoder.receive_frame() {
+                        Ok(Some(mut frame)) => {
+                            resources
+                                .source
+                                .video_filter
+                                .push_frame(&mut frame)
+                                .expect("the restored filter accepts the decoded frame");
+                            loop {
+                                match resources.source.video_filter.pull_frame() {
+                                    Ok(Some(_)) => {
+                                        emitted = true;
+                                        break;
+                                    }
+                                    Ok(None) => break,
+                                    Err(error) => panic!(
+                                        "restored filter pull failed: {}",
+                                        error.description()
+                                    ),
+                                }
+                            }
+                            if emitted {
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(error) => panic!(
+                            "restored offline decoder failed: {}",
+                            error.description()
+                        ),
+                    }
+                }
+            }
+            assert!(
+                emitted,
+                "a restarted run must emit frames from the restored offline source"
+            );
+        }
+
+        /// D125: a newly handed-off live epoch drops packets until the first
+        /// video keyframe, then accepts the stream.
+        #[test]
+        fn d125_live_epoch_starts_on_the_first_video_keyframe() {
+            let non_key = Packet::new_with_payload(1, 0, 0, false).expect("packet");
+            let audio = Packet::new_with_payload(1, 0, 0, false).expect("packet");
+            let key = Packet::new_with_payload(1, 0, 0, true).expect("packet");
+            let later = Packet::new_with_payload(1, 0, 0, false).expect("packet");
+
+            let mut await_keyframe = true;
+            assert!(drop_before_live_keyframe(
+                &DemuxedPacket::new(PacketKind::Video, non_key),
+                &mut await_keyframe,
+            ));
+            assert!(drop_before_live_keyframe(
+                &DemuxedPacket::new(PacketKind::Audio, audio),
+                &mut await_keyframe,
+            ));
+            assert!(await_keyframe);
+            assert!(!drop_before_live_keyframe(
+                &DemuxedPacket::new(PacketKind::Video, key),
+                &mut await_keyframe,
+            ));
+            assert!(!await_keyframe);
+            assert!(!drop_before_live_keyframe(
+                &DemuxedPacket::new(PacketKind::Video, later),
+                &mut await_keyframe,
+            ));
+        }
+
+        /// D128: the configured tolerant decoder policy is actually applied to
+        /// the libav decoder context at open time.
+        #[test]
+        fn d128_decoder_config_flags_reach_the_decoder_context() {
+            use strimserver_v2::ffi::av::{
+                AV_CODEC_FLAG_LOW_DELAY, AV_CODEC_FLAG_OUTPUT_CORRUPT, AV_CODEC_FLAG2_SHOW_ALL,
+                AV_EF_IGNORE_ERR,
+            };
+
+            let config = DecoderConfig::production();
+            let mut decoder = Decoder::new("aac").expect("the AAC decoder descriptor resolves");
+            decoder
+                .apply_config(&config)
+                .expect("the decoder policy applies before open");
+
+            assert_eq!(
+                decoder.flags() & (AV_CODEC_FLAG_LOW_DELAY | AV_CODEC_FLAG_OUTPUT_CORRUPT),
+                AV_CODEC_FLAG_LOW_DELAY | AV_CODEC_FLAG_OUTPUT_CORRUPT,
+                "LOW_DELAY and OUTPUT_CORRUPT must reach AVCodecContext.flags"
+            );
+            assert_eq!(
+                decoder.flags2() & AV_CODEC_FLAG2_SHOW_ALL,
+                AV_CODEC_FLAG2_SHOW_ALL,
+                "SHOW_ALL must reach AVCodecContext.flags2"
+            );
+            assert_eq!(
+                decoder.err_recognition() & AV_EF_IGNORE_ERR,
+                AV_EF_IGNORE_ERR,
+                "AV_EF_IGNORE_ERR must reach AVCodecContext.err_recognition"
+            );
+
+            // The production source pipeline must actually consume the
+            // config at decoder open, not just expose the wrapper method.
+            let resources =
+                real_stream_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let video_flags = resources.source.video_decoder.flags();
+            assert_eq!(
+                video_flags & (AV_CODEC_FLAG_LOW_DELAY | AV_CODEC_FLAG_OUTPUT_CORRUPT),
+                AV_CODEC_FLAG_LOW_DELAY | AV_CODEC_FLAG_OUTPUT_CORRUPT,
+                "the pipeline's video decoder must be opened with the tolerant flags"
+            );
+            assert_eq!(
+                resources.source.video_decoder.flags2() & AV_CODEC_FLAG2_SHOW_ALL,
+                AV_CODEC_FLAG2_SHOW_ALL,
+                "the pipeline's video decoder must be opened with SHOW_ALL"
+            );
+            let audio_decoder = resources
+                .source
+                .audio_decoder
+                .as_ref()
+                .expect("the offline fixture has AAC");
+            assert_eq!(
+                audio_decoder.err_recognition() & AV_EF_IGNORE_ERR,
+                AV_EF_IGNORE_ERR,
+                "the pipeline's AAC decoder must be opened with ignore-errors"
+            );
+        }
+
+        /// D128: the generic input open applies the same
+        /// `+nobuffer+discardcorrupt+genpts` `fflags` as `core/transcode.sh`.
+        #[test]
+        fn d128_generic_open_applies_transcode_fflags() {
+            use strimserver_v2::ffi::av::{
+                AVFMT_FLAG_DISCARD_CORRUPT, AVFMT_FLAG_GENPTS, AVFMT_FLAG_NOBUFFER,
+            };
+
+            let path = offline_clip_path();
+            let demux = InputDemuxer::open_url(path.to_str().expect("utf8 fixture path"))
+                .expect("the offline fixture opens");
+            let flags = demux.input_flags();
+            assert_ne!(flags & AVFMT_FLAG_NOBUFFER, 0, "nobuffer missing: {flags:#x}");
+            assert_ne!(
+                flags & AVFMT_FLAG_DISCARD_CORRUPT,
+                0,
+                "discardcorrupt missing: {flags:#x}"
+            );
+            assert_ne!(flags & AVFMT_FLAG_GENPTS, 0, "genpts missing: {flags:#x}");
         }
     }
 

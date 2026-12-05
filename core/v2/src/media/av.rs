@@ -407,6 +407,17 @@ impl Packet {
         // SAFETY: as above.
         unsafe { (*self.0.as_ptr()).pts = pts };
     }
+    /// Override the packet time base.
+    ///
+    /// Demuxed packets carry their stream time base; synthetic packets built
+    /// by tests with [`Self::new_with_payload`] need one to exercise the
+    /// media-time error window.
+    #[doc(hidden)]
+    pub fn set_time_base(&mut self, time_base: AVRational) {
+        // SAFETY: the wrapper owns a live packet for `&mut self`.
+        unsafe { (*self.0.as_ptr()).time_base = time_base };
+    }
+
     /// Whether the packet is flagged as a keyframe.
     pub fn is_key(&self) -> bool {
         const AV_PKT_FLAG_KEY: i32 = 0x0001;

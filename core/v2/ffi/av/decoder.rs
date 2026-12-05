@@ -9,12 +9,14 @@ use core::ptr::NonNull;
 use std::ffi::CString;
 
 use crate::media::av::{AvError, Frame, Packet};
-use crate::media::decode::VideoDecoder;
+use crate::media::decode::{DecoderConfig, VideoDecoder};
 
 use super::{
     avcodec_alloc_context3, avcodec_find_decoder_by_name, avcodec_free_context, avcodec_open2,
     avcodec_parameters_to_context, avcodec_receive_frame, avcodec_send_packet,
-    avcodec_flush_buffers, strim_avctx_set_pkt_timebase, strim_avctx_set_thread_count,
+    avcodec_flush_buffers, strim_avctx_get_err_recognition, strim_avctx_get_flags,
+    strim_avctx_get_flags2, strim_avctx_set_err_recognition, strim_avctx_set_flags,
+    strim_avctx_set_flags2, strim_avctx_set_pkt_timebase, strim_avctx_set_thread_count,
     strim_avctx_set_time_base, AVCodec, AVCodecContext, AVCodecParameters, AVERROR_EAGAIN,
     AVERROR_EOF, AVERROR_EINVAL, AVERROR_ENOMEM, AVRational,
 };
@@ -71,6 +73,57 @@ impl Decoder {
         }
         self.hw = Some(hw);
         Ok(())
+    }
+
+    /// Apply the tolerant decoder policy (`LOW_DELAY|OUTPUT_CORRUPT`,
+    /// `flags2 SHOW_ALL`, `AV_EF_IGNORE_ERR`) before [`Decoder::open`] (D128).
+    ///
+    /// This is the single consumer of [`DecoderConfig`]: without it the
+    /// configured tolerances are dead code and libav keeps its default
+    /// fail-on-corruption handling.
+    pub fn apply_config(&mut self, config: &DecoderConfig) -> Result<(), AvError> {
+        for (rc, operation) in [
+            (
+                // SAFETY: `self.ctx` is live and owned by this wrapper.
+                unsafe { strim_avctx_set_flags(self.ctx.as_ptr(), config.codec_flags()) },
+                "strim_avctx_set_flags",
+            ),
+            (
+                // SAFETY: as above.
+                unsafe { strim_avctx_set_flags2(self.ctx.as_ptr(), config.codec_flags2()) },
+                "strim_avctx_set_flags2",
+            ),
+            (
+                // SAFETY: as above.
+                unsafe {
+                    strim_avctx_set_err_recognition(self.ctx.as_ptr(), config.error_recognition())
+                },
+                "strim_avctx_set_err_recognition",
+            ),
+        ] {
+            if rc < 0 {
+                return Err(AvError::new(rc, operation));
+            }
+        }
+        Ok(())
+    }
+
+    /// The `AVCodecContext.flags` currently set (test/diagnostic accessor).
+    pub fn flags(&self) -> i32 {
+        // SAFETY: `self.ctx` is live and owned by this wrapper.
+        unsafe { strim_avctx_get_flags(self.ctx.as_ptr()) }
+    }
+
+    /// The `AVCodecContext.flags2` currently set.
+    pub fn flags2(&self) -> i32 {
+        // SAFETY: `self.ctx` is live and owned by this wrapper.
+        unsafe { strim_avctx_get_flags2(self.ctx.as_ptr()) }
+    }
+
+    /// The `AVCodecContext.err_recognition` mask currently set.
+    pub fn err_recognition(&self) -> i32 {
+        // SAFETY: `self.ctx` is live and owned by this wrapper.
+        unsafe { strim_avctx_get_err_recognition(self.ctx.as_ptr()) }
     }
 
     /// Set the worker thread count (0 = libav default).

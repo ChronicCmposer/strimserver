@@ -91,7 +91,9 @@ fn client(port: u16, stream_id: &'static str, payload: Option<&'static [u8]>) {
             }
         }
         // Give the receiver time to drain before tearing the socket down.
-        std::thread::sleep(Duration::from_millis(200));
+        // The sibling live-demux test now streams concurrently in this same
+        // process (shared libsrt), so allow a wider, still bounded window.
+        std::thread::sleep(Duration::from_millis(1_000));
         srt_close(socket);
     }
 }
@@ -130,6 +132,48 @@ fn live_publisher_passes_the_gate_and_reaches_the_session() {
     sender.join().expect("sender thread exits");
 }
 
+/// Stream the TS fixture continuously until `stop`, mirroring a live
+/// publisher. The input `fflags nobuffer` policy makes probing consume more of
+/// a one-shot payload, so the consumer must have a live publisher to read from.
+fn streaming_ts_client(port: u16, stop: Arc<AtomicBool>) {
+    // SAFETY: SRT sockets are created and closed on this thread.
+    unsafe {
+        let socket = srt_create_socket();
+        assert_ne!(socket, SRT_INVALID_SOCK, "srt_create_socket failed");
+        set_int(socket, SRTO_TRANSTYPE, SRTT_LIVE);
+        set_int(socket, SRTO_LATENCY, 200);
+        set_int(socket, SRTO_PBKEYLEN, PBKEYLEN);
+        set_int(socket, SRTO_SNDTIMEO, SEND_TIMEOUT_MS);
+        set_str(socket, SRTO_PASSPHRASE, PASSPHRASE);
+        set_str(socket, SRTO_STREAMID, "publish:ingress0");
+        let addr = sockaddr_in::from_socket_addr(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+        let rc = srt_connect(
+            socket,
+            (&addr as *const sockaddr_in).cast(),
+            size_of::<sockaddr_in>() as i32,
+        );
+        if rc >= 0 {
+            let mut offset = 0usize;
+            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                let end = (offset + 1024).min(INGEST_TS.len());
+                let chunk = &INGEST_TS[offset..end];
+                offset = if end == INGEST_TS.len() { 0 } else { end };
+                if srt_sendmsg2(
+                    socket,
+                    chunk.as_ptr().cast(),
+                    chunk.len() as i32,
+                    std::ptr::null_mut(),
+                ) < 0
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        srt_close(socket);
+    }
+}
+
 #[test]
 fn wrong_stream_id_is_rejected_and_never_installed() {
     let port = free_port();
@@ -161,7 +205,11 @@ fn custom_avio_open_srt_demuxes_a_live_publisher() {
     let listener = listener(port);
     let cancelled = Arc::new(AtomicBool::new(false));
 
-    let sender = std::thread::spawn(move || client(port, "publish:ingress0", Some(INGEST_TS)));
+    let stop = Arc::new(AtomicBool::new(false));
+    let sender = {
+        let stop = stop.clone();
+        std::thread::spawn(move || streaming_ts_client(port, stop))
+    };
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut session = None;
@@ -193,5 +241,6 @@ fn custom_avio_open_srt_demuxes_a_live_publisher() {
     }
     assert!(packets > 0, "at least one packet must be demuxed");
 
+    stop.store(true, std::sync::atomic::Ordering::Release);
     sender.join().expect("sender thread exits");
 }

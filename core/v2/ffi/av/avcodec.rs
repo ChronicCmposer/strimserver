@@ -116,6 +116,8 @@ unsafe extern "C" {
     pub fn strim_avctx_set_flags(ctx: *mut AVCodecContext, flags: c_int) -> c_int;
     pub fn strim_avctx_set_flags2(ctx: *mut AVCodecContext, flags: c_int) -> c_int;
     pub fn strim_avctx_set_err_recognition(ctx: *mut AVCodecContext, flags: c_int) -> c_int;
+    pub fn strim_avctx_get_flags2(ctx: *mut AVCodecContext) -> c_int;
+    pub fn strim_avctx_get_err_recognition(ctx: *mut AVCodecContext) -> c_int;
     pub fn strim_avctx_set_sample_rate(ctx: *mut AVCodecContext, rate: c_int) -> c_int;
     pub fn strim_avctx_set_sample_fmt(ctx: *mut AVCodecContext, fmt: c_int) -> c_int;
     pub fn strim_avctx_set_frame_size(ctx: *mut AVCodecContext, size: c_int) -> c_int;
