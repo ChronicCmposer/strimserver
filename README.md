@@ -170,9 +170,14 @@ every HTTP/WebSocket connection, status fan-out, and connection
 deadlines (64 connections max). A bounded command channel
 serializes control changes; a periodic reconcile tick
 (`CONTROLLER_RECONCILE_INTERVAL`, validated 50 ms–60 s, 5 s by
-default) evaluates the timer and converges desired/actual state.
-Shutdown drains the pipeline in order, bounded by
-`STAGE_STOP_TIMEOUT`.
+default) refreshes health/metrics and converges desired/actual
+state; timer expiry is no longer tick-driven. Shutdown drains
+the pipeline in order, bounded by a derived deadline: the
+current GOP duration at 60 fps, plus a 64-packet (~1 s) encoder
+tail allowance, plus the SRT receive timeout. v2 no longer reads
+`STAGE_STOP_TIMEOUT`; the shared Go/C controller environment
+still requires the variable for compatibility, so the deployment
+templates keep it.
 
 #### Egress stream timer
 
@@ -209,12 +214,21 @@ applied.
 ```
 
 `state` is `idle` (no target), `armed` (target set, waiting
-for egress to actually run, not counting), `running`
-(counting down), or `expired` (the controller has committed a
-stop; `remainingSec` is `0` and `targetSec` retains the
-expired target). `remainingSec` counts down while egress
-runs. Arming while egress is already running restarts the
-countdown from now.
+for egress to actually run, not counting), or `running`
+(counting down). Expiry is a transient internal transition: the
+media thread reports the terminal `TimerExpired` cause and the
+control thread applies the expiry and the stopped actual state
+in one atomic publish, so `/status` settles directly from
+`running` to `idle` (with `remainingSec` `0` and the target
+cleared) and never observes an `expired` state on the wire.
+`remainingSec` counts **output media
+time**, not wall time: the media thread publishes the latest
+output video PTS and the anchor/deadline it latched, so the
+countdown freezes when media is not flowing (for example while
+a publisher is reconnecting). A timer that has not latched its
+anchor yet shows the full target. Arming while egress is
+already running restarts the countdown from the next encoded
+keyframe (not from the arm request itself).
 
 `STREAM_TARGET_DURATION` sets an optional default target. It
 is a Go duration, rounded **up** to whole seconds and limited
@@ -228,10 +242,16 @@ explicit egress `start`, or a manual egress stop. The value is
 read at process startup only, so editing `strimserver.env`
 mid-stream has no effect — use the API.
 
-Expiry is checked once per reconcile tick (5 s by default), so
-egress is stopped within one reconcile interval plus the
-pipeline drain. Twitch may take additional time to show the
-channel offline.
+The media thread is the single expiry authority. When the
+anchor plus target is reached, a target aligned to the GOP
+stops exactly before the deadline frame; a non-aligned target
+completes the current output GOP. In both cases the next GOP's
+first keyframe is dropped and never written, audio is cut at
+the same boundary, the FLV/RTMP trailer is written, and the
+terminal cause is reported as `TimerExpired`. A stop command or
+SIGINT uses the same graceful GOP completion; only the derived
+shutdown bound escalates to a hard cancel. Twitch may take
+additional time to show the channel offline.
 
 The timer deadline is enforced by the process itself. There is
 no `/tmp/strimserver-egress-timeout` file and no ffmpeg `-t`

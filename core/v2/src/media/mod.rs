@@ -38,6 +38,7 @@ pub mod pacing;
 pub mod patpmt;
 pub mod session_source;
 pub mod silence;
+pub mod timer_clock;
 pub mod video_ledger;
 
 pub use av::{AudioFrame, EncodedPacket, SourceId, StreamKind, VideoFrame};
@@ -48,6 +49,10 @@ pub use demux::{
 pub use ingest_srt::{
     IngressReadiness, IngestSession, ListenerConfig, NotReadyReason, PublisherId,
     PublisherTracker, SrtConfigError,
+};
+pub use timer_clock::{
+    AnchorPolicy, MediaTimerClock, MediaTimerSnapshot, MediaTimerState, TimerProgram,
+    TimerProgramSnapshot, TIMER_TICKS_PER_SECOND,
 };
 pub use session_source::{
     run_srt_listener, DrainSource, LiveSessionSource, SessionSource,

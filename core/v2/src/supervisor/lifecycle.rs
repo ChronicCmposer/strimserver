@@ -22,8 +22,9 @@ use super::task::{
     SupervisorState,
 };
 
-/// Bound for every shutdown join (§4.7, R12/R10/N10).
-pub const STAGE_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Fallback bound for a drain constructed without the runtime's derived
+/// shutdown bound. Production always supplies `Config::derived_shutdown_bound`.
+pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One registered task plus its runtime counters.
 #[derive(Debug, Clone)]
@@ -498,7 +499,7 @@ pub trait DrainHooks {
 }
 
 /// Executes the fixed §4.7 ordering. The default timeout is
-/// [`STAGE_STOP_TIMEOUT`].
+/// [`DEFAULT_DRAIN_TIMEOUT`].
 #[derive(Debug, Clone, Copy)]
 pub struct DrainCoordinator {
     pub timeout: Duration,
@@ -507,7 +508,7 @@ pub struct DrainCoordinator {
 impl Default for DrainCoordinator {
     fn default() -> Self {
         Self {
-            timeout: STAGE_STOP_TIMEOUT,
+            timeout: DEFAULT_DRAIN_TIMEOUT,
         }
     }
 }

@@ -103,11 +103,23 @@ pub enum ActualEgress {
     Running,
 }
 
+/// Why a media run ended without a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StopCause {
+    /// A graceful stop/SIGINT completed the current GOP.
+    Completed,
+    /// The media-time timer expired at `generation`.
+    TimerExpired { generation: u64 },
+}
+
 /// The aggregate the supervisor publishes to `control` (§4.4, §8.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ActualState {
     pub egress: ActualEgress,
     pub supervisor: SupervisorState,
+    /// The terminal cause when `egress` just became `Stopped`; `None` for a
+    /// plain running/stopped transition.
+    pub cause: Option<StopCause>,
 }
 
 impl Default for ActualState {
@@ -115,6 +127,7 @@ impl Default for ActualState {
         Self {
             egress: ActualEgress::Stopped,
             supervisor: SupervisorState::Starting,
+            cause: None,
         }
     }
 }
@@ -143,30 +156,61 @@ pub struct TaskEvent {
 
 /// Cancellation token handed to every task thread.
 ///
-/// The supervisor (or the shutdown drain) flips the flag; task loops observe it
-/// at a bounded-wait boundary (§4.7, EF5). Cloning shares the same flag.
+/// There are two levels of stop, because the egress close is graceful:
+///
+/// * **soft stop** ([`Self::request_stop`]) asks the media loop to finish the
+///   current output GOP and close the mux. It must **not** abort a blocking SRT
+///   read or the pacer, which would truncate the GOP mid-flight;
+/// * **hard cancel** ([`Self::cancel`]) is the derived-bound escape hatch: it
+///   aborts every blocking read/pacing wait so a stuck stage can be joined.
+///
+/// Cloning shares both flags.
 #[derive(Debug, Clone, Default)]
-pub struct ShutdownToken(Arc<AtomicBool>);
+pub struct ShutdownToken {
+    stop_requested: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+}
 
 impl ShutdownToken {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Raise the cancellation flag. Idempotent.
+    /// Request a graceful stop. Idempotent; does not abort blocking I/O.
+    pub fn request_stop(&self) {
+        self.stop_requested.store(true, Ordering::SeqCst);
+    }
+
+    /// True once [`Self::request_stop`] has been called.
+    pub fn is_stop_requested(&self) -> bool {
+        self.stop_requested.load(Ordering::SeqCst)
+    }
+
+    /// A cloneable view of the soft-stop flag for callers that cannot hold the
+    /// token itself.
+    pub fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stop_requested.clone()
+    }
+
+    /// Raise the hard-cancellation flag. Idempotent.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.cancelled.store(true, Ordering::SeqCst);
     }
 
     /// True once [`Self::cancel`] has been called.
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.cancelled.load(Ordering::SeqCst)
     }
 
-    /// A cloneable view of the cancellation flag for blocking I/O callbacks
-    /// (e.g. the SRT AVIO read path) that cannot hold the token itself.
+    /// A cloneable view of the hard-cancellation flag for blocking I/O
+    /// callbacks (e.g. the SRT AVIO read path) that cannot hold the token.
+    pub fn hard_flag(&self) -> Arc<AtomicBool> {
+        self.cancelled.clone()
+    }
+
+    /// Backwards-compatible alias for the hard flag used by blocking I/O.
     pub fn shared_flag(&self) -> Arc<AtomicBool> {
-        self.0.clone()
+        self.hard_flag()
     }
 }
 

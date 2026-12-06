@@ -265,3 +265,26 @@ fn removed_inert_knobs_are_absent_from_debug_and_env_example() {
         assert!(!example.contains(env_key), "env example still lists {env_key}");
     }
 }
+
+#[test]
+fn derived_shutdown_bound_grows_with_the_gop_and_replaces_stage_stop_timeout() {
+    use std::time::Duration;
+
+    let mut small = Config::from_map(&base_with(&[("EGRESS_NVENC_GOP", "60")]))
+        .expect("gop 60 parses");
+    small.egress_nvenc_gop = 60;
+    let mut large = Config::from_map(&base_with(&[("EGRESS_NVENC_GOP", "300")]))
+        .expect("gop 300 parses");
+    large.egress_nvenc_gop = 300;
+
+    let small_bound = small.derived_shutdown_bound();
+    let large_bound = large.derived_shutdown_bound();
+    assert!(small_bound > Duration::from_secs(12), "bound includes the SRT receive timeout");
+    assert!(
+        large_bound > small_bound,
+        "longer GOP => longer graceful bound: {large_bound:?} !> {small_bound:?}"
+    );
+
+    // The removed operator knob must not reappear in the generated env docs.
+    assert!(!env_example().contains("STAGE_STOP_TIMEOUT"));
+}

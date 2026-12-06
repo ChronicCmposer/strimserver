@@ -192,7 +192,6 @@ pub struct Config {
     pub controller_reconcile_interval: Duration,
     pub controller_inflight_timeout: Duration,
     pub controller_shutdown_timeout: Duration,
-    pub stage_stop_timeout: Duration,
     pub websocket_write_timeout: Duration,
     pub controller_actions_buffer_size: u8,
 
@@ -252,7 +251,6 @@ impl Default for Config {
             controller_reconcile_interval: Duration::from_secs(5),
             controller_inflight_timeout: Duration::from_secs(30),
             controller_shutdown_timeout: Duration::from_secs(30),
-            stage_stop_timeout: Duration::from_secs(10),
             websocket_write_timeout: Duration::from_secs(5),
             controller_actions_buffer_size: 16,
             stream_target_duration: Duration::ZERO,
@@ -304,7 +302,6 @@ impl fmt::Debug for Config {
             )
             .field("controller_inflight_timeout", &self.controller_inflight_timeout)
             .field("controller_shutdown_timeout", &self.controller_shutdown_timeout)
-            .field("stage_stop_timeout", &self.stage_stop_timeout)
             .field("websocket_write_timeout", &self.websocket_write_timeout)
             .field(
                 "controller_actions_buffer_size",
@@ -376,6 +373,27 @@ impl Config {
         } else {
             Err(errors)
         }
+    }
+
+    /// Derived bound for every graceful-shutdown join.
+    ///
+    /// A stop must let the media loop finish the current output GOP before it
+    /// is hard-cancelled, so the bound is the GOP duration at 60 fps plus a
+    /// 64-packet (~1 s) tail allowance plus the SRT receive timeout that bounds
+    /// each blocking read. This replaces the old operator-tunable
+    /// `STAGE_STOP_TIMEOUT`; the deadline is a function of real work, not a
+    /// free-floating constant.
+    pub fn derived_shutdown_bound(&self) -> Duration {
+        const FPS: u64 = 60;
+        const TAIL_ALLOWANCE: Duration = Duration::from_secs(1);
+        let gop_frames = u64::from(self.egress_nvenc_gop);
+        let gop_seconds = gop_frames.div_ceil(FPS);
+        let recv_timeout = Duration::from_millis(
+            u64::try_from(crate::media::ingest_srt::RECV_TIMEOUT_MS).unwrap_or(12_000),
+        );
+        Duration::from_secs(gop_seconds)
+            .saturating_add(TAIL_ALLOWANCE)
+            .saturating_add(recv_timeout)
     }
 
     /// Auth is enabled iff `CONTROLLER_AUTH_TOKEN` is present (`design §6.3`).
@@ -643,12 +661,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         environment,
         "CONTROLLER_SHUTDOWN_TIMEOUT",
         config.controller_shutdown_timeout,
-        &mut errors,
-    );
-    config.stage_stop_timeout = parse_duration(
-        environment,
-        "STAGE_STOP_TIMEOUT",
-        config.stage_stop_timeout,
         &mut errors,
     );
     config.websocket_write_timeout = parse_duration(
@@ -1050,12 +1062,6 @@ pub fn env_example() -> String {
             Some("graceful HTTP shutdown budget"),
             "CONTROLLER_SHUTDOWN_TIMEOUT",
             "30s",
-        ),
-        (
-            "Controller",
-            Some("per-task drain join timeout"),
-            "STAGE_STOP_TIMEOUT",
-            "10s",
         ),
         (
             "Controller",

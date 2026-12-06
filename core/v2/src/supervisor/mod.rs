@@ -30,7 +30,7 @@ pub use backoff::{
 };
 pub use lifecycle::{
     DrainCoordinator, DrainHooks, DrainReport, DrainStep, JoinOutcome, JoinRecord, JoinStage,
-    LifecycleError, RegisteredTask, Supervisor, SupervisorAction, STAGE_STOP_TIMEOUT,
+    DEFAULT_DRAIN_TIMEOUT, LifecycleError, RegisteredTask, Supervisor, SupervisorAction,
 };
 pub use task::{
     ActualEgress, ActualState, DesiredCommand, FatalError, RestartClass, RestartableError,
@@ -154,6 +154,7 @@ mod tests {
         let actual = ActualState {
             egress: ActualEgress::Running,
             supervisor: SupervisorState::Degraded,
+            cause: None,
         };
         let event = TaskEvent {
             name: "mux-rtmp",

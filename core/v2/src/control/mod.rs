@@ -5,8 +5,8 @@
 //! HTTP connection threads never touch it directly: each route submits a
 //! [`ControlCommand`] over a bounded channel and waits for a synchronous
 //! [`CommandResult`] reply (design §4.1, §6.1). Reads go through the published
-//! [`StatusBus`] snapshot, which keeps the timer's monotonic `started_at` so
-//! `remainingSec` is recomputed at serialization (design §3.2, R6).
+//! [`StatusBus`] snapshot, which stores the timer's media-time `remainingSec`
+//! (design §3.2, R6).
 //!
 //! This module owns the D4 bridge: the runtime [`crate::health`] snapshot is
 //! projected into [`state::HealthSnapshot`] instead of keeping a second,
@@ -23,7 +23,7 @@ pub mod timer;
 pub mod ws;
 
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crossbeam_channel::{
     bounded, Receiver, RecvTimeoutError, SendTimeoutError, Sender, TrySendError,
@@ -138,12 +138,11 @@ pub fn timer_error(error: TimerError) -> CommandError {
 pub fn apply_command(
     state: &mut ControllerState,
     command: ControlCommand,
-    now: Instant,
 ) -> AppliedCommand {
     let ControlCommand::Apply { action, reply } = command;
     let (result, desired_egress) = match action {
         ControlAction::EgressStart { duration_secs } => {
-            match state.start_egress(duration_secs, now) {
+            match state.start_egress(duration_secs) {
                 Ok(()) => (Ok(()), Some(DesiredEgress::Start)),
                 Err(error) => (Err(timer_error(error)), None),
             }
@@ -153,7 +152,7 @@ pub fn apply_command(
             (Ok(()), Some(DesiredEgress::Stop))
         }
         ControlAction::TimerArm { duration_secs } => {
-            (state.arm_timer(duration_secs, now).map_err(timer_error), None)
+            (state.arm_timer(duration_secs).map_err(timer_error), None)
         }
         ControlAction::TimerClear => {
             state.clear_timer();

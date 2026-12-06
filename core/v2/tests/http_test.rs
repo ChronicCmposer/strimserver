@@ -508,7 +508,7 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
     let responder = thread::spawn(move || {
         let mut state = ControllerState::new(Duration::ZERO);
         while let Ok(command) = command_rx.recv() {
-            let _ = apply_command(&mut state, command, Instant::now());
+            let _ = apply_command(&mut state, command);
             bus.publish(state.snapshot());
         }
     });
@@ -622,7 +622,7 @@ fn ws_oversized_text_frame_is_closed() {
     let responder = thread::spawn(move || {
         let mut state = ControllerState::new(Duration::ZERO);
         while let Ok(command) = command_rx.recv() {
-            let _ = apply_command(&mut state, command, Instant::now());
+            let _ = apply_command(&mut state, command);
             bus.publish(state.snapshot());
         }
     });

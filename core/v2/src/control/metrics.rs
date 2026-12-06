@@ -829,6 +829,19 @@ mod tests {
         assert_eq!(metrics.dropped_frames_total(), 1);
     }
 
+    /// The media-time timer publishes its derived remaining seconds, so the
+    /// gauge must render exactly the value the control thread set.
+    #[test]
+    fn timer_remaining_gauge_renders_the_published_value() {
+        let metrics = Metrics::new("test", "test");
+        metrics.set_timer_remaining_seconds(42);
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains("strimserver_timer_remaining_seconds 42"),
+            "{rendered}"
+        );
+    }
+
     /// D-06: the audio drop setter is a real labelled counter, not an
     /// always-zero series.
     #[test]

@@ -10,16 +10,19 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use crossbeam_channel::{bounded, Receiver, Sender};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use strimserver_v2::config::Config;
+#[allow(unused_imports)]
 use strimserver_v2::control::{
-    apply_command, auth, metrics, server::ControlServer, state::seeded_state, ControlCommand,
-    ControlContext, ControlHandle, DesiredEgress, StatusBus,
+    apply_command, auth, metrics, server::ControlServer,
+    state::{seeded_state, seeded_state_with_clock}, ControlCommand, ControlContext, ControlHandle,
+    DesiredEgress, StatusBus,
 };
+use strimserver_v2::media::MediaTimerClock;
 use strimserver_v2::health::{
     ControlHealth, GpuHealth, HealthReason, HealthSnapshot, SrtHealth, SupervisorHealth,
 };
@@ -27,6 +30,7 @@ use strimserver_v2::supervisor::{
     channels as supervisor_channels, ActualEgress, DesiredCommand, SupervisorChannels,
     SupervisorEvent, TaskEventKind,
 };
+use strimserver_v2::supervisor::task::StopCause;
 use strimserver_v2::{config, logging};
 
 
@@ -137,6 +141,9 @@ fn run_daemon() -> Result<(), String> {
     let metrics = Arc::new(metrics::Metrics::new(VERSION, COMMIT));
     let (path_tx, path_rx) = bounded(16);
     let supervisor_desired_tx = desired_tx.clone();
+    // The media clock is created before the runtime: media publishes output
+    // PTS/anchor, control publishes the timer program and reads both.
+    let timer_clock = MediaTimerClock::new();
     let mut media = runtime::MediaRuntime::start(
         &config,
         desired_rx,
@@ -144,8 +151,9 @@ fn run_daemon() -> Result<(), String> {
         supervisor_desired_tx,
         metrics.clone(),
         path_tx,
+        timer_clock.clone(),
     )?;
-    let state = seeded_state(config.stream_target_duration);
+    let state = seeded_state_with_clock(config.stream_target_duration, timer_clock.clone());
     let bus = Arc::new(StatusBus::new(state.snapshot()));
 
     let (command_tx, command_rx) = bounded(usize::from(config.controller_actions_buffer_size));
@@ -166,6 +174,7 @@ fn run_daemon() -> Result<(), String> {
                     bus,
                     health,
                     metrics,
+                    timer_clock,
                     config.controller_reconcile_interval,
                     control_done_tx,
                 );
@@ -204,7 +213,8 @@ fn run_daemon() -> Result<(), String> {
     // EF5: the supervisor drain joins every media stage under the configured
     // bound; a stuck stage is force-unblocked and retried, never waited on
     // forever.
-    let drain = media.shutdown(config.stage_stop_timeout);
+    let shutdown_bound = config.derived_shutdown_bound();
+    let drain = media.shutdown(shutdown_bound);
     if drain.timed_out.is_empty() {
         log::info!(target: "control", "media drain complete (all stages joined)");
     } else {
@@ -220,7 +230,7 @@ fn run_daemon() -> Result<(), String> {
 
     // D18/EF5: the outer control-thread join is bounded by the same shutdown
     // deadline; a stuck control thread is detached rather than waited on.
-    let control_joined = joins_within(&control_done_rx, config.stage_stop_timeout);
+    let control_joined = joins_within(&control_done_rx, shutdown_bound);
     if control_joined {
         let _ = control_thread.join();
         log::info!(target: "control", "control thread joined within the shutdown bound");
@@ -228,7 +238,7 @@ fn run_daemon() -> Result<(), String> {
         log::warn!(
             target: "control",
             "control thread did not stop within {}ms; detaching",
-            config.stage_stop_timeout.as_millis()
+            shutdown_bound.as_millis()
         );
         drop(control_thread);
     }
@@ -247,11 +257,14 @@ fn run_control_thread(
     bus: Arc<StatusBus>,
     health: Arc<RwLock<HealthSnapshot>>,
     metrics: Arc<metrics::Metrics>,
+    _timer_clock: MediaTimerClock,
     reconcile_interval: Duration,
     done: Sender<()>,
 ) {
-    // The reconcile tick is the production timer driver (design §3.7, §6.4):
-    // timer expiry commits desired=stopped through the supervisor channel.
+    // The tick drives health/metrics refresh and retries a desired-state
+    // forward rejected by a full channel. Timer expiry is *not* tick-driven:
+    // the media thread is the single expiry authority and reports a terminal
+    // `TimerExpired` cause on the actual-state event.
     // The cadence is the validated CONTROLLER_RECONCILE_INTERVAL (50ms-60s).
     let ticker = crossbeam_channel::tick(reconcile_interval);
     // Last value the supervisor was told, so a `try_send` rejected by a full
@@ -261,7 +274,7 @@ fn run_control_thread(
         crossbeam_channel::select! {
             recv(command_rx) -> message => match message {
                 Ok(command) => {
-                    let applied = apply_command(&mut state, command, Instant::now());
+                    let applied = apply_command(&mut state, command);
                     if let Some(intent) = applied.desired_egress {
                         let (desired, wanted) = match intent {
                             DesiredEgress::Start => (DesiredCommand::StartEgress, true),
@@ -277,10 +290,17 @@ fn run_control_thread(
             },
             recv(event_rx) -> message => match message {
                 Ok(SupervisorEvent::Actual(actual)) => {
-                    state.set_egress_actual(
-                        actual.egress == ActualEgress::Running,
-                        Instant::now(),
-                    );
+                    match actual.cause {
+                        Some(StopCause::TimerExpired { generation })
+                            if actual.egress == ActualEgress::Stopped =>
+                        {
+                            // Apply expiry then the stopped actual atomically,
+                            // settling the timer to idle in one snapshot.
+                            state.expire(generation);
+                            state.set_egress_actual_stopped();
+                        }
+                        _ => state.set_egress_actual(actual.egress == ActualEgress::Running),
+                    }
                     if actual.egress == ActualEgress::Running {
                         publish_ready_health(&health);
                     }
@@ -341,10 +361,8 @@ fn run_control_thread(
                 Err(_) => {}
             },
             recv(ticker) -> _ => {
-                let health_changed = sync_health_from_runtime(&mut state, &health);
-                let outcome = state.reconcile_tick(Instant::now());
+                sync_health_from_runtime(&mut state, &health);
                 let wanted = state.egress_desired();
-                let mut changed = false;
                 if forwarded_desired != Some(wanted) {
                     let desired = if wanted {
                         DesiredCommand::StartEgress
@@ -353,13 +371,12 @@ fn run_control_thread(
                     };
                     if desired_tx.try_send(desired).is_ok() {
                         forwarded_desired = Some(wanted);
-                        changed = true;
                     }
                 }
                 update_metrics_from_state(&mut state, &metrics);
-                if changed || outcome.changed || outcome.stop_egress || health_changed {
-                    bus.publish(state.snapshot());
-                }
+                // Publish every tick so `remainingSec` (and the metrics gauge
+                // derived from it) follows the published media PTS.
+                bus.publish(state.snapshot());
             },
         }
     }
@@ -394,6 +411,8 @@ fn update_metrics_from_state(
     metrics.set_supervisor_state(health.supervisor.as_str());
     metrics.set_egress_desired(state.egress_desired());
     metrics.set_egress_actual(state.egress_actual());
+    let timer = state.snapshot().timer;
+    metrics.set_timer_remaining_seconds(u64::try_from(timer.remaining_sec).unwrap_or(0));
     // Additive /status counters are derived from the same registry that
     // renders /metrics, so the two can never disagree (MAJ-05).
     state.set_dropped_frames(metrics.dropped_frames_total() as i64);
@@ -564,6 +583,9 @@ mod runtime {
         VideoSource,
     };
     use strimserver_v2::media::rebase::{AudioPacketClock, OutputRebaser, OUTPUT_TIME_BASE};
+    use strimserver_v2::media::timer_clock::{
+        AnchorPolicy, MediaTimerClock, TimerProgramSnapshot, TIMER_TICKS_PER_SECOND,
+    };
     use strimserver_v2::media::silence::{AudioPresence, SilenceGenerator};
     use strimserver_v2::media::video_ledger::{
         DropReason, LedgerDecision, VideoPacketLedger,
@@ -574,7 +596,7 @@ mod runtime {
     };
     use strimserver_v2::supervisor::task::{
         ActualEgress, ActualState, DesiredCommand, FatalError, RestartClass, RestartableError,
-        ShutdownToken, TaskCtx, TaskError, TaskEvent, TaskEventKind, TaskSpec,
+        ShutdownToken, StopCause, TaskCtx, TaskError, TaskEvent, TaskEventKind, TaskSpec,
     };
     use strimserver_v2::supervisor::SupervisorEvent;
 
@@ -1352,6 +1374,208 @@ mod runtime {
     struct TaskOutcome {
         generation: u64,
         error: Option<TaskError>,
+        /// Output media ticks produced by this run (run-relative).
+        produced_ticks: i64,
+        /// Why the run ended without a restart.
+        cause: Option<StopCause>,
+    }
+
+    /// What a completed media run reports back to the supervisor.
+    #[derive(Debug, Clone, Copy, Default)]
+    struct RunReport {
+        produced_ticks: i64,
+        cause: Option<StopCause>,
+    }
+
+    /// How a finishing run decides which frame is the last one written.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum FinishMode {
+        /// Refuse to submit any frame at/after this absolute media PTS.
+        Exact(i64),
+        /// Complete the current GOP; drop the next GOP's first keyframe.
+        NextKeyframe,
+    }
+
+    /// The run-level phase. `Finishing` stops taking new work and completes the
+    /// current output GOP before the mux trailer.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum RunPhase {
+        Running,
+        Finishing {
+            mode: FinishMode,
+            boundary_seen: bool,
+        },
+    }
+
+    /// Decision for one filtered video frame.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum VideoGate {
+        Submit,
+        /// Submit, then have the drain drop the next encoded keyframe.
+        SubmitBoundary,
+        StopBeforeSubmit,
+    }
+
+    /// Media-thread timer driver: owns the latch, the run phase, and the
+    /// published media clock. Only this side writes `MediaTimerState`.
+    struct MediaTimerRun {
+        clock: MediaTimerClock,
+        /// Absolute media ticks produced by earlier runs.
+        offset: i64,
+        /// GOP length in 90 kHz ticks, used to decide exact vs GOP completion.
+        gop_ticks: i64,
+        latched_generation: u64,
+        phase: RunPhase,
+        /// The generation that expired the timer, if that is why we are
+        /// finishing (as opposed to an operator stop/SIGINT).
+        expiry_generation: Option<u64>,
+    }
+
+    impl MediaTimerRun {
+        fn new(clock: MediaTimerClock, offset: i64, gop_ticks: i64) -> Self {
+            // A restart must continue the existing anchor, not re-latch it at
+            // the new run's first frame.
+            let latched_generation = clock.state_snapshot().anchor_generation;
+            Self {
+                clock,
+                offset,
+                gop_ticks: gop_ticks.max(1),
+                latched_generation,
+                phase: RunPhase::Running,
+                expiry_generation: None,
+            }
+        }
+
+        fn media_pts(&self, relative: i64) -> i64 {
+            self.offset.saturating_add(relative)
+        }
+
+        fn is_finishing(&self) -> bool {
+            matches!(self.phase, RunPhase::Finishing { .. })
+        }
+
+        fn is_done(&self) -> bool {
+            matches!(
+                self.phase,
+                RunPhase::Finishing {
+                    boundary_seen: true,
+                    ..
+                }
+            )
+        }
+
+        fn request_stop(&mut self) {
+            if matches!(self.phase, RunPhase::Running) {
+                self.phase = RunPhase::Finishing {
+                    mode: FinishMode::NextKeyframe,
+                    boundary_seen: false,
+                };
+            }
+        }
+
+        fn note_boundary(&mut self) {
+            if let RunPhase::Finishing { mode, .. } = self.phase {
+                self.phase = RunPhase::Finishing {
+                    mode,
+                    boundary_seen: true,
+                };
+            }
+        }
+
+        fn try_latch(&mut self, program: &TimerProgramSnapshot, media_pts: i64, is_key: bool) {
+            if !is_key || program.generation == self.latched_generation {
+                return;
+            }
+            let ready = match program.anchor_policy {
+                AnchorPolicy::FirstFrame => true,
+                AnchorPolicy::NextKeyframe => media_pts >= program.not_before_pts,
+            };
+            if !ready {
+                return;
+            }
+            let deadline = media_pts.saturating_add(program.target_ticks);
+            self.clock
+                .state
+                .publish_anchor(program.generation, media_pts, deadline);
+            self.latched_generation = program.generation;
+        }
+
+        /// Decide what to do with a filtered video frame before submission.
+        fn before_submit(&mut self, media_pts: i64, is_key: bool) -> VideoGate {
+            self.clock.state.publish_media_pts(media_pts);
+            if let RunPhase::Finishing { mode, .. } = self.phase {
+                return match mode {
+                    FinishMode::Exact(deadline) => {
+                        if media_pts >= deadline {
+                            self.note_boundary();
+                            VideoGate::StopBeforeSubmit
+                        } else {
+                            VideoGate::Submit
+                        }
+                    }
+                    FinishMode::NextKeyframe => {
+                        if is_key {
+                            self.note_boundary();
+                            VideoGate::SubmitBoundary
+                        } else {
+                            VideoGate::Submit
+                        }
+                    }
+                };
+            }
+
+            let program = self.clock.program_snapshot();
+            if !program.active {
+                return VideoGate::Submit;
+            }
+            self.try_latch(&program, media_pts, is_key);
+            let state = self.clock.state_snapshot();
+            if state.anchor_generation != program.generation {
+                return VideoGate::Submit;
+            }
+            if media_pts < state.deadline_pts {
+                return VideoGate::Submit;
+            }
+            // Deadline reached. Aligned targets stop exactly before the
+            // deadline frame; otherwise complete the current GOP.
+            self.expiry_generation = Some(program.generation);
+            if program.target_ticks % self.gop_ticks == 0 {
+                self.phase = RunPhase::Finishing {
+                    mode: FinishMode::Exact(state.deadline_pts),
+                    boundary_seen: true,
+                };
+                VideoGate::StopBeforeSubmit
+            } else {
+                self.phase = RunPhase::Finishing {
+                    mode: FinishMode::NextKeyframe,
+                    boundary_seen: false,
+                };
+                if is_key {
+                    self.note_boundary();
+                    VideoGate::SubmitBoundary
+                } else {
+                    VideoGate::Submit
+                }
+            }
+        }
+
+        /// Cut point for the graceful tail drain, in absolute media ticks.
+        fn tail_cut_pts(&self) -> Option<i64> {
+            match self.phase {
+                RunPhase::Finishing {
+                    mode: FinishMode::Exact(deadline),
+                    ..
+                } => Some(deadline),
+                _ => None,
+            }
+        }
+
+        fn cause(&self) -> StopCause {
+            match self.expiry_generation {
+                Some(generation) => StopCause::TimerExpired { generation },
+                None => StopCause::Completed,
+            }
+        }
     }
 
     /// The runtime's handle on the supervisor thread and its shutdown report.
@@ -1373,6 +1597,7 @@ mod runtime {
             desired_tx: Sender<DesiredCommand>,
             metrics: Arc<strimserver_v2::control::metrics::Metrics>,
             path_events: Sender<strimserver_v2::control::state::PathEvent>,
+            timer_clock: MediaTimerClock,
         ) -> Result<Self, String> {
             let runtime_config = RuntimeConfig::from_config(config)?;
             // The supervisor owns the single startup-resource slot and hands it
@@ -1399,7 +1624,7 @@ mod runtime {
                 .set(sessions.clone())
                 .map_err(|_| "SRT session source already installed".to_owned())?;
             let listener_cancel = Arc::new(AtomicBool::new(false));
-            let listener_shutdown_timeout = config.stage_stop_timeout;
+            let listener_shutdown_timeout = config.derived_shutdown_bound();
             let listener_handle = {
                 let cancel = listener_cancel.clone();
                 let listener_sessions = sessions.clone();
@@ -1426,7 +1651,7 @@ mod runtime {
                 class: RestartClass::Restartable,
             }])
             .map_err(|error| error.to_string())?;
-            let stage_timeout = config.stage_stop_timeout;
+            let stage_timeout = config.derived_shutdown_bound();
             let (report_tx, report) = bounded(1);
             let supervisor_resources = resources.clone();
             let handle = thread::Builder::new()
@@ -1440,6 +1665,7 @@ mod runtime {
                         report_tx,
                         supervisor_resources,
                         metrics.clone(),
+                        timer_clock,
                     );
                 })
                 .map_err(|error| format!("spawn supervisor thread: {error}"))?;
@@ -1497,12 +1723,17 @@ mod runtime {
         report_tx: Sender<DrainReport>,
         resources: Arc<Mutex<Option<StartupResources>>>,
         metrics: Arc<strimserver_v2::control::metrics::Metrics>,
+        timer_clock: MediaTimerClock,
     ) {
         let ticker = crossbeam_channel::tick(SUPERVISOR_SLICE);
         let (exit_tx, exit_rx) = bounded::<TaskOutcome>(4);
         let mut task: Option<JoinHandle<()>> = None;
         let mut token: Option<ShutdownToken> = None;
         let mut generation = 0u64;
+        // Output media time produced by earlier runs of this supervisor. Each
+        // run publishes `offset + rebased_output`, so media time is monotonic
+        // across restarts and never restarts the timer's anchor.
+        let mut media_time_offset: i64 = 0;
         let mut desired = false;
         let mut restart_at: Option<Instant> = None;
         let mut shutting_down = false;
@@ -1541,7 +1772,21 @@ mod runtime {
                     }
                     task = None;
                     token = None;
-                    if desired && !shutting_down {
+                    media_time_offset =
+                        media_time_offset.saturating_add(outcome.produced_ticks);
+                    if matches!(outcome.cause, Some(StopCause::TimerExpired { .. })) {
+                        // The media thread expired the timer: commit desired
+                        // stopped, publish the cause, and never restart.
+                        desired = false;
+                        restart_at = None;
+                        supervisor.set_actual_egress(ActualEgress::Stopped);
+                        publish_actual_with_cause(
+                            &event_tx,
+                            &supervisor,
+                            ActualEgress::Stopped,
+                            outcome.cause,
+                        );
+                    } else if desired && !shutting_down {
                         handle_task_exit(
                             &mut supervisor,
                             outcome.error,
@@ -1552,7 +1797,12 @@ mod runtime {
                         );
                     } else {
                         supervisor.set_actual_egress(ActualEgress::Stopped);
-                        publish_actual(&event_tx, &supervisor, ActualEgress::Stopped);
+                        publish_actual_with_cause(
+                            &event_tx,
+                            &supervisor,
+                            ActualEgress::Stopped,
+                            outcome.cause,
+                        );
                     }
                 },
                 recv(ticker) -> _ => {
@@ -1583,12 +1833,28 @@ mod runtime {
                         };
                         task = None;
                         token = None;
-                        if desired {
-                            let error = match queued {
-                                Some(outcome) if outcome.generation == generation => {
-                                    outcome.error
-                                }
-                                _ => Some(TaskError::Restartable(RestartableError::Join(
+                        let current = queued.filter(|outcome| outcome.generation == generation);
+                        if let Some(outcome) = &current {
+                            media_time_offset =
+                                media_time_offset.saturating_add(outcome.produced_ticks);
+                        }
+                        if matches!(
+                            current.as_ref().and_then(|outcome| outcome.cause),
+                            Some(StopCause::TimerExpired { .. })
+                        ) {
+                            desired = false;
+                            restart_at = None;
+                            supervisor.set_actual_egress(ActualEgress::Stopped);
+                            publish_actual_with_cause(
+                                &event_tx,
+                                &supervisor,
+                                ActualEgress::Stopped,
+                                current.and_then(|outcome| outcome.cause),
+                            );
+                        } else if desired {
+                            let error = match current {
+                                Some(outcome) => outcome.error,
+                                None => Some(TaskError::Restartable(RestartableError::Join(
                                     "media task exited without reporting an outcome"
                                         .to_owned(),
                                 ))),
@@ -1603,10 +1869,11 @@ mod runtime {
                             );
                         } else {
                             supervisor.set_actual_egress(ActualEgress::Stopped);
-                            publish_actual(
+                            publish_actual_with_cause(
                                 &event_tx,
                                 &supervisor,
                                 ActualEgress::Stopped,
+                                current.and_then(|outcome| outcome.cause),
                             );
                         }
                     }
@@ -1620,6 +1887,8 @@ mod runtime {
                             match spawn_media(
                                 new_token.clone(),
                                 generation,
+                                media_time_offset,
+                                timer_clock.clone(),
                                 exit_tx.clone(),
                                 resources.clone(),
                             ) {
@@ -1642,9 +1911,19 @@ mod runtime {
                             }
                         }
                     } else if !desired && task.is_some() {
-                        cancel_and_join(&mut token, &mut task, &exit_rx, stage_timeout);
+                        let outcome =
+                            cancel_and_join(&mut token, &mut task, &exit_rx, stage_timeout);
+                        if let Some(outcome) = &outcome {
+                            media_time_offset =
+                                media_time_offset.saturating_add(outcome.produced_ticks);
+                        }
                         supervisor.set_actual_egress(ActualEgress::Stopped);
-                        publish_actual(&event_tx, &supervisor, ActualEgress::Stopped);
+                        publish_actual_with_cause(
+                            &event_tx,
+                            &supervisor,
+                            ActualEgress::Stopped,
+                            outcome.and_then(|outcome| outcome.cause),
+                        );
                     }
                 },
             }
@@ -1669,12 +1948,12 @@ mod runtime {
     /// run (never holding the lock across `run_media`). A panic inside `body`
     /// is caught here, the resources are put back, and the panic is translated
     /// into a restartable task error so the next start can take them again.
-    fn run_with_startup_resources<F>(
+    fn run_with_startup_resources<F, R>(
         resources: &Arc<Mutex<Option<StartupResources>>>,
         body: F,
-    ) -> Result<(), TaskError>
+    ) -> Result<R, TaskError>
     where
-        F: FnOnce(&mut StartupResources) -> Result<(), TaskError>,
+        F: FnOnce(&mut StartupResources) -> Result<R, TaskError>,
     {
         let mut guard = resources
             .lock()
@@ -1711,9 +1990,12 @@ mod runtime {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_media(
         token: ShutdownToken,
         generation: u64,
+        media_time_offset: i64,
+        timer_clock: MediaTimerClock,
         exit_tx: Sender<TaskOutcome>,
         resources: Arc<Mutex<Option<StartupResources>>>,
     ) -> std::io::Result<JoinHandle<()>> {
@@ -1725,46 +2007,71 @@ mod runtime {
                 // supervisor believes the task is alive forever (MAJ-10).
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     run_with_startup_resources(&resources, |owned| {
-                        media_task(context, owned)
+                        media_task(context, owned, media_time_offset, &timer_clock)
                     })
                 }));
-                let error = match outcome {
-                    Ok(Ok(())) => None,
-                    Ok(Err(error)) => Some(error),
+                let (error, report) = match outcome {
+                    Ok(Ok(report)) => (None, report),
+                    Ok(Err(error)) => (Some(error), RunReport::default()),
                     Err(payload) => {
                         // The helper restores resources on the inner panic; this
                         // outer arm only covers a panic before/after that call.
                         let message = panic_payload_message(&payload);
                         let redacted = strimserver_v2::logging::redact_error(&message);
                         log::error!(target: "media", "media task panicked: {redacted}");
-                        Some(TaskError::Restartable(RestartableError::Join(format!(
-                            "media task panicked: {redacted}"
-                        ))))
+                        (
+                            Some(TaskError::Restartable(RestartableError::Join(format!(
+                                "media task panicked: {redacted}"
+                            )))),
+                            RunReport::default(),
+                        )
                     }
                 };
-                let _ = exit_tx.send(TaskOutcome { generation, error });
+                let _ = exit_tx.send(TaskOutcome {
+                    generation,
+                    error,
+                    produced_ticks: report.produced_ticks,
+                    cause: report.cause,
+                });
             })
     }
 
+    /// Stop a running media task gracefully, then force it after the bound.
+    ///
+    /// A soft stop asks the media loop to finish the current output GOP; only
+    /// if the derived bound expires is the hard cancel raised and the thread
+    /// detached, so shutdown can never block on a stuck stage (EF5).
     fn cancel_and_join(
         token: &mut Option<ShutdownToken>,
         task: &mut Option<JoinHandle<()>>,
         exit_rx: &Receiver<TaskOutcome>,
         timeout: Duration,
-    ) {
-        if let Some(token) = token.take() {
-            token.cancel();
+    ) -> Option<TaskOutcome> {
+        if let Some(token) = token.as_ref() {
+            token.request_stop();
         }
         let Some(handle) = task.take() else {
-            return;
+            token.take();
+            return None;
         };
         match exit_rx.recv_timeout(timeout) {
-            Ok(_) | Err(RecvTimeoutError::Disconnected) => {
+            Ok(outcome) => {
+                token.take();
                 let _ = handle.join();
+                Some(outcome)
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                token.take();
+                let _ = handle.join();
+                None
             }
             Err(RecvTimeoutError::Timeout) => {
+                if let Some(token) = token.take() {
+                    token.cancel();
+                }
                 log::warn!(target: "supervisor", "media task exceeded its stop bound; detaching");
                 drop(handle);
+                None
             }
         }
     }
@@ -1832,9 +2139,19 @@ mod runtime {
         supervisor: &Supervisor,
         egress: ActualEgress,
     ) {
+        publish_actual_with_cause(event_tx, supervisor, egress, None);
+    }
+
+    fn publish_actual_with_cause(
+        event_tx: &Sender<SupervisorEvent>,
+        supervisor: &Supervisor,
+        egress: ActualEgress,
+        cause: Option<StopCause>,
+    ) {
         let actual = ActualState {
             egress,
             supervisor: supervisor.state(),
+            cause,
         };
         let _ = event_tx.send(SupervisorEvent::Actual(actual));
     }
@@ -1848,13 +2165,15 @@ mod runtime {
     fn media_task(
         context: TaskCtx,
         resources: &mut StartupResources,
-    ) -> Result<(), TaskError> {
+        media_time_offset: i64,
+        timer_clock: &MediaTimerClock,
+    ) -> Result<RunReport, TaskError> {
         let config = RUNTIME_CONFIG.get().ok_or_else(|| {
             TaskError::Fatal(FatalError::Config(
                 "media runtime config not installed".to_owned(),
             ))
         })?;
-        run_media(resources, config, &context)
+        run_media(resources, config, &context, media_time_offset, timer_clock)
     }
 
     /// The single run-start reset for a new media run (D91/D92).
@@ -1938,6 +2257,8 @@ mod runtime {
         audio_tracker: &mut DecodeErrorTracker,
         generation: &mut u64,
         pacing: &mut PacingController<C, P>,
+        cut_output_pts: Option<i64>,
+        media_time_offset: i64,
     ) -> Result<(), TaskError> {
         // No `pacing.request_reanchor()` here; see the doc comment (D105).
         let _ = pacing;
@@ -1950,6 +2271,8 @@ mod runtime {
             audio_samples,
             *video_sink_tb,
             force_idr,
+            cut_output_pts,
+            media_time_offset,
         )?;
         resources.offline.seek_to_start().map_err(|error| {
             restartable(RestartableError::OfflineDecode(error.description()))
@@ -1977,8 +2300,17 @@ mod runtime {
         resources: &mut StartupResources,
         config: &RuntimeConfig,
         context: &TaskCtx,
-    ) -> Result<(), TaskError> {
-        run_media_with(resources, config, context, open_session)
+        media_time_offset: i64,
+        timer_clock: &MediaTimerClock,
+    ) -> Result<RunReport, TaskError> {
+        run_media_with(
+            resources,
+            config,
+            context,
+            open_session,
+            media_time_offset,
+            timer_clock,
+        )
     }
 
     /// The testable body of [`run_media`] with an injectable mux opener (D138).
@@ -1986,12 +2318,15 @@ mod runtime {
     /// Production passes [`open_session`] verbatim, so behaviour is unchanged;
     /// the reachability test drives the same loop with a recording mux and a
     /// real live publisher to prove the install seam actually adopts it.
+    #[allow(clippy::too_many_arguments)]
     fn run_media_with<S, F>(
         resources: &mut StartupResources,
         config: &RuntimeConfig,
         context: &TaskCtx,
         open: F,
-    ) -> Result<(), TaskError>
+        media_time_offset: i64,
+        timer_clock: &MediaTimerClock,
+    ) -> Result<RunReport, TaskError>
     where
         S: RtmpSession,
         F: FnOnce(
@@ -2055,9 +2390,20 @@ mod runtime {
         // keyframe instead of mid-GOP (D125).
         let mut live_await_keyframe = false;
         let mut generation = 1u64;
+        // Media-time timer driver. The GOP length decides whether a target
+        // aligned to a GOP boundary stops exactly before the deadline frame.
+        let gop_ticks = i64::from(config.video_encoder.gop())
+            .saturating_mul(TIMER_TICKS_PER_SECOND / i64::from(VIDEO_FPS));
+        let mut timer = MediaTimerRun::new(timer_clock.clone(), media_time_offset, gop_ticks);
 
         let result = loop {
             if context.shutdown.is_cancelled() {
+                break Ok(());
+            }
+            if context.shutdown.is_stop_requested() {
+                timer.request_stop();
+            }
+            if timer.is_done() {
                 break Ok(());
             }
 
@@ -2067,7 +2413,12 @@ mod runtime {
             // (D120), so the handoff reconnects nothing and loses no sequence.
             // The rejected-publisher skip is session state now, so it survives
             // a restart (D140).
-            let handoff = sessions.take_with_sequence(cancelled.clone(), SRT_HANDOFF_TIMEOUT);
+            let handoff = if timer.is_finishing() {
+                // A finishing run takes no new publisher.
+                None
+            } else {
+                sessions.take_with_sequence(cancelled.clone(), SRT_HANDOFF_TIMEOUT)
+            };
             if let Some((demux, sequence)) = handoff {
                 // Own the session from the instant it is taken: if any branch
                 // below drops this guard without installing it into `live`, the
@@ -2189,6 +2540,12 @@ mod runtime {
                 }
             }
 
+            if live_ended && timer.is_finishing() {
+                // A publisher that ends while we are finishing must not switch
+                // us back to the offline fallback: the run is closing.
+                break Ok(());
+            }
+
             if live_ended {
                 // Switching back to the offline fallback rebuilds the offline
                 // source pipeline and starts a clean epoch (D74/Q9a).
@@ -2233,6 +2590,8 @@ mod runtime {
                                 &mut audio_tracker,
                                 &mut generation,
                                 &mut pacing,
+                                timer.tail_cut_pts(),
+                                timer.offset,
                             ) {
                                 break Err(error);
                             }
@@ -2269,9 +2628,23 @@ mod runtime {
                 &mut silence,
                 &mut pacing,
                 &cancelled,
+                &mut timer,
             ) {
                 break Err(error);
             }
+            if timer.is_done() {
+                break Ok(());
+            }
+        };
+
+        // A run that reached the deadline/stop reports why; a restartable
+        // error has no graceful cause.
+        let run_report = RunReport {
+            produced_ticks: last_video_output,
+            cause: match &result {
+                Ok(()) => Some(timer.cause()),
+                Err(_) => None,
+            },
         };
 
         // D132/D133/D138: egress end (graceful stop, timer expiry, or a
@@ -2300,6 +2673,8 @@ mod runtime {
             &mut audio_samples,
             video_sink_tb,
             &mut force_idr,
+            timer.tail_cut_pts(),
+            media_time_offset,
         ) {
             log::warn!(target: "media", "graceful stop tail drain failed: {error}");
         }
@@ -2325,12 +2700,19 @@ mod runtime {
         );
         resources.metrics.set_rtmp_connected(false);
         log::info!(target: "media", "media pipeline stopped");
-        result
+        match result {
+            Ok(()) => Ok(run_report),
+            Err(error) => Err(error),
+        }
     }
 
     /// Flush the filter graphs and encoders at offline EOF, then leave them
     /// reset for the next loop.  All emitted timestamps are rebased onto the
     /// monotonic output clock so the second loop cannot go backward (D68).
+    ///
+    /// `cut_output_pts`/`media_time_offset` carry an in-progress exact timer
+    /// deadline through the EOF drain so buffered tail frames are not written
+    /// past it.
     fn finish_epoch<S: RtmpSession>(
         resources: &mut StartupResources,
         mux: &mut S,
@@ -2339,6 +2721,8 @@ mod runtime {
         audio_samples: &mut i64,
         video_sink_tb: AVRational,
         force_idr: &mut bool,
+        cut_output_pts: Option<i64>,
+        media_time_offset: i64,
     ) -> Result<(), TaskError> {
         finish_epoch_pipeline(
             &mut resources.source.video_filter,
@@ -2351,6 +2735,8 @@ mod runtime {
             audio_samples,
             video_sink_tb,
             force_idr,
+            cut_output_pts,
+            media_time_offset,
         )
     }
 
@@ -2366,6 +2752,8 @@ mod runtime {
         rebaser: &mut OutputRebaser,
         video_sink_tb: AVRational,
         force_idr: &mut bool,
+        cut_output_pts: Option<i64>,
+        media_time_offset: i64,
     ) -> Result<(), TaskError> {
         video_filter
             .finish()
@@ -2375,6 +2763,13 @@ mod runtime {
                 Ok(Some(mut filtered)) => {
                     let input = rescale(filtered.pts(), video_sink_tb, OUTPUT_90K).unwrap_or(0);
                     let output = rebaser.rebase_video(input);
+                    // The graceful tail must never submit a frame at/after the
+                    // timer's exact deadline.
+                    if cut_output_pts
+                        .is_some_and(|cut| media_time_offset.saturating_add(output) >= cut)
+                    {
+                        break;
+                    }
                     let pts = rescale(output, OUTPUT_90K, VIDEO_ENCODER_TIME_BASE).unwrap_or(output);
                     filtered.set_pts(pts);
                     apply_forced_idr(&mut filtered, force_idr);
@@ -2401,6 +2796,7 @@ mod runtime {
     /// The source-independent body of an epoch flush.  Split out so the
     /// software integration test can drive the same production drain without a
     /// real offline demuxer (D78).
+    #[allow(clippy::too_many_arguments)]
     fn finish_epoch_pipeline<S: RtmpSession>(
         video_filter: &mut FilterGraph,
         audio_filter: Option<&mut FilterGraph>,
@@ -2412,6 +2808,8 @@ mod runtime {
         audio_samples: &mut i64,
         video_sink_tb: AVRational,
         force_idr: &mut bool,
+        cut_output_pts: Option<i64>,
+        media_time_offset: i64,
     ) -> Result<(), TaskError> {
         drain_filtered_video_epoch(
             video_filter,
@@ -2420,6 +2818,8 @@ mod runtime {
             rebaser,
             video_sink_tb,
             force_idr,
+            cut_output_pts,
+            media_time_offset,
         )?;
 
         // A video-only source has no audio graph to drain (D74/Q8a).
@@ -2433,6 +2833,11 @@ mod runtime {
                         let samples = filtered.nb_samples().max(0) as i64;
                         let output = rebaser.rebase_audio(*audio_samples, samples);
                         *audio_samples = audio_samples.saturating_add(samples);
+                        if cut_output_pts.is_some_and(|cut| {
+                            media_time_offset.saturating_add(output) >= cut
+                        }) {
+                            break;
+                        }
                         let pts = rescale(output, OUTPUT_90K, AUDIO_ENCODER_TIME_BASE)
                             .unwrap_or(output);
                         filtered.set_pts(pts);
@@ -2472,6 +2877,7 @@ mod runtime {
     /// Restartable errors leave the mux/encoder session broken, so the result
     /// gate keeps them from attempting this.  In-run epoch boundaries never
     /// call this function.
+    #[allow(clippy::too_many_arguments)]
     fn finish_graceful_tail_if_ok<S: RtmpSession>(
         result: &Result<(), TaskError>,
         video_filter: &mut FilterGraph,
@@ -2484,6 +2890,8 @@ mod runtime {
         audio_samples: &mut i64,
         video_sink_tb: AVRational,
         force_idr: &mut bool,
+        cut_output_pts: Option<i64>,
+        media_time_offset: i64,
     ) -> Result<(), TaskError> {
         // Guard first: a restartable failure must not touch the encoders.
         if result.is_err() {
@@ -2502,13 +2910,21 @@ mod runtime {
             audio_samples,
             video_sink_tb,
             force_idr,
+            cut_output_pts,
+            media_time_offset,
         )?;
 
+        let video_boundary = if cut_output_pts.is_some() {
+            DrainBoundary::StopAtNextKeyframe
+        } else {
+            DrainBoundary::None
+        };
         drain_encoder_tail(
             video_encoder,
             mux,
             PacketClock::video(),
             "video",
+            video_boundary,
         )?;
 
         // An audio encoder's flushed packet timestamps are not authoritative;
@@ -2523,6 +2939,7 @@ mod runtime {
                 AUDIO_TAIL_FRAME_SAMPLES,
             ),
             "audio",
+            DrainBoundary::None,
         )
     }
 
@@ -2534,6 +2951,7 @@ mod runtime {
         mux: &mut S,
         clock: PacketClock<'_>,
         stream: &'static str,
+        boundary: DrainBoundary,
     ) -> Result<(), TaskError> {
         if !encoder.advertises_encoder_flush() {
             log::info!(
@@ -2545,7 +2963,7 @@ mod runtime {
         encoder.send_frame(None).map_err(|error| {
             restartable(RestartableError::EncodeDied(error.description()))
         })?;
-        drain_encoded_limited(encoder, mux, clock, MAX_TAIL_PACKETS)?;
+        drain_encoded_limited(encoder, mux, clock, MAX_TAIL_PACKETS, boundary)?;
         log::info!(target: "media", "graceful stop: {stream} encoder tail drained");
         Ok(())
     }
@@ -2576,6 +2994,7 @@ mod runtime {
         silence: &mut SilenceGenerator,
         pacing: &mut PacingController<C, P>,
         cancelled: &AtomicBool,
+        timer: &mut MediaTimerRun,
     ) -> Result<(), TaskError> {
         // The pacer is consulted only for offline-sourced video.  Live SRT
         // frames carry the publisher's own real-time pacing.
@@ -2599,6 +3018,7 @@ mod runtime {
                     last_video_output,
                     pacing,
                     cancelled,
+                    timer,
                 )?;
                 if resources.source.audio_decoder.is_none() {
                     emit_silence_until(
@@ -2621,6 +3041,8 @@ mod runtime {
                 audio_packet_clock,
                 audio_samples,
                 audio_tracker,
+                timer.tail_cut_pts(),
+                timer.offset,
             ),
             PacketKind::Other => Ok(()),
         }
@@ -2639,6 +3061,7 @@ mod runtime {
         last_video_output: &mut i64,
         pacing: &mut PacingController<C, P>,
         cancelled: &std::sync::atomic::AtomicBool,
+        timer: &mut MediaTimerRun,
     ) -> Result<(), TaskError> {
         let mut frames = Vec::new();
         // Tag decoded frames with their real provenance so the ledger/arbiter
@@ -2698,6 +3121,18 @@ mod runtime {
                             .unwrap_or(0);
                         let output = rebaser.rebase_video(input);
                         *last_video_output = output;
+                        // Latch the timer on an encoded keyframe and decide
+                        // whether this frame is past the stop boundary.
+                        let frame_is_key = filtered.is_key() || *force_idr;
+                        let gate = timer.before_submit(timer.media_pts(output), frame_is_key);
+                        if gate == VideoGate::StopBeforeSubmit {
+                            return Ok(());
+                        }
+                        let boundary = if gate == VideoGate::SubmitBoundary {
+                            DrainBoundary::StopAtNextKeyframe
+                        } else {
+                            DrainBoundary::None
+                        };
                         // Pace the rebased output timeline before submitting
                         // the frame.  Audio packets are interleaved in file
                         // order, so this wait cannot let audio run ahead by
@@ -2735,10 +3170,12 @@ mod runtime {
                             })?;
                         resources.metrics.inc_video_frames_encoded();
                         let before = resources.video_encoder.video_ledger_counters();
-                        let outcome = drain_encoded(
+                        let outcome = drain_encoded_limited(
                             &mut resources.video_encoder,
                             mux,
                             PacketClock::video(),
+                            usize::MAX,
+                            boundary,
                         )?;
                         let after = resources.video_encoder.video_ledger_counters();
                         let ledger_dropped = (after.dropped_empty
@@ -2758,6 +3195,10 @@ mod runtime {
                         if outcome.request_idr {
                             resources.metrics.inc_drop_windows();
                             *force_idr = true;
+                        }
+                        if outcome.boundary_keyframe {
+                            timer.note_boundary();
+                            return Ok(());
                         }
                     }
                     Ok(None) => break,
@@ -2859,6 +3300,8 @@ mod runtime {
         audio_packet_clock: &mut AudioPacketClock,
         audio_samples: &mut i64,
         tracker: &mut DecodeErrorTracker,
+        boundary_pts: Option<i64>,
+        media_time_offset: i64,
     ) -> Result<(), TaskError> {
         // A video-only source has no audio decoder to feed (D74/Q8a).
         let Some(audio_decoder) = resources.source.audio_decoder.as_mut() else {
@@ -2911,6 +3354,13 @@ mod runtime {
                                 let samples = filtered.nb_samples().max(0) as i64;
                                 let output = rebaser.rebase_audio(*audio_samples, samples);
                                 *audio_samples = audio_samples.saturating_add(samples);
+                                // Cut audio at the same boundary as video: no
+                                // packet at/after the exact deadline is written.
+                                if boundary_pts.is_some_and(|cut| {
+                                    media_time_offset.saturating_add(output) >= cut
+                                }) {
+                                    return Ok(());
+                                }
                                 let pts = rescale(output, OUTPUT_90K, AUDIO_ENCODER_TIME_BASE)
                                     .unwrap_or(output);
                                 filtered.set_pts(pts);
@@ -3044,6 +3494,16 @@ mod runtime {
     #[derive(Clone, Copy, Debug, Default)]
     struct DrainOutcome {
         request_idr: bool,
+        /// A graceful-finish drain saw and dropped the next GOP's keyframe.
+        boundary_keyframe: bool,
+    }
+
+    /// Whether a drain must stop at the first encoded keyframe of the next GOP.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    enum DrainBoundary {
+        #[default]
+        None,
+        StopAtNextKeyframe,
     }
 
     /// The small packet-source seam `drain_encoded` needs.  Production uses
@@ -3084,7 +3544,7 @@ mod runtime {
         mux: &mut S,
         clock: PacketClock<'_>,
     ) -> Result<DrainOutcome, TaskError> {
-        drain_encoded_limited(source, mux, clock, usize::MAX)
+        drain_encoded_limited(source, mux, clock, usize::MAX, DrainBoundary::None)
     }
 
     /// Bounded form of [`drain_encoded`] used by the graceful-stop tail drain.
@@ -3095,6 +3555,7 @@ mod runtime {
         mux: &mut S,
         mut clock: PacketClock<'_>,
         max_packets: usize,
+        boundary: DrainBoundary,
     ) -> Result<DrainOutcome, TaskError> {
         let kind = clock.stream();
         let mut outcome = DrainOutcome::default();
@@ -3118,6 +3579,16 @@ mod runtime {
             let duration = packet.duration();
             let size = packet.size();
             let is_key = packet.is_key();
+
+            if kind == StreamKind::Video
+                && boundary == DrainBoundary::StopAtNextKeyframe
+                && is_key
+            {
+                // The next GOP's first keyframe must never reach the mux: the
+                // graceful close ends with the previous GOP's last packet.
+                outcome.boundary_keyframe = true;
+                return Ok(outcome);
+            }
 
             if kind == StreamKind::Video {
                 match source.classify_video(pts, size, is_key) {
@@ -3227,8 +3698,10 @@ mod runtime {
 
     impl DrainHooks for MediaShutdownHooks<'_> {
         fn stop_producers(&mut self) {
-            if let Some(token) = self.token.take() {
-                token.cancel();
+            // Graceful first: finish the current GOP. The coordinator's bounded
+            // join is the wait; `force_unblock` raises the hard cancel.
+            if let Some(token) = self.token.as_ref() {
+                token.request_stop();
             }
         }
         fn send_eos(&mut self) {}
@@ -3262,8 +3735,12 @@ mod runtime {
         }
 
         fn force_unblock(&mut self, _stage: JoinStage) {
-            // The task observes the ShutdownToken at every bounded wait.  If it
-            // still has not exited, detach it so the drain itself cannot block.
+            // The soft stop did not finish within the derived bound: raise the
+            // hard cancel so every blocking read/pacing wait unblocks, then
+            // detach so the drain itself cannot block.
+            if let Some(token) = self.token.take() {
+                token.cancel();
+            }
             self.task.take();
             self.joined = true;
         }
@@ -3348,6 +3825,8 @@ mod runtime {
                 &mut audio_samples,
                 sink_tb,
                 &mut force_idr,
+                None,
+                0,
             )
             .expect("finish_epoch drains the software pipeline");
 
@@ -3502,6 +3981,8 @@ mod runtime {
             let mut pumped = 0usize;
             let mut last_video_output = 0i64;
             let mut silence = SilenceGenerator::new();
+            let mut timer =
+                MediaTimerRun::new(MediaTimerClock::new(), 0, TIMER_TICKS_PER_SECOND);
             while pumped < count {
                 let item = match resources.offline.next_packet() {
                     Ok(Some(item)) => item,
@@ -3529,6 +4010,7 @@ mod runtime {
                     &mut silence,
                     pacing,
                     &state.cancelled,
+                    &mut timer,
                 )
                 .expect("production media dispatch succeeds");
                 pumped += 1;
@@ -3857,12 +4339,19 @@ mod runtime {
                 cancel_on_first_packet: cancel.clone(),
             };
 
+            let timer_clock = MediaTimerClock::new();
+            let media_clock = timer_clock.clone();
             let media = thread::spawn(move || {
                 let config = config;
                 let context = context;
-                run_media_with(&mut resources, &config, &context, move |_res, _cfg, _deadline| {
-                    Ok(mux)
-                })
+                run_media_with(
+                    &mut resources,
+                    &config,
+                    &context,
+                    move |_res, _cfg, _deadline| Ok(mux),
+                    0,
+                    &media_clock,
+                )
             });
 
             // Offer the publisher only after the media loop is already polling
@@ -4542,6 +5031,8 @@ mod runtime {
                     &mut state.audio_tracker,
                     &mut state.generation,
                     &mut pacing,
+                    None,
+                    0,
                 )
                 .expect("the production offline EOF transition succeeds");
             }
@@ -4851,6 +5342,76 @@ mod runtime {
             encoder
         }
 
+        /// The offline EOF epoch drain passes the in-progress timer deadline to
+        /// the filter flush, so buffered frames at/after an exact cut are never
+        /// written (finding 7).
+        #[test]
+        fn offline_eof_epoch_drain_respects_an_exact_timer_cut() {
+            const FRAME_TICKS: i64 = OUTPUT_TIME_BASE / VIDEO_FPS as i64;
+            const FRAMES: i64 = 6;
+            // The fourth frame lands on the deadline.
+            const CUT: i64 = FRAME_TICKS * 3;
+
+            let mut resources =
+                software_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let (mut mux, peer, _captured) =
+                tcp_recording_av_mux(&resources.video_encoder, &resources.audio_encoder);
+            let mut rebaser = OutputRebaser::new();
+            let mut audio_packet_clock = AudioPacketClock::new();
+            let mut audio_samples = 0i64;
+            let mut force_idr = true;
+            let sink_tb = resources.source.video_filter.sink_time_base();
+
+            for index in 0..FRAMES {
+                let mut frame = Frame::new_video(
+                    64,
+                    64,
+                    AV_PIX_FMT_YUV420P,
+                    index * FRAME_TICKS,
+                )
+                .expect("video frame allocates");
+                resources
+                    .source
+                    .video_filter
+                    .push_frame(&mut frame)
+                    .expect("filter accepts the frame");
+            }
+
+            finish_epoch(
+                &mut resources,
+                &mut mux,
+                &mut rebaser,
+                &mut audio_packet_clock,
+                &mut audio_samples,
+                sink_tb,
+                &mut force_idr,
+                Some(CUT),
+                0,
+            )
+            .expect("the EOF epoch drain completes");
+
+            let video_outputs: Vec<i64> = mux
+                .timestamps
+                .iter()
+                .filter(|(stream, _, _)| *stream == StreamKind::Video)
+                .map(|&(_, _, pts)| {
+                    rescale(pts, VIDEO_ENCODER_TIME_BASE, OUTPUT_90K).unwrap_or(pts)
+                })
+                .collect();
+            assert!(
+                !video_outputs.is_empty(),
+                "the drain must write the pre-boundary frames"
+            );
+            assert!(
+                video_outputs.iter().all(|&pts| pts < CUT),
+                "the EOF drain wrote a frame at/after the timer boundary: {video_outputs:?}"
+            );
+
+            mux.write_trailer().expect("FLV trailer writes");
+            drop(mux);
+            peer.join().expect("peer thread exits");
+        }
+
         /// D91: with a reordering software encoder and the real epoch pipeline,
         /// video DTS must stay non-decreasing across the offline-loop boundary.
         /// The old `Encoder::flush` reset reseeded the generator from a
@@ -4963,6 +5524,8 @@ mod runtime {
                     &mut audio_samples,
                     sink_tb,
                     &mut force_idr,
+                    None,
+                    0,
                 )
                 .expect("the production epoch drain completes");
                 // A reset would drop the recorded timeline (None) or rewind it;
@@ -4974,7 +5537,6 @@ mod runtime {
                     .rebuild_filters(None)
                     .expect("fresh video graph rebuilds after the boundary");
                 rebaser.on_discontinuity();
-                    resources.metrics.inc_pipeline_discontinuities();
                 epoch_packet_counts.push(mux.timestamps.len());
             }
 
@@ -5145,6 +5707,8 @@ mod runtime {
                 &mut audio_samples,
                 video_sink_tb,
                 &mut force_idr,
+                None,
+                0,
             )
             .expect("a graceful stop drains the tail");
             let after_tail = mux.timestamps.len();
@@ -5252,6 +5816,8 @@ mod runtime {
                 &mut audio_samples,
                 video_sink_tb,
                 &mut force_idr,
+                None,
+                0,
             )
             .expect("the graceful stop skips the non-flush video tail");
             let video_after_tail = mux
@@ -5328,6 +5894,8 @@ mod runtime {
                 &mut audio_samples,
                 video_sink_tb,
                 &mut force_idr,
+                None,
+                0,
             )
             .expect("the restartable path skips the tail drain");
             assert_eq!(
@@ -5399,6 +5967,8 @@ mod runtime {
                     &mut audio_packet_clock,
                     &mut audio_samples,
                     &mut tracker,
+                    None,
+                    0,
                 )
                 .expect("healthy AAC decodes");
             }
@@ -5420,6 +5990,8 @@ mod runtime {
                 &mut audio_packet_clock,
                 &mut audio_samples,
                 &mut tracker,
+                None,
+                0,
             )
             .expect("a recoverable AAC fault must not abort egress");
             assert!(
@@ -5436,6 +6008,8 @@ mod runtime {
                     &mut audio_packet_clock,
                     &mut audio_samples,
                     &mut tracker,
+                    None,
+                    0,
                 )
                 .expect("audio continues after a corrupt packet");
             }
@@ -5447,6 +6021,88 @@ mod runtime {
             assert!(
                 after > before,
                 "audio output must continue after a corrupt AAC packet: {before} -> {after}"
+            );
+
+            mux.write_trailer().expect("FLV trailer writes");
+            drop(mux);
+            peer.join().expect("peer thread exits");
+        }
+
+        /// The audio production seam cuts at the exact timer boundary: once a
+        /// boundary is supplied, no audio frame at/after it may reach the mux.
+        #[test]
+        fn process_audio_drops_frames_at_or_after_the_boundary() {
+            let mut resources =
+                real_stream_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let (mut mux, peer, _captured) =
+                tcp_recording_av_mux(&resources.video_encoder, &resources.audio_encoder);
+            let mut rebaser = OutputRebaser::new();
+            let mut audio_packet_clock = AudioPacketClock::new();
+            let mut audio_samples = 0i64;
+            let mut tracker = DecodeErrorTracker::new();
+
+            let mut audio_items = Vec::new();
+            while audio_items.len() < 16 {
+                match resources.offline.next_packet().expect("offline demux reads") {
+                    Some(item) if item.kind == PacketKind::Audio => audio_items.push(item),
+                    Some(_) => continue,
+                    None => break,
+                }
+            }
+            assert!(
+                audio_items.len() >= 4,
+                "the offline fixture must expose enough AAC packets"
+            );
+
+            let audio_written = |mux: &RecordingMux| {
+                mux.timestamps
+                    .iter()
+                    .filter(|(stream, _, _)| *stream == StreamKind::Audio)
+                    .count()
+            };
+
+            // Write at least one frame so the cut has a real output position.
+            let mut fed = 0usize;
+            while fed < audio_items.len() {
+                process_audio(
+                    &mut resources,
+                    &audio_items[fed].packet,
+                    &mut mux,
+                    &mut rebaser,
+                    &mut audio_packet_clock,
+                    &mut audio_samples,
+                    &mut tracker,
+                    None,
+                    0,
+                )
+                .expect("healthy AAC decodes");
+                fed += 1;
+                if audio_written(&mux) > 0 && fed < audio_items.len() {
+                    break;
+                }
+            }
+            let before = audio_written(&mux);
+            assert!(before > 0, "audio must be written before the boundary");
+
+            let boundary = rebaser.next_audio_out();
+            for item in &audio_items[fed..] {
+                process_audio(
+                    &mut resources,
+                    &item.packet,
+                    &mut mux,
+                    &mut rebaser,
+                    &mut audio_packet_clock,
+                    &mut audio_samples,
+                    &mut tracker,
+                    Some(boundary),
+                    0,
+                )
+                .expect("a boundary cut is not an error");
+            }
+            assert_eq!(
+                audio_written(&mux),
+                before,
+                "audio at/after the exact boundary must not be written"
             );
 
             mux.write_trailer().expect("FLV trailer writes");
@@ -5488,6 +6144,8 @@ mod runtime {
             let cancelled = AtomicBool::new(false);
             let mut last_video_output = 0i64;
             let mut silence = SilenceGenerator::new();
+            let mut timer =
+                MediaTimerRun::new(MediaTimerClock::new(), 0, TIMER_TICKS_PER_SECOND);
 
             let mut dispatch = |item: &DemuxedPacket,
                                 video_tracker: &mut DecodeErrorTracker,
@@ -5512,6 +6170,7 @@ mod runtime {
                     &mut silence,
                     &mut pacing,
                     &cancelled,
+                    &mut timer,
                 )
             };
 
@@ -5682,7 +6341,7 @@ mod runtime {
                 video_encoder,
             ))));
 
-            let result = run_with_startup_resources(&resources, |_owned| {
+            let result = run_with_startup_resources(&resources, |_owned| -> Result<(), TaskError> {
                 panic!("synthetic media-task panic");
             });
             let error = result.expect_err("the panic must become a task error");
@@ -5816,6 +6475,250 @@ mod runtime {
                 "discardcorrupt missing: {flags:#x}"
             );
             assert_ne!(flags & AVFMT_FLAG_GENPTS, 0, "genpts missing: {flags:#x}");
+        }
+    }
+
+    /// Media-time timer and GOP-boundary outcome tests (non-software build).
+    #[cfg(test)]
+    mod media_time_timer_tests {
+        use super::*;
+        use std::collections::VecDeque;
+
+        use strimserver_v2::media::mux_rtmp::MuxError;
+        use strimserver_v2::media::video_ledger::LedgerDecision;
+
+        fn secs(n: i64) -> i64 {
+            n.saturating_mul(TIMER_TICKS_PER_SECOND)
+        }
+
+        fn clock_with_program(
+            generation: u64,
+            target_ticks: i64,
+            policy: AnchorPolicy,
+            not_before_pts: i64,
+        ) -> MediaTimerClock {
+            let clock = MediaTimerClock::new();
+            clock
+                .program
+                .publish(generation, true, target_ticks, policy, not_before_pts);
+            clock
+        }
+
+        #[test]
+        fn aligned_target_stops_exactly_before_the_deadline_frame() {
+            let clock = clock_with_program(1, secs(2), AnchorPolicy::FirstFrame, 0);
+            let mut timer = MediaTimerRun::new(clock.clone(), 0, secs(1));
+
+            // First encoded keyframe latches the anchor and deadline.
+            assert_eq!(timer.before_submit(0, true), VideoGate::Submit);
+            let state = clock.state_snapshot();
+            assert_eq!(state.anchor_generation, 1);
+            assert_eq!(state.deadline_pts, secs(2));
+
+            // The frame just before the deadline is written.
+            assert_eq!(timer.before_submit(secs(2) - 1, false), VideoGate::Submit);
+
+            // The deadline lands on a GOP boundary, so its keyframe is refused.
+            assert_eq!(
+                timer.before_submit(secs(2), true),
+                VideoGate::StopBeforeSubmit
+            );
+            assert!(timer.is_done());
+            assert_eq!(timer.tail_cut_pts(), Some(secs(2)));
+            assert_eq!(
+                timer.cause(),
+                StopCause::TimerExpired { generation: 1 }
+            );
+        }
+
+        #[test]
+        fn non_aligned_target_completes_the_current_gop() {
+            let target = secs(2).saturating_add(TIMER_TICKS_PER_SECOND / 2);
+            let clock = clock_with_program(3, target, AnchorPolicy::FirstFrame, 0);
+            let mut timer = MediaTimerRun::new(clock.clone(), 0, secs(1));
+
+            assert_eq!(timer.before_submit(0, true), VideoGate::Submit);
+            let deadline = clock.state_snapshot().deadline_pts;
+            assert_eq!(deadline, target);
+
+            // The deadline falls mid-GOP: keep writing to the GOP end.
+            assert_eq!(timer.before_submit(deadline + 1, false), VideoGate::Submit);
+            assert!(
+                timer.is_finishing(),
+                "a non-aligned target enters GOP completion, not an exact cut"
+            );
+            // The next encoded keyframe is the boundary and is dropped.
+            assert_eq!(
+                timer.before_submit(secs(3), true),
+                VideoGate::SubmitBoundary
+            );
+            assert!(timer.is_done());
+            assert_eq!(timer.tail_cut_pts(), None);
+            assert_eq!(
+                timer.cause(),
+                StopCause::TimerExpired { generation: 3 }
+            );
+        }
+
+        #[test]
+        fn soft_stop_finishes_the_gop_and_reports_completed() {
+            let clock = clock_with_program(1, secs(10), AnchorPolicy::FirstFrame, 0);
+            let mut timer = MediaTimerRun::new(clock, 0, secs(1));
+            timer.request_stop();
+            assert!(timer.is_finishing());
+
+            assert_eq!(timer.before_submit(secs(1), false), VideoGate::Submit);
+            assert_eq!(
+                timer.before_submit(secs(2), true),
+                VideoGate::SubmitBoundary
+            );
+            assert!(timer.is_done());
+            assert_eq!(timer.cause(), StopCause::Completed);
+            assert_eq!(timer.tail_cut_pts(), None);
+        }
+
+        #[test]
+        fn rearm_next_keyframe_waits_for_not_before_pts() {
+            let clock = clock_with_program(1, secs(5), AnchorPolicy::FirstFrame, 0);
+            let mut timer = MediaTimerRun::new(clock.clone(), 0, secs(1));
+            assert_eq!(timer.before_submit(secs(1), true), VideoGate::Submit);
+            assert_eq!(clock.state_snapshot().anchor_generation, 1);
+
+            // Control re-arms while running: latch only on a keyframe at/after
+            // the latest published PTS.
+            clock
+                .program
+                .publish(2, true, secs(5), AnchorPolicy::NextKeyframe, secs(10));
+            assert_eq!(timer.before_submit(secs(5), true), VideoGate::Submit);
+            assert_eq!(
+                clock.state_snapshot().anchor_generation,
+                1,
+                "a keyframe before not_before_pts must not latch the re-arm"
+            );
+
+            assert_eq!(timer.before_submit(secs(12), true), VideoGate::Submit);
+            let state = clock.state_snapshot();
+            assert_eq!(state.anchor_generation, 2);
+            assert_eq!(state.anchor_pts, secs(12));
+            assert_eq!(state.deadline_pts, secs(17));
+        }
+
+        #[test]
+        fn media_time_offset_is_added_to_every_published_pts() {
+            let clock = clock_with_program(1, secs(2), AnchorPolicy::FirstFrame, 0);
+            let mut timer = MediaTimerRun::new(clock.clone(), secs(100), secs(1));
+            assert_eq!(timer.media_pts(0), secs(100));
+
+            assert_eq!(timer.before_submit(secs(100), true), VideoGate::Submit);
+            let state = clock.state_snapshot();
+            assert_eq!(state.media_pts, secs(100));
+            assert_eq!(state.anchor_pts, secs(100));
+            assert_eq!(state.deadline_pts, secs(102));
+        }
+
+        // --- Encoded drain boundary (Phase 3) -----------------------------
+
+        struct FakeSource {
+            packets: VecDeque<Packet>,
+        }
+
+        impl EncodedPacketSource for FakeSource {
+            fn receive_encoded(&mut self) -> Result<Option<Packet>, strimserver_v2::media::av::AvError>
+            {
+                Ok(self.packets.pop_front())
+            }
+
+            fn classify_video(&mut self, _pts: i64, _size: usize, _is_key: bool) -> LedgerDecision {
+                LedgerDecision::Accept
+            }
+
+            fn fill_video_dts(&mut self, pts: i64) -> Option<i64> {
+                Some(pts)
+            }
+
+            fn video_ledger_mut(&mut self) -> Option<&mut VideoPacketLedger> {
+                None
+            }
+        }
+
+        #[derive(Default)]
+        struct FakeMux {
+            written_keys: Vec<bool>,
+            trailer: bool,
+        }
+
+        impl RtmpSession for FakeMux {
+            fn write_header(&mut self) -> Result<(), MuxError> {
+                Ok(())
+            }
+
+            fn write_packet(&mut self, packet: &mut EncodedPacket) -> Result<(), MuxError> {
+                self.written_keys.push(packet.packet().is_key());
+                Ok(())
+            }
+
+            fn write_trailer(&mut self) -> Result<(), MuxError> {
+                self.trailer = true;
+                Ok(())
+            }
+        }
+
+        fn packet(pts: i64, key: bool) -> Packet {
+            Packet::new_with_payload(16, pts, pts, key).expect("fake packet allocates")
+        }
+
+        #[test]
+        fn drain_stops_at_the_next_keyframe_and_never_writes_it() {
+            let mut source = FakeSource {
+                packets: VecDeque::from(vec![
+                    packet(0, false),
+                    packet(1, false),
+                    packet(2, true),
+                    packet(3, false),
+                ]),
+            };
+            let mut mux = FakeMux::default();
+            let outcome = drain_encoded_limited(
+                &mut source,
+                &mut mux,
+                PacketClock::video(),
+                usize::MAX,
+                DrainBoundary::StopAtNextKeyframe,
+            )
+            .expect("boundary drain succeeds");
+
+            assert!(outcome.boundary_keyframe);
+            assert_eq!(
+                mux.written_keys,
+                vec![false, false],
+                "the next GOP keyframe must never reach the mux"
+            );
+            assert_eq!(source.packets.len(), 1, "the drain stops at the boundary");
+
+            mux.write_trailer().expect("trailer writes");
+            assert!(mux.trailer);
+        }
+
+        #[test]
+        fn drain_without_a_boundary_writes_every_packet() {
+            let mut source = FakeSource {
+                packets: VecDeque::from(vec![
+                    packet(0, false),
+                    packet(1, true),
+                    packet(2, false),
+                ]),
+            };
+            let mut mux = FakeMux::default();
+            let outcome = drain_encoded_limited(
+                &mut source,
+                &mut mux,
+                PacketClock::video(),
+                usize::MAX,
+                DrainBoundary::None,
+            )
+            .expect("plain drain succeeds");
+            assert!(!outcome.boundary_keyframe);
+            assert_eq!(mux.written_keys, vec![false, true, false]);
         }
     }
 
@@ -6198,6 +7101,7 @@ mod tests {
                         bus,
                         health,
                         metrics,
+                        MediaTimerClock::new(),
                         Duration::from_millis(100),
                         done_tx,
                     );
@@ -6291,6 +7195,7 @@ mod tests {
             .send(SupervisorEvent::Actual(ActualState {
                 egress: ActualEgress::Running,
                 supervisor: SupervisorState::Healthy,
+                cause: None,
             }))
             .expect("send actual state");
         let metrics_body = wait_for_http(addr, "/metrics", "strimserver_egress_actual 1");

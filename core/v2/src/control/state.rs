@@ -6,15 +6,16 @@
 //!
 //! The JSON shape is frozen by design §3.2 and Appendix B: `paths`, `stages`,
 //! `timer`, plus the additive `single_stage_egress` counters and a top-level
-//! `health` object. `timer.remainingSec` is recomputed at serialization from
-//! the monotonic `started_at` instant, never stored (R6).
+//! `health` object. `timer.remainingSec` is computed by the control thread
+//! from the shared media clock and stored in the snapshot (R6).
 
 use std::sync::RwLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 
-use super::timer::{TickOutcome, TimerError, TimerModel, TimerSnapshot};
+use super::timer::{TimerError, TimerModel, TimerSnapshot, TimerState};
+use crate::media::timer_clock::{AnchorPolicy, MediaTimerClock};
 
 /// `PathStatus` domain (design §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -138,6 +139,7 @@ pub struct ControllerState {
     egress_desired: bool,
     egress_actual: bool,
     timer: TimerModel,
+    clock: MediaTimerClock,
     health: HealthSnapshot,
     restart_count: i64,
     last_error: Option<String>,
@@ -149,12 +151,22 @@ pub struct ControllerState {
 impl ControllerState {
     /// Create with the seeded timer default (`STREAM_TARGET_DURATION`) and the
     /// v1 startup path values (`unknown`/`unknown`).
+    ///
+    /// Tests and standalone users get a private media clock. The production
+    /// wiring calls [`Self::with_timer_clock`] with the clock shared with the
+    /// media thread.
     pub fn new(default_target: Duration) -> Self {
+        Self::with_timer_clock(default_target, MediaTimerClock::new())
+    }
+
+    /// Create bound to the media thread's shared timer clock.
+    pub fn with_timer_clock(default_target: Duration, clock: MediaTimerClock) -> Self {
         Self {
             paths: PathsStatus::default(),
             egress_desired: false,
             egress_actual: false,
             timer: TimerModel::new(default_target),
+            clock,
             health: HealthSnapshot::starting(),
             restart_count: 0,
             last_error: None,
@@ -162,6 +174,32 @@ impl ControllerState {
             dropped_frames: 0,
             reconnect_count: 0,
         }
+    }
+
+    pub fn timer_clock(&self) -> &MediaTimerClock {
+        &self.clock
+    }
+
+    /// Publish the timer program for the current model state with a new
+    /// generation. `rearmed_while_running` selects the next-keyframe anchor for
+    /// a re-arm of a live countdown.
+    fn publish_timer_program(&mut self, rearmed_while_running: bool) {
+        self.timer.generation = self.timer.generation.wrapping_add(1);
+        let generation = self.timer.generation;
+        let active = self.timer.state == TimerState::Running;
+        let target_ticks = self.timer.target_ticks;
+        let policy = if rearmed_while_running && active {
+            AnchorPolicy::NextKeyframe
+        } else {
+            AnchorPolicy::FirstFrame
+        };
+        let not_before_pts = match policy {
+            AnchorPolicy::NextKeyframe => self.clock.state.media_pts(),
+            AnchorPolicy::FirstFrame => 0,
+        };
+        self.clock
+            .program
+            .publish(generation, active, target_ticks, policy, not_before_pts);
     }
 
     pub fn paths(&self) -> &PathsStatus {
@@ -200,28 +238,26 @@ impl ControllerState {
     }
 
     /// Apply `timer.arm` (design §3.3, Appendix C).
-    pub fn arm_timer(
-        &mut self,
-        duration_secs: i64,
-        now: Instant,
-    ) -> Result<(), TimerError> {
-        self.timer.arm(duration_secs, self.egress_actual, now).map(|_| ())
+    pub fn arm_timer(&mut self, duration_secs: i64) -> Result<(), TimerError> {
+        let was_running = self.timer.state == TimerState::Running;
+        self.timer.arm(duration_secs, self.egress_actual)?;
+        self.publish_timer_program(was_running);
+        Ok(())
     }
 
     /// Apply `timer.clear` (design §3.3, Appendix C).
     pub fn clear_timer(&mut self) {
         self.timer.clear();
+        self.publish_timer_program(false);
     }
 
     /// Apply `egress.start`: arm/validate first, then desired running
     /// (design §3.3). The timer transition is not applied if validation fails.
-    pub fn start_egress(
-        &mut self,
-        duration_secs: Option<i64>,
-        now: Instant,
-    ) -> Result<(), TimerError> {
-        self.timer.start(duration_secs, self.egress_actual, now)?;
+    pub fn start_egress(&mut self, duration_secs: Option<i64>) -> Result<(), TimerError> {
+        let was_running = self.timer.state == TimerState::Running;
+        self.timer.start(duration_secs, self.egress_actual)?;
         self.egress_desired = true;
+        self.publish_timer_program(was_running);
         Ok(())
     }
 
@@ -230,37 +266,53 @@ impl ControllerState {
     pub fn stop_egress(&mut self) {
         self.egress_desired = false;
         self.timer.stop();
+        self.publish_timer_program(false);
     }
 
     /// Fold `onActual(actual=running)` into the timer and stage state.
-    pub fn set_egress_actual_running(&mut self, now: Instant) {
+    ///
+    /// A transition into `running` is a fresh media-time start, so it publishes
+    /// a `FirstFrame` program generation.
+    pub fn set_egress_actual_running(&mut self) {
+        let was_running = self.timer.state == TimerState::Running;
         self.egress_actual = true;
-        self.timer.on_actual_running(now);
+        self.timer.on_actual_running();
+        if !was_running && self.timer.state == TimerState::Running {
+            self.publish_timer_program(false);
+        }
     }
 
     /// Fold `onActual(actual=stopped)` into the timer and stage state.
     pub fn set_egress_actual_stopped(&mut self) {
         self.egress_actual = false;
-        self.timer.on_actual_stopped();
+        let changed = self.timer.on_actual_stopped();
+        if changed {
+            self.publish_timer_program(false);
+        }
     }
 
     /// Set actual directly (convenience for `ActualState` folding).
-    pub fn set_egress_actual(&mut self, running: bool, now: Instant) {
+    pub fn set_egress_actual(&mut self, running: bool) {
         if running {
-            self.set_egress_actual_running(now);
+            self.set_egress_actual_running();
         } else {
             self.set_egress_actual_stopped();
         }
     }
 
-    /// Reconcile tick, evaluated before convergence (design §3.7, §6.4).
-    /// Expiry commits `desired = stopped` here.
-    pub fn reconcile_tick(&mut self, now: Instant) -> TickOutcome {
-        let outcome = self.timer.tick(self.egress_actual, now);
-        if outcome.stop_egress {
+    /// Commit a media-time expiry delivered by the terminal supervisor event.
+    ///
+    /// Only the media thread decides *when* the timer expires; control merely
+    /// reflects it. A stale generation is ignored: after a re-arm the newer
+    /// timer stays `Running` with actual egress stopped (a paused countdown)
+    /// until the next explicit start, matching Q4a pause semantics.
+    pub fn expire(&mut self, generation: u64) -> bool {
+        let expired = self.timer.expire(generation);
+        if expired {
             self.egress_desired = false;
+            self.publish_timer_program(false);
         }
-        outcome
+        expired
     }
 
     /// Fold a restartable task failure into the additive status counters.
@@ -297,8 +349,8 @@ impl ControllerState {
         self.reconnect_count = self.reconnect_count.saturating_add(1);
     }
 
-    /// Materialize an immutable snapshot. The timer snapshot keeps `started_at`
-    /// so serialization can recompute `remainingSec`.
+    /// Materialize an immutable snapshot. The timer's `remainingSec` is
+    /// computed here from the shared media clock and stored.
     pub fn snapshot(&self) -> StatusSnapshot {
         StatusSnapshot {
             paths: self.paths.clone(),
@@ -316,7 +368,7 @@ impl ControllerState {
                     reconnect_count: self.reconnect_count,
                 },
             },
-            timer: self.timer.snapshot(),
+            timer: self.timer.snapshot(&self.clock),
             health: self.health.clone(),
         }
     }
@@ -342,6 +394,14 @@ fn redact_last_error(last_error: Option<String>) -> Option<String> {
 /// Convenience: the seeded `armed`/`idle` state after startup (design §3.7).
 pub fn seeded_state(default_target: Duration) -> ControllerState {
     ControllerState::new(default_target)
+}
+
+/// Seed a controller bound to the media thread's shared timer clock.
+pub fn seeded_state_with_clock(
+    default_target: Duration,
+    clock: MediaTimerClock,
+) -> ControllerState {
+    ControllerState::with_timer_clock(default_target, clock)
 }
 
 #[cfg(test)]
