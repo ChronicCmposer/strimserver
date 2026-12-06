@@ -1,17 +1,14 @@
 //! Media pipeline module root.
 //!
-//! The pipeline is a set of OS threads connected by bounded channels (§4.2):
-//!
-//! ```text
-//! srt-listener -> srt-ingest -> live-decode / audio parser -> arbiter
-//!               -> filter -> encode-video / encode-audio -> mux-rtmp -> RTMP
-//! offline-source -------------------------------------------^
-//! ```
+//! Production runs the single-stage monolith in `run_media` (MAJ-06): one
+//! thread owns offline/live ingest → demux → decode → filter → encode →
+//! `RtmpMuxer`. There is no per-stage OS-thread topology and no arbiter,
+//! queue, or offline-runner module.
 //!
 //! Module responsibilities:
 //!
 //! * [`av`] — the only safe owner of libav `AVFrame`/`AVPacket` allocations;
-//!   tagged `VideoFrame`/`AudioFrame`/`EncodedPacket` handles cross threads.
+//!   tagged `VideoFrame`/`AudioFrame`/`EncodedPacket` handles cross seams.
 //! * [`ingest_srt`] — SRT listener policy: socket options, the mandatory
 //!   stream-ID gate, override tracking, read classification, and session
 //!   readiness/mode state (§5.1, §4.2).
@@ -19,20 +16,16 @@
 //!   routing, and the `Discard`/`Pipeline` ingest modes (§5.2–§5.3).
 //! * [`patpmt`] — the PAT/PMT pre-parse and the 32 KiB AVIO tee/replay that
 //!   feeds the demuxer the same bytes libavformat will see (§5.2–§5.3).
-//! * [`queues`] — bounded/drop-on-push queues and their policies (§5.14).
 //! * [`rebase`] — monotonic 90 kHz output timestamps (§5.13).
 //! * [`decode`], [`filter`], [`encode_video`], [`encode_audio`], [`silence`],
-//!   [`mux_rtmp`], [`offline`], [`arbiter`] — the remaining pipeline stages,
-//!   owned by their respective lanes.
+//!   [`mux_rtmp`], [`session_source`] — the remaining single-stage helpers.
 //!
 //! `unsafe` is confined to `core/v2/ffi/**` and [`av`] per CONTRACT §1; every
 //! other module here is safe Rust over the safe wrappers.
 
 pub mod av;
-pub mod queues;
 pub mod rebase;
 
-pub mod arbiter;
 pub mod decode;
 pub mod demux;
 pub mod dts_gen;
@@ -41,7 +34,6 @@ pub mod encode_video;
 pub mod filter;
 pub mod ingest_srt;
 pub mod mux_rtmp;
-pub mod offline;
 pub mod pacing;
 pub mod patpmt;
 pub mod session_source;

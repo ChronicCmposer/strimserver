@@ -13,9 +13,8 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
 use crate::control::auth;
-use crate::control::metrics;
-use crate::control::routes::{self, Route};
-use crate::control::{CommandError, ControlContext, HTTP_IO_TIMEOUT};
+use crate::control::routes::Route;
+use crate::control::ControlContext;
 
 /// 32 KiB header buffer ceiling (design §6.1).
 pub const MAX_HEADER_BYTES: usize = 32 * 1024;
@@ -138,6 +137,7 @@ enum HeaderParse {
     },
     Partial,
     TooManyHeaders,
+    Malformed,
 }
 
 fn parse_header(buffer: &[u8]) -> HeaderParse {
@@ -166,7 +166,9 @@ fn parse_header(buffer: &[u8]) -> HeaderParse {
         }
         Ok(httparse::Status::Partial) => HeaderParse::Partial,
         Err(httparse::Error::TooManyHeaders) => HeaderParse::TooManyHeaders,
-        Err(_) => HeaderParse::Partial,
+        // A non-retryable syntax error is a 400, not a request that will ever
+        // complete (MIN-08).
+        Err(_) => HeaderParse::Malformed,
     }
 }
 
@@ -188,6 +190,7 @@ pub fn read_request(stream: &mut TcpStream) -> Result<ParsedRequest, RequestErro
                 break (method, target, headers, len);
             }
             HeaderParse::TooManyHeaders => return Err(RequestError::TooLargeHeaders),
+            HeaderParse::Malformed => return Err(RequestError::Malformed),
             HeaderParse::Partial => {}
         }
         if buffer.len() >= MAX_HEADER_BYTES {
@@ -242,6 +245,54 @@ pub fn read_request(stream: &mut TcpStream) -> Result<ParsedRequest, RequestErro
     })
 }
 
+/// Incrementally parse a buffered request without blocking.
+///
+/// Returns `Ok(None)` when more bytes are needed, `Ok(Some(request))` once the
+/// headers and the declared body are complete, or a mapped error. The caller
+/// owns the read buffer and `MAX_HEADER_BYTES`/`MAX_BODY_BYTES` caps.
+pub fn parse_buffered(buffer: &[u8]) -> Result<Option<ParsedRequest>, RequestError> {
+    let (method, target, headers, header_len) = match parse_header(buffer) {
+        HeaderParse::Complete {
+            len,
+            method,
+            target,
+            headers,
+        } => {
+            if len > MAX_HEADER_BYTES {
+                return Err(classify_header_overflow(&buffer[..len]));
+            }
+            (method, target, headers, len)
+        }
+        HeaderParse::TooManyHeaders => return Err(RequestError::TooLargeHeaders),
+        HeaderParse::Malformed => return Err(RequestError::Malformed),
+        HeaderParse::Partial => return Ok(None),
+    };
+    let content_length = content_length(&headers)?;
+    if headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("transfer-encoding")
+            && value.to_ascii_lowercase().contains("chunked")
+    }) {
+        return Err(RequestError::ChunkedUnsupported);
+    }
+    let body_end = header_len + content_length;
+    if buffer.len() < body_end {
+        return Ok(None);
+    }
+    let body = buffer[header_len..body_end].to_vec();
+    let leftover = buffer[body_end..].to_vec();
+    let replay = buffer[..body_end].to_vec();
+    Ok(Some(ParsedRequest {
+        request: Request {
+            method,
+            target,
+            headers,
+            body,
+        },
+        leftover,
+        replay,
+    }))
+}
+
 fn content_length(headers: &[(String, String)]) -> Result<usize, RequestError> {
     let Some(value) = headers
         .iter()
@@ -291,15 +342,14 @@ pub fn reason(status: u16) -> &'static str {
     }
 }
 
-/// Write one complete response with the build headers and `Connection: close`.
-pub fn write_response(
-    stream: &mut TcpStream,
+/// Build one complete response with the build headers and `Connection: close`.
+pub fn build_response(
     context: &ControlContext,
     status: u16,
     content_type: Option<&str>,
     extra_headers: &[(&str, &str)],
     body: &[u8],
-) -> io::Result<()> {
+) -> Vec<u8> {
     let mut head = String::with_capacity(256 + body.len());
     head.push_str("HTTP/1.1 ");
     head.push_str(&status.to_string());
@@ -327,186 +377,34 @@ pub fn write_response(
     head.push_str(&body.len().to_string());
     head.push_str("\r\nConnection: close\r\n\r\n");
 
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(body)?;
-    stream.flush()
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(body);
+    bytes
 }
 
-fn write_error(
+/// Write one complete response with the build headers and `Connection: close`.
+pub fn write_response(
     stream: &mut TcpStream,
     context: &ControlContext,
     status: u16,
+    content_type: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
 ) -> io::Result<()> {
-    write_response(
-        stream,
-        context,
-        status,
-        Some("text/plain; charset=utf-8"),
-        &[],
-        format!("{}\n", reason(status).to_ascii_lowercase()).as_bytes(),
-    )
-}
-
-fn write_command_error(
-    stream: &mut TcpStream,
-    context: &ControlContext,
-    error: &CommandError,
-) -> io::Result<()> {
-    write_response(
-        stream,
-        context,
-        error.status(),
-        Some("text/plain; charset=utf-8"),
-        &[],
-        error.body().as_bytes(),
-    )
-}
-
-/// Serve exactly one connection: read, authorize, dispatch, respond.
-pub fn serve_connection(mut stream: TcpStream, context: &ControlContext) -> io::Result<()> {
-    let _ = stream.set_read_timeout(Some(HTTP_IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(HTTP_IO_TIMEOUT));
-
-    let parsed = match read_request(&mut stream) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            let status = error.status();
-            return write_response(
-                &mut stream,
-                context,
-                status,
-                Some("text/plain; charset=utf-8"),
-                &[],
-                error.body().as_bytes(),
-            );
-        }
-    };
-
-    let request = &parsed.request;
-    let route = match routes::resolve(request.method(), request.path()) {
-        routes::Resolution::Route(route) => route,
-        routes::Resolution::MethodNotAllowed => return write_error(&mut stream, context, 405),
-        routes::Resolution::NotFound => {
-            return write_response(
-                &mut stream,
-                context,
-                404,
-                Some("text/plain; charset=utf-8"),
-                &[],
-                b"404 page not found\n",
-            );
-        }
-    };
-
-    let ws_decision = match authorize(route, request, context) {
-        Ok(decision) => decision,
-        Err(()) => {
-            let (scheme, body) = auth::challenge();
-            return write_response(
-                &mut stream,
-                context,
-                401,
-                Some("text/plain; charset=utf-8"),
-                &[("WWW-Authenticate", scheme)],
-                body.as_bytes(),
-            );
-        }
-    };
-
-    match route {
-        Route::Status => {
-            let snapshot = context.control.status_snapshot();
-            match serde_json::to_vec(&snapshot) {
-                Ok(body) => write_response(
-                    &mut stream,
-                    context,
-                    200,
-                    Some("application/json"),
-                    &[],
-                    &body,
-                ),
-                Err(error) => {
-                    log::error!("status serialization failed: {}", error);
-                    write_error(&mut stream, context, 500)
-                }
-            }
-        }
-        Route::Metrics => {
-            let body = context.metrics.render();
-            write_response(
-                &mut stream,
-                context,
-                200,
-                Some(metrics::CONTENT_TYPE),
-                &[],
-                body.as_bytes(),
-            )
-        }
-        Route::Healthz => {
-            let health = context
-                .health
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            let status = health.http_status();
-            let content_type = if status == 200 {
-                "text/plain; charset=utf-8"
-            } else {
-                "application/json"
-            };
-            write_response(
-                &mut stream,
-                context,
-                status,
-                Some(content_type),
-                &[],
-                health.healthz_body().as_bytes(),
-            )
-        }
-        Route::Control => match routes::decode_control(request.body()) {
-            Err(error) => write_command_error(&mut stream, context, &error),
-            Ok(action) => match context.control.execute(action) {
-                Ok(()) => write_response(&mut stream, context, 204, None, &[], b""),
-                Err(error) => write_command_error(&mut stream, context, &error),
-            },
-        },
-        Route::Event => match routes::decode_event(request.body()) {
-            Err(error) => write_command_error(&mut stream, context, &error),
-            Ok(event) => {
-                log::info!("path event path={} status={}", event.path, event.status);
-                write_response(
-                    &mut stream,
-                    context,
-                    200,
-                    Some("application/json"),
-                    &[],
-                    b"{\"accepted\":true}",
-                )
-            }
-        },
-        Route::Subscribe => {
-            let AuthOutcome::Allowed {
-                selected_subprotocol,
-            } = ws_decision;
-            super::ws::serve(
-                stream,
-                parsed.replay_bytes(),
-                context,
-                selected_subprotocol,
-            )
-        }
-    }
+    let bytes = build_response(context, status, content_type, extra_headers, body);
+    stream.write_all(&bytes)?;
+    stream.flush()
 }
 
 /// Authentication result for the route; `/subscribe` may carry a negotiated
 /// subprotocol to echo in the 101 response.
-enum AuthOutcome {
+pub(crate) enum AuthOutcome {
     Allowed {
         selected_subprotocol: Option<String>,
     },
 }
 
-fn authorize(
+pub(crate) fn authorize(
     route: Route,
     request: &Request,
     context: &ControlContext,

@@ -88,6 +88,7 @@ rust_library(
     deps = [
         "//third_party/crossbeam-channel:crossbeam_channel",
         "//third_party/httparse:httparse",
+        "//third_party/libc:libc",
         "//third_party/log:log",
         "//third_party/serde:serde",
         "//third_party/serde_json:serde_json",
@@ -231,13 +232,6 @@ rust_test(
     srcs = ["tests/wait_bounds_test.rs"],
     edition = "2024",
     deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
-)
-
-rust_test(
-    name = "queue_test",
-    srcs = ["tests/queue_test.rs"],
-    edition = "2024",
-    deps = [":v2_lib"],
 )
 
 rust_test(

@@ -139,6 +139,13 @@ impl Backoff {
         BackoffOutcome::Retry { attempt, delay }
     }
 
+    /// Drop the whole restart window (an explicit operator restart grants a
+    /// fresh 5-attempt budget and clears the healthy clock).
+    pub fn reset(&mut self) {
+        self.attempts.clear();
+        self.healthy_since = None;
+    }
+
     /// Mark the task running at `now`; the 60 s healthy clock starts on the
     /// first call and is preserved across later running observations.
     pub fn note_running(&mut self, now: Instant) {

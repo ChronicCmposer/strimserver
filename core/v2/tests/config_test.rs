@@ -40,11 +40,9 @@ fn valid_config_uses_design_defaults() {
     assert_eq!(config.controller_http_port, 4000);
     assert_eq!(config.srt_port, 9000);
     assert_eq!(config.srt_latency_ms, 200);
-    assert_eq!(config.pipeline_mux_queue_bytes, 4_194_304);
     assert_eq!(config.egress_nvenc_preset, "p7");
     assert_eq!(config.egress_audio_bitrate, 160_000);
     assert_eq!(config.stream_target_duration_secs, 0);
-    assert!(config.enable_single_stage_pipeline);
     assert!(!config.auth_enabled());
 }
 
@@ -189,7 +187,6 @@ fn env_example_keeps_secrets_empty_and_has_frozen_keys() {
         "CONTROLLER_HTTP_PORT=\"4000\"",
         "SRT_LATENCY_MS=\"200\"",
         "EGRESS_NVENC_PRESET=\"p7\"",
-        "PIPELINE_MUX_QUEUE_BYTES=\"4194304\"",
         "STREAM_TARGET_DURATION=\"0s\"",
     ] {
         assert!(example.contains(key), "env example missing {key}");
@@ -213,4 +210,58 @@ fn env_file_parser_handles_export_quotes_and_comments() {
     );
     assert!(parse_env_file("BAD KEY=value\n").is_err());
     assert!(parse_env_file("UNTERMINATED=\"value\n").is_err());
+}
+
+#[test]
+fn reconcile_interval_is_range_validated() {
+    for good in ["50ms", "5s", "60s"] {
+        let config = Config::from_map(&base_with(&[("CONTROLLER_RECONCILE_INTERVAL", good)]))
+            .expect("duration parses");
+        config.validate().expect("in-range interval validates");
+    }
+    for bad in ["49ms", "61s"] {
+        let config = Config::from_map(&base_with(&[("CONTROLLER_RECONCILE_INTERVAL", bad)]))
+            .expect("duration parses");
+        let errors = config.validate().expect_err("out-of-range interval is rejected");
+        assert!(
+            errors.to_string().contains("CONTROLLER_RECONCILE_INTERVAL"),
+            "unexpected errors: {errors}"
+        );
+    }
+}
+
+#[test]
+fn removed_inert_knobs_are_absent_from_debug_and_env_example() {
+    let config = Config::from_map(&base_with(&[])).expect("valid config parses");
+    let debug = format!("{config:?}");
+    let example = strimserver_v2::config::env_example();
+    for key in [
+        "srt_pts_backward_jump_ms",
+        "srt_pts_forward_jump_ms",
+        "pipeline_decode_queue_frames",
+        "pipeline_filter_queue_frames",
+        "pipeline_mux_queue_ms",
+        "pipeline_mux_queue_bytes",
+        "pipeline_audio_queue_ms",
+        "pipeline_drop_idr_after_ms",
+        "live_join_timeout_ms",
+        "enable_single_stage_pipeline",
+    ] {
+        assert!(!debug.contains(key), "Config::Debug still exposes {key}");
+        assert!(!example.contains(key), "env example still lists {key}");
+    }
+    for env_key in [
+        "SRT_PTS_BACKWARD_JUMP_MS",
+        "SRT_PTS_FORWARD_JUMP_MS",
+        "PIPELINE_DECODE_QUEUE_FRAMES",
+        "PIPELINE_FILTER_QUEUE_FRAMES",
+        "PIPELINE_MUX_QUEUE_MS",
+        "PIPELINE_MUX_QUEUE_BYTES",
+        "PIPELINE_AUDIO_QUEUE_MS",
+        "PIPELINE_DROP_IDR_AFTER_MS",
+        "LIVE_JOIN_TIMEOUT_MS",
+        "ENABLE_SINGLE_STAGE_PIPELINE",
+    ] {
+        assert!(!example.contains(env_key), "env example still lists {env_key}");
+    }
 }

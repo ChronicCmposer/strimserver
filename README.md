@@ -163,13 +163,16 @@ and the live stage is `single_stage_egress`. Additive fields on
 control, reason}`. Readers ignore unknown keys, so the additions
 are backward compatible.
 
-Internally, blocking OS threads run the SRT listener, the
-libav demux/decode/filter/encode/mux pipeline, the HTTP/WS
-connections, and a single-writer control/supervisor core. A
-bounded command channel serializes control changes; a periodic
-reconcile tick (5 s by default) evaluates the timer and
-converges desired/actual state. Shutdown drains the pipeline in
-order, bounded by `STAGE_STOP_TIMEOUT`.
+Internally, the SRT listener and the single-stage libav
+demux/decode/filter/encode/mux pipeline run on their own blocking
+threads. One dedicated epoll thread owns the control listener,
+every HTTP/WebSocket connection, status fan-out, and connection
+deadlines (64 connections max). A bounded command channel
+serializes control changes; a periodic reconcile tick
+(`CONTROLLER_RECONCILE_INTERVAL`, validated 50 ms–60 s, 5 s by
+default) evaluates the timer and converges desired/actual state.
+Shutdown drains the pipeline in order, bounded by
+`STAGE_STOP_TIMEOUT`.
 
 #### Egress stream timer
 
@@ -863,7 +866,7 @@ plugin bundles) to the GitHub release.
 
 `bazel test //core/v2:all` runs the v2 unit and FFI tests,
 including config/env parsing, timer transitions, the HTTP/WS
-route contract, queues/backpressure, timestamp/discontinuity
+route contract, epoll transport, timestamp/discontinuity
 handling, PAT/PMT parsing, NVENC option construction, FLV
 `codecpar`/sequence headers, SRT lifecycle, and redaction. The
 generated-file staleness check covers `strimserver.env.example`

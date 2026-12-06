@@ -16,12 +16,11 @@
 //! `interrupt_callback` opaque payload.
 
 use core::fmt;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use super::av::{EncodedPacket, StreamKind};
-use super::queues::BlockingQueue;
+use super::av::EncodedPacket;
 
 /// Initial reconnect delay (§5.10).
 pub const RECONNECT_INITIAL_MS: u64 = 1_000;
@@ -31,11 +30,6 @@ pub const RECONNECT_CAP_MS: u64 = 30_000;
 pub const RECONNECT_STABLE_MS: u64 = 30_000;
 /// Default `RTMP_WRITE_STALL_MS` (§5.10, §7).
 pub const DEFAULT_RTMP_WRITE_STALL_MS: u64 = 2_000;
-/// Default encoded mux queue PTS span (§4.4).
-pub const DEFAULT_MUX_QUEUE_MS: u64 = 1_000;
-/// Default encoded mux queue byte bound (§4.4).
-pub const DEFAULT_MUX_QUEUE_BYTES: usize = 4 * 1024 * 1024;
-
 /// `BANDWIDTH_TEST` values accepted by the v1 shell (§5.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BandwidthTest {
@@ -164,8 +158,6 @@ pub struct MuxConfig {
     pub flv: FlvOptions,
     pub write_stall: Duration,
     pub stable_after: Duration,
-    pub queue_ms: u64,
-    pub queue_bytes: usize,
 }
 
 impl Default for MuxConfig {
@@ -174,8 +166,6 @@ impl Default for MuxConfig {
             flv: FlvOptions::default(),
             write_stall: Duration::from_millis(DEFAULT_RTMP_WRITE_STALL_MS),
             stable_after: Duration::from_millis(RECONNECT_STABLE_MS),
-            queue_ms: DEFAULT_MUX_QUEUE_MS,
-            queue_bytes: DEFAULT_MUX_QUEUE_BYTES,
         }
     }
 }
@@ -217,6 +207,9 @@ impl std::error::Error for MuxError {}
 /// passes the deadline and latches `aborted` (§5.10).
 pub struct WriteDeadline {
     deadline_us: AtomicI64,
+    /// Last stall passed to `arm`, in microseconds; inspection for EF5 tests
+    /// (MAJ-13 proves header/trailer use the configured value).
+    last_arm_us: AtomicI64,
     aborted: AtomicBool,
 }
 
@@ -226,6 +219,7 @@ impl WriteDeadline {
     pub fn new() -> Self {
         Self {
             deadline_us: AtomicI64::new(DISARMED),
+            last_arm_us: AtomicI64::new(DISARMED),
             aborted: AtomicBool::new(false),
         }
     }
@@ -233,8 +227,20 @@ impl WriteDeadline {
     /// Arm the deadline `stall` from now.
     pub fn arm(&self, stall: Duration) {
         self.aborted.store(false, Ordering::Release);
-        let deadline = now_us().saturating_add(duration_us(stall));
+        let stall_us = duration_us(stall);
+        self.last_arm_us.store(stall_us, Ordering::Release);
+        let deadline = now_us().saturating_add(stall_us);
         self.deadline_us.store(deadline, Ordering::Release);
+    }
+
+    /// The stall passed to the most recent `arm`, or `None` if never armed.
+    pub fn last_arm(&self) -> Option<Duration> {
+        let us = self.last_arm_us.load(Ordering::Acquire);
+        if us == DISARMED {
+            None
+        } else {
+            Some(Duration::from_micros(us.max(0) as u64))
+        }
     }
 
     /// `true` while a write deadline is armed (inspection for EF5 tests).
@@ -320,282 +326,6 @@ impl Default for ReconnectBackoff {
     }
 }
 
-/// Source of the unit jitter.  Production wiring supplies `fastrand`; tests
-/// can inject a deterministic sequence.
-pub trait JitterSource {
-    fn unit(&mut self) -> f64;
-}
-
-/// Deterministic xorshift jitter, used when no entropy source is wired.
-pub struct DeterministicJitter {
-    state: u64,
-}
-
-impl DeterministicJitter {
-    pub fn new(seed: u64) -> Self {
-        Self {
-            state: if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed },
-        }
-    }
-}
-
-impl JitterSource for DeterministicJitter {
-    fn unit(&mut self) -> f64 {
-        // xorshift64*: enough to decorrelate retries; not used for security.
-        let mut x = self.state;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.state = x;
-        let value = x.wrapping_mul(0x2545_f491_4f6c_dd1d);
-        (value >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
-/// The two encoded mux queues plus the wake-up signal the writer waits on.
-///
-/// Encoders hold a clone of this handle and call [`MuxQueues::push`].  While
-/// no RTMP session is active the packet is dropped immediately instead of
-/// accumulating (§5.10); the video and audio queues stay independent so a
-/// stalled video producer cannot block audio (§5.14).
-#[derive(Clone)]
-pub struct MuxQueues {
-    inner: Arc<MuxInner>,
-}
-
-struct MuxInner {
-    video: BlockingQueue<EncodedPacket>,
-    audio: BlockingQueue<EncodedPacket>,
-    pending_video: Mutex<Option<EncodedPacket>>,
-    pending_audio: Mutex<Option<EncodedPacket>>,
-    signal: Signal,
-    connected: AtomicBool,
-    closed: AtomicBool,
-    force_idr: AtomicBool,
-    video_dropped: AtomicU64,
-    audio_dropped: AtomicU64,
-}
-
-impl MuxQueues {
-    pub fn new(queue_ms: u64, queue_bytes: usize) -> Self {
-        Self {
-            inner: Arc::new(MuxInner {
-                video: BlockingQueue::new(queue_ms, queue_bytes),
-                audio: BlockingQueue::new(queue_ms, queue_bytes),
-                pending_video: Mutex::new(None),
-                pending_audio: Mutex::new(None),
-                signal: Signal::new(),
-                connected: AtomicBool::new(false),
-                closed: AtomicBool::new(false),
-                force_idr: AtomicBool::new(true),
-                video_dropped: AtomicU64::new(0),
-                audio_dropped: AtomicU64::new(0),
-            }),
-        }
-    }
-
-    pub fn is_connected(&self) -> bool {
-        self.inner.connected.load(Ordering::Acquire)
-    }
-
-    pub fn reconnect_discarded(&self) -> (u64, u64) {
-        (
-            self.inner.video_dropped.load(Ordering::Relaxed),
-            self.inner.audio_dropped.load(Ordering::Relaxed),
-        )
-    }
-
-    /// The encoder consumes a pending IDR request (start, switch, reconnect).
-    pub fn take_force_idr(&self) -> bool {
-        self.inner.force_idr.swap(false, Ordering::AcqRel)
-    }
-
-    pub fn request_force_idr(&self) {
-        self.inner.force_idr.store(true, Ordering::Release);
-    }
-
-    /// Enqueue one encoded packet.  Returns `false` when it was discarded
-    /// because no session is connected (§5.10).
-    pub fn push(&self, packet: EncodedPacket) -> bool {
-        if self.inner.closed.load(Ordering::Acquire)
-            || !self.inner.connected.load(Ordering::Acquire)
-        {
-            self.count_discard(packet.stream());
-            return false;
-        }
-        let stream = packet.stream();
-        let accepted = match stream {
-            StreamKind::Video => self.inner.video.push(packet),
-            StreamKind::Audio => self.inner.audio.push(packet),
-        };
-        self.inner.signal.notify();
-        if !accepted {
-            self.count_discard(stream);
-        }
-        accepted
-    }
-
-    /// Signal the writer that a session became active; also requests a fresh
-    /// IDR because a reconnect always starts a new RTMP session (§5.10).
-    pub fn set_connected(&self, connected: bool) {
-        self.inner.connected.store(connected, Ordering::Release);
-        if connected {
-            self.inner.force_idr.store(true, Ordering::Release);
-        }
-        self.inner.signal.notify();
-    }
-
-    /// Stop accepting packets and wake every waiter.
-    pub fn close(&self) {
-        self.inner.closed.store(true, Ordering::Release);
-        self.inner.connected.store(false, Ordering::Release);
-        self.inner.video.close();
-        self.inner.audio.close();
-        self.inner.signal.notify();
-    }
-
-    pub fn is_closed(&self) -> bool {
-        self.inner.closed.load(Ordering::Acquire)
-    }
-
-    /// Discard the whole encoded backlog, returning per-stream counts.  Called
-    /// only on reconnect/stall; packets are never discarded individually while
-    /// a session is up (§5.10, §5.14).
-    pub fn drop_backlog(&self) -> (u64, u64) {
-        let mut video = 0u64;
-        let mut audio = 0u64;
-
-        if take_pending(&self.inner.pending_video).is_some() {
-            video += 1;
-        }
-        if take_pending(&self.inner.pending_audio).is_some() {
-            audio += 1;
-        }
-        while self.inner.video.try_pop().is_some() {
-            video += 1;
-        }
-        while self.inner.audio.try_pop().is_some() {
-            audio += 1;
-        }
-        self.inner
-            .video_dropped
-            .fetch_add(video, Ordering::Relaxed);
-        self.inner
-            .audio_dropped
-            .fetch_add(audio, Ordering::Relaxed);
-        (video, audio)
-    }
-
-    /// Return the next packet by DTS order.  The writer calls this repeatedly.
-    /// Returns `None` when the queues are empty and the writer should stop
-    /// (closed, or `stop` set after producers have drained).
-    pub fn next_packet(&self, stop: &AtomicBool) -> Option<EncodedPacket> {
-        loop {
-            let video = self.take_or_pop(StreamKind::Video);
-            let audio = self.take_or_pop(StreamKind::Audio);
-            match (video, audio) {
-                (Some(video), Some(audio)) => {
-                    if choose_stream(video.dts(), audio.dts()) == StreamKind::Video {
-                        *lock(&self.inner.pending_audio) = Some(audio);
-                        return Some(video);
-                    } else {
-                        *lock(&self.inner.pending_video) = Some(video);
-                        return Some(audio);
-                    }
-                }
-                (Some(video), None) => return Some(video),
-                (None, Some(audio)) => return Some(audio),
-                (None, None) => {
-                    let drained = self.inner.video.is_empty() && self.inner.audio.is_empty();
-                    if stop.load(Ordering::Acquire) || (self.is_closed() && drained) {
-                        return None;
-                    }
-                    // A producer may have pushed between the poll and this
-                    // wait; the pending flag is set before notify, so the wait
-                    // returns immediately in that case.
-                    self.inner.signal.wait(Duration::from_millis(100));
-                }
-            }
-        }
-    }
-
-    fn take_or_pop(&self, stream: StreamKind) -> Option<EncodedPacket> {
-        let pending = match stream {
-            StreamKind::Video => &self.inner.pending_video,
-            StreamKind::Audio => &self.inner.pending_audio,
-        };
-        if let Some(packet) = lock(pending).take() {
-            return Some(packet);
-        }
-        match stream {
-            StreamKind::Video => self.inner.video.try_pop(),
-            StreamKind::Audio => self.inner.audio.try_pop(),
-        }
-    }
-
-    fn count_discard(&self, stream: StreamKind) {
-        match stream {
-            StreamKind::Video => {
-                self.inner.video_dropped.fetch_add(1, Ordering::Relaxed);
-            }
-            StreamKind::Audio => {
-                self.inner.audio_dropped.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    }
-}
-
-/// DTS-merge rule: the smaller DTS wins; on an exact tie video is written
-/// first so the stream order is deterministic.
-pub fn choose_stream(video_dts: i64, audio_dts: i64) -> StreamKind {
-    if video_dts <= audio_dts {
-        StreamKind::Video
-    } else {
-        StreamKind::Audio
-    }
-}
-
-fn take_pending<T>(slot: &Mutex<Option<T>>) -> Option<T> {
-    lock(slot).take()
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-struct Signal {
-    pending: Mutex<bool>,
-    condvar: Condvar,
-}
-
-impl Signal {
-    fn new() -> Self {
-        Self {
-            pending: Mutex::new(false),
-            condvar: Condvar::new(),
-        }
-    }
-
-    fn notify(&self) {
-        *lock(&self.pending) = true;
-        self.condvar.notify_all();
-    }
-
-    fn wait(&self, timeout: Duration) {
-        let mut pending = lock(&self.pending);
-        if !*pending {
-            let (guard, _) = self
-                .condvar
-                .wait_timeout(pending, timeout)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            pending = guard;
-        }
-        *pending = false;
-    }
-}
-
 /// The libav-backed connection abstraction.  A session owns one
 /// `AVFormatContext`/`AVIOContext` and must drop it when returned.
 pub trait RtmpSession {
@@ -608,187 +338,11 @@ pub trait RtmpSession {
     fn write_trailer(&mut self) -> Result<(), MuxError>;
 }
 
-/// Creates a fresh session per connection (§5.10).
-pub trait RtmpConnector {
-    type Session: RtmpSession;
-
-    fn connect(
-        &mut self,
-        url: &str,
-        deadline: Arc<WriteDeadline>,
-    ) -> Result<Self::Session, MuxError>;
-}
-
-/// Drives one RTMP session at a time: connect, drain by DTS, abort on stall,
-/// drop the whole backlog and retry with jittered exponential backoff.
-pub struct MuxWriter<C: RtmpConnector, J: JitterSource> {
-    queues: MuxQueues,
-    connector: C,
-    jitter: J,
-    url: IngestUrl,
-    config: MuxConfig,
-    backoff: ReconnectBackoff,
-    deadline: Arc<WriteDeadline>,
-}
-
-impl<C: RtmpConnector, J: JitterSource> MuxWriter<C, J> {
-    pub fn new(
-        queues: MuxQueues,
-        connector: C,
-        jitter: J,
-        url: IngestUrl,
-        config: MuxConfig,
-    ) -> Self {
-        Self {
-            queues,
-            connector,
-            jitter,
-            url,
-            config,
-            backoff: ReconnectBackoff::new(),
-            deadline: Arc::new(WriteDeadline::new()),
-        }
-    }
-
-    pub fn deadline(&self) -> &Arc<WriteDeadline> {
-        &self.deadline
-    }
-
-    pub fn queues(&self) -> &MuxQueues {
-        &self.queues
-    }
-
-    /// Run until `stop` is set, then write the trailer on a live session.
-    ///
-    /// A write error or an expired stall deadline drops the session and the
-    /// whole encoded backlog, forces an IDR, and retries forever while egress
-    /// is still desired (§5.10).
-    pub fn run(&mut self, stop: &AtomicBool) -> Result<(), MuxError> {
-        let mut session: Option<C::Session> = None;
-        let mut connected_at_ms: u64 = 0;
-
-        loop {
-            // A stop with no live session has nothing to drain or trailer.
-            if stop.load(Ordering::Acquire) && session.is_none() {
-                return Ok(());
-            }
-
-            if session.is_none() {
-                match self.connector.connect(&self.url.url(), self.deadline.clone()) {
-                    Ok(mut connected) => {
-                        // D7/EF5: the FLV header is a network write on the
-                        // freshly connected socket, so it runs under the same
-                        // RTMP_WRITE_STALL_MS deadline as steady-state packets.
-                        self.deadline.arm(self.config.write_stall);
-                        let header_result = connected.write_header();
-                        self.deadline.disarm();
-                        if let Err(_error) = header_result {
-                            // A header failure is a failed session: drop it,
-                            // force a fresh IDR, and reconnect with backoff.
-                            self.queues.set_connected(false);
-                            self.queues.drop_backlog();
-                            self.queues.request_force_idr();
-                            let delay = self.backoff.next_delay(self.jitter.unit());
-                            if interruptible_sleep(delay, stop) {
-                                return Ok(());
-                            }
-                            continue;
-                        }
-                        self.queues.set_connected(true);
-                        self.backoff.reset();
-                        connected_at_ms = now_ms();
-                        session = Some(connected);
-                    }
-                    Err(_error) => {
-                        self.queues.set_connected(false);
-                        let delay = self.backoff.next_delay(self.jitter.unit());
-                        if interruptible_sleep(delay, stop) {
-                            return Ok(());
-                        }
-                        continue;
-                    }
-                }
-            }
-
-            let Some(mut packet) = self.queues.next_packet(stop) else {
-                if let Some(mut live) = session.take() {
-                    // D7/EF5: bound the trailer write by the same deadline.
-                    // A trailer failure during stop is non-fatal: the stream is
-                    // ending anyway, and the session is already torn down.
-                    self.deadline.arm(self.config.write_stall);
-                    let trailer_result = live.write_trailer();
-                    self.deadline.disarm();
-                    self.queues.set_connected(false);
-                    if trailer_result.is_err() {
-                        log::warn!(
-                            target: "mux-rtmp",
-                            "RTMP trailer write failed during stop; continuing shutdown"
-                        );
-                    }
-                }
-                return Ok(());
-            };
-
-            self.deadline.arm(self.config.write_stall);
-            let write_result = session
-                .as_mut()
-                .expect("session established above")
-                .write_packet(&mut packet);
-
-            match write_result {
-                Ok(()) => {
-                    self.deadline.disarm();
-                    if now_ms().saturating_sub(connected_at_ms) >= duration_ms(self.config.stable_after)
-                    {
-                        self.backoff.reset();
-                    }
-                }
-                Err(_error) => {
-                    // A partially written FLV tag is never retried; drop the
-                    // whole session and backlog, request an IDR, and reconnect.
-                    self.deadline.disarm();
-                    session = None;
-                    self.queues.set_connected(false);
-                    self.queues.drop_backlog();
-                    self.queues.request_force_idr();
-                    let delay = self.backoff.next_delay(self.jitter.unit());
-                    if interruptible_sleep(delay, stop) {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Sleep in bounded slices so a stop request interrupts a backoff wait
-/// immediately (§5.10).  Returns `true` when stopped.
-pub fn interruptible_sleep(duration: Duration, stop: &AtomicBool) -> bool {
-    const SLICE: Duration = Duration::from_millis(50);
-    let mut remaining = duration;
-    while !remaining.is_zero() {
-        if stop.load(Ordering::Acquire) {
-            return true;
-        }
-        let step = remaining.min(SLICE);
-        std::thread::sleep(step);
-        remaining = remaining.saturating_sub(step);
-    }
-    stop.load(Ordering::Acquire)
-}
-
 fn now_us() -> i64 {
     monotonic_origin()
         .elapsed()
         .as_micros()
         .min(i64::MAX as u128) as i64
-}
-
-fn now_ms() -> u64 {
-    monotonic_origin()
-        .elapsed()
-        .as_millis()
-        .min(u64::MAX as u128) as u64
 }
 
 /// Process-local monotonic origin.  Deadline arithmetic must not use the wall
@@ -800,10 +354,6 @@ fn monotonic_origin() -> &'static Instant {
 
 fn duration_us(duration: Duration) -> i64 {
     duration.as_micros().min(i64::MAX as u128) as i64
-}
-
-fn duration_ms(duration: Duration) -> u64 {
-    duration.as_millis().min(u64::MAX as u128) as u64
 }
 
 #[cfg(test)]

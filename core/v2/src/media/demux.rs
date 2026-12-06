@@ -19,7 +19,8 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use core::ffi::c_int;
 
 use crate::ffi::av::{
-    AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AVMEDIA_TYPE_AUDIO, AVMEDIA_TYPE_VIDEO,
+    AV_CODEC_ID_AAC, AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AVMEDIA_TYPE_AUDIO,
+    AVMEDIA_TYPE_VIDEO,
 };
 use crate::media::av::Packet;
 use crate::media::patpmt::{ProbeError, ProgramInfo};
@@ -147,6 +148,10 @@ pub enum DemuxError {
     NoVideoStream,
     /// The selected video stream's `codec_id` is not HEVC (`reason="codec"`).
     UnsupportedVideoCodec { codec_id: c_int },
+    /// The selected audio stream is not AAC (`reason="codec"`). The output
+    /// encoder is always `aac`, so AC-3/LATM/MPEG audio must be rejected before
+    /// the decoder is opened.
+    UnsupportedAudioCodec { codec_id: c_int },
     /// A libav read failed with this negative `AVERROR_*`/errno code.
     ReadFailed { code: c_int },
     /// A consumer queue was closed (receiver dropped).
@@ -159,7 +164,8 @@ impl DemuxError {
     pub fn metric_reason(&self) -> Option<&'static str> {
         match self {
             DemuxError::Probe(_) => Some("probe"),
-            DemuxError::UnsupportedVideoCodec { .. } => Some("codec"),
+            DemuxError::UnsupportedVideoCodec { .. }
+            | DemuxError::UnsupportedAudioCodec { .. } => Some("codec"),
             DemuxError::NoVideoStream => Some("codec"),
             DemuxError::ReadFailed { .. } | DemuxError::ConsumerGone => None,
         }
@@ -172,6 +178,10 @@ impl DemuxError {
             DemuxError::NoVideoStream => "no video stream after find_stream_info".to_string(),
             DemuxError::UnsupportedVideoCodec { codec_id } => format!(
                 "unsupported video codec {} (expected HEVC)",
+                codec_name(*codec_id)
+            ),
+            DemuxError::UnsupportedAudioCodec { codec_id } => format!(
+                "unsupported audio codec {} (expected AAC)",
                 codec_name(*codec_id)
             ),
             DemuxError::ReadFailed { code } => format!("av_read_frame failed: {code}"),
@@ -229,10 +239,17 @@ pub fn select_streams(streams: &[StreamDescriptor]) -> Result<SelectedStreams, D
         });
     }
 
-    let audio_index = streams
+    let audio = streams
         .iter()
-        .find(|stream| stream.codec_type == AVMEDIA_TYPE_AUDIO)
-        .map(|stream| stream.index);
+        .find(|stream| stream.codec_type == AVMEDIA_TYPE_AUDIO);
+    if let Some(audio) = audio {
+        if !is_aac(audio.codec_id) {
+            return Err(DemuxError::UnsupportedAudioCodec {
+                codec_id: audio.codec_id,
+            });
+        }
+    }
+    let audio_index = audio.map(|stream| stream.index);
 
     Ok(SelectedStreams {
         video_index: video.index,
@@ -243,6 +260,11 @@ pub fn select_streams(streams: &[StreamDescriptor]) -> Result<SelectedStreams, D
 /// True when `codec_id` is `AV_CODEC_ID_HEVC`.
 pub fn is_hevc(codec_id: c_int) -> bool {
     codec_id == AV_CODEC_ID_HEVC
+}
+
+/// True when `codec_id` is `AV_CODEC_ID_AAC` (ADTS or raw; MAJ-08).
+pub fn is_aac(codec_id: c_int) -> bool {
+    codec_id == AV_CODEC_ID_AAC
 }
 
 /// Confirm that the PMT-derived program and the demuxed selection agree.
@@ -384,5 +406,63 @@ impl DemuxRouter {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ffi::av::{AV_CODEC_ID_AAC, AV_CODEC_ID_AC3, AV_CODEC_ID_HEVC, AV_CODEC_ID_MP2};
+
+    const VIDEO: StreamDescriptor = StreamDescriptor {
+        index: 0,
+        pid: None,
+        codec_type: AVMEDIA_TYPE_VIDEO,
+        codec_id: AV_CODEC_ID_HEVC,
+    };
+
+    fn audio(codec_id: c_int) -> StreamDescriptor {
+        StreamDescriptor {
+            index: 1,
+            pid: None,
+            codec_type: AVMEDIA_TYPE_AUDIO,
+            codec_id,
+        }
+    }
+
+    /// Production selector (not `parse_pat_pmt`): AAC is accepted, AC-3/MPEG
+    /// audio is rejected before `Decoder::new("aac")` (D-01/MAJ-08).
+    #[test]
+    fn select_streams_accepts_aac_and_rejects_non_aac_with_reason_codec() {
+        let selected = select_streams(&[VIDEO, audio(AV_CODEC_ID_AAC)])
+            .expect("ADTS/raw AAC must be accepted");
+        assert_eq!(selected.audio_index, Some(1));
+
+        for codec in [AV_CODEC_ID_AC3, AV_CODEC_ID_MP2, 0x11] {
+            let error = select_streams(&[VIDEO, audio(codec)])
+                .expect_err("non-AAC audio must be rejected");
+            assert_eq!(
+                error,
+                DemuxError::UnsupportedAudioCodec { codec_id: codec }
+            );
+            assert_eq!(error.metric_reason(), Some("codec"));
+        }
+    }
+
+    #[test]
+    fn missing_audio_is_allowed_but_non_hevc_video_is_not() {
+        let selected = select_streams(&[VIDEO]).expect("video-only source is allowed");
+        assert_eq!(selected.audio_index, None);
+
+        let not_hevc = StreamDescriptor {
+            codec_id: AV_CODEC_ID_AAC,
+            ..VIDEO
+        };
+        assert_eq!(
+            select_streams(&[not_hevc]),
+            Err(DemuxError::UnsupportedVideoCodec {
+                codec_id: AV_CODEC_ID_AAC
+            })
+        );
     }
 }

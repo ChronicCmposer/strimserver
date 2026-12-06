@@ -56,6 +56,14 @@ impl Default for PathsStatus {
     }
 }
 
+/// A listener-owned path-readiness update published to the control thread
+/// over its own channel (MAJ-04). `/event` never produces one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathEvent {
+    pub ingress0: Option<PathStatus>,
+    pub normalized: Option<PathStatus>,
+}
+
 /// A legacy `{desired,actual}` stage pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct StageStatus {

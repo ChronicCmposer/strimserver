@@ -195,7 +195,6 @@ pub struct Config {
     pub stage_stop_timeout: Duration,
     pub websocket_write_timeout: Duration,
     pub controller_actions_buffer_size: u8,
-    pub enable_single_stage_pipeline: bool,
 
     // --- Timer seed (§3.7 / §6.4) ---
     pub stream_target_duration: Duration,
@@ -224,20 +223,11 @@ pub struct Config {
     // --- SRT / ingest ---
     pub srt_port: u16,
     pub srt_latency_ms: u32,
-    pub srt_pts_backward_jump_ms: u64,
-    pub srt_pts_forward_jump_ms: u64,
     pub srt_publish_passphrase: SecretString,
     pub srt_publish_passphrase_file: PathBuf,
 
-    // --- Pipeline queues / timers (§7.3) ---
-    pub pipeline_decode_queue_frames: usize,
-    pub pipeline_filter_queue_frames: usize,
-    pub pipeline_mux_queue_ms: u64,
-    pub pipeline_mux_queue_bytes: usize,
-    pub pipeline_audio_queue_ms: u64,
-    pub pipeline_drop_idr_after_ms: u64,
+    // --- Pipeline timers ---
     pub rtmp_write_stall_ms: u64,
-    pub live_join_timeout_ms: u64,
 
     // --- Twitch / egress ---
     pub twitch_ingest_server: String,
@@ -265,7 +255,6 @@ impl Default for Config {
             stage_stop_timeout: Duration::from_secs(10),
             websocket_write_timeout: Duration::from_secs(5),
             controller_actions_buffer_size: 16,
-            enable_single_stage_pipeline: true,
             stream_target_duration: Duration::ZERO,
             stream_target_duration_secs: 0,
             ffmpeg_nice: -5,
@@ -286,18 +275,9 @@ impl Default for Config {
             egress_nvenc_temporal_aq: true,
             srt_port: 9000,
             srt_latency_ms: 200,
-            srt_pts_backward_jump_ms: 500,
-            srt_pts_forward_jump_ms: 3000,
             srt_publish_passphrase: SecretString::new(String::new()),
             srt_publish_passphrase_file: PathBuf::from(DEFAULT_SRT_PASSPHRASE_FILE),
-            pipeline_decode_queue_frames: 3,
-            pipeline_filter_queue_frames: 3,
-            pipeline_mux_queue_ms: 1000,
-            pipeline_mux_queue_bytes: 4_194_304,
-            pipeline_audio_queue_ms: 1000,
-            pipeline_drop_idr_after_ms: 500,
             rtmp_write_stall_ms: 2000,
-            live_join_timeout_ms: 2000,
             twitch_ingest_server: String::new(),
             twitch_stream_key: SecretString::new(String::new()),
             bandwidth_test: false,
@@ -330,10 +310,6 @@ impl fmt::Debug for Config {
                 "controller_actions_buffer_size",
                 &self.controller_actions_buffer_size,
             )
-            .field(
-                "enable_single_stage_pipeline",
-                &self.enable_single_stage_pipeline,
-            )
             .field("stream_target_duration", &self.stream_target_duration)
             .field(
                 "stream_target_duration_secs",
@@ -360,33 +336,12 @@ impl fmt::Debug for Config {
             .field("egress_nvenc_temporal_aq", &self.egress_nvenc_temporal_aq)
             .field("srt_port", &self.srt_port)
             .field("srt_latency_ms", &self.srt_latency_ms)
-            .field(
-                "srt_pts_backward_jump_ms",
-                &self.srt_pts_backward_jump_ms,
-            )
-            .field("srt_pts_forward_jump_ms", &self.srt_pts_forward_jump_ms)
             .field("srt_publish_passphrase", &"<redacted>")
             .field(
                 "srt_publish_passphrase_file",
                 &self.srt_publish_passphrase_file,
             )
-            .field(
-                "pipeline_decode_queue_frames",
-                &self.pipeline_decode_queue_frames,
-            )
-            .field(
-                "pipeline_filter_queue_frames",
-                &self.pipeline_filter_queue_frames,
-            )
-            .field("pipeline_mux_queue_ms", &self.pipeline_mux_queue_ms)
-            .field("pipeline_mux_queue_bytes", &self.pipeline_mux_queue_bytes)
-            .field("pipeline_audio_queue_ms", &self.pipeline_audio_queue_ms)
-            .field(
-                "pipeline_drop_idr_after_ms",
-                &self.pipeline_drop_idr_after_ms,
-            )
             .field("rtmp_write_stall_ms", &self.rtmp_write_stall_ms)
-            .field("live_join_timeout_ms", &self.live_join_timeout_ms)
             .field("twitch_ingest_server", &self.twitch_ingest_server)
             .field("twitch_stream_key", &"<redacted>")
             .field("bandwidth_test", &self.bandwidth_test)
@@ -473,6 +428,17 @@ impl Config {
                     "set to an empty/whitespace value; unset it to disable auth",
                 ));
             }
+        }
+
+        // Controller reconcile cadence: 50 ms - 60 s (timer-expiry latency is
+        // expressed in terms of this interval).
+        if !(Duration::from_millis(50)..=Duration::from_secs(60))
+            .contains(&self.controller_reconcile_interval)
+        {
+            errors.push(ConfigError::new(
+                "CONTROLLER_RECONCILE_INTERVAL",
+                "must be between 50ms and 60s",
+            ));
         }
 
         // Ports.
@@ -563,76 +529,12 @@ impl Config {
 
         // SRT / discontinuity (§7.3).
         in_range(&mut errors, "SRT_LATENCY_MS", self.srt_latency_ms, 1, 8000);
-        in_range(
-            &mut errors,
-            "SRT_PTS_BACKWARD_JUMP_MS",
-            self.srt_pts_backward_jump_ms,
-            1,
-            600_000,
-        );
-        in_range(
-            &mut errors,
-            "SRT_PTS_FORWARD_JUMP_MS",
-            self.srt_pts_forward_jump_ms,
-            1,
-            600_000,
-        );
-
-        // Pipeline queues / timers (§7.3).
-        in_range(
-            &mut errors,
-            "PIPELINE_DECODE_QUEUE_FRAMES",
-            self.pipeline_decode_queue_frames,
-            1usize,
-            120usize,
-        );
-        in_range(
-            &mut errors,
-            "PIPELINE_FILTER_QUEUE_FRAMES",
-            self.pipeline_filter_queue_frames,
-            1usize,
-            120usize,
-        );
-        in_range(
-            &mut errors,
-            "PIPELINE_MUX_QUEUE_MS",
-            self.pipeline_mux_queue_ms,
-            1,
-            60_000,
-        );
-        in_range(
-            &mut errors,
-            "PIPELINE_MUX_QUEUE_BYTES",
-            self.pipeline_mux_queue_bytes,
-            65_536usize,
-            104_857_600usize,
-        );
-        in_range(
-            &mut errors,
-            "PIPELINE_AUDIO_QUEUE_MS",
-            self.pipeline_audio_queue_ms,
-            1,
-            60_000,
-        );
-        in_range(
-            &mut errors,
-            "PIPELINE_DROP_IDR_AFTER_MS",
-            self.pipeline_drop_idr_after_ms,
-            1,
-            60_000,
-        );
+        // Pipeline timers.
         in_range(
             &mut errors,
             "RTMP_WRITE_STALL_MS",
             self.rtmp_write_stall_ms,
             100,
-            60_000,
-        );
-        in_range(
-            &mut errors,
-            "LIVE_JOIN_TIMEOUT_MS",
-            self.live_join_timeout_ms,
-            1,
             60_000,
         );
 
@@ -762,21 +664,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         &mut errors,
     );
 
-    // Forced true; explicit false warns once and is ignored (§7.2).
-    if let Some(raw) = environment.get("ENABLE_SINGLE_STAGE_PIPELINE") {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "false" | "0" | "no" | "n" | "off" => config.warnings.push(
-                "ENABLE_SINGLE_STAGE_PIPELINE=false is ignored; single-stage is always on"
-                    .to_string(),
-            ),
-            "true" | "1" | "yes" | "y" | "on" => {}
-            _ => config.warnings.push(
-                "ENABLE_SINGLE_STAGE_PIPELINE has an unrecognized value; forcing true".to_string(),
-            ),
-        }
-    }
-    config.enable_single_stage_pipeline = true;
-
     // --- Timer seed ---
     match environment.get("STREAM_TARGET_DURATION") {
         Some(raw) => match parse_timer_duration(raw) {
@@ -892,66 +779,11 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         config.srt_latency_ms,
         &mut errors,
     );
-    config.srt_pts_backward_jump_ms = parse_num(
-        environment,
-        "SRT_PTS_BACKWARD_JUMP_MS",
-        config.srt_pts_backward_jump_ms,
-        &mut errors,
-    );
-    config.srt_pts_forward_jump_ms = parse_num(
-        environment,
-        "SRT_PTS_FORWARD_JUMP_MS",
-        config.srt_pts_forward_jump_ms,
-        &mut errors,
-    );
-
-    // --- Pipeline queues / timers (§7.3) ---
-    config.pipeline_decode_queue_frames = parse_num(
-        environment,
-        "PIPELINE_DECODE_QUEUE_FRAMES",
-        config.pipeline_decode_queue_frames,
-        &mut errors,
-    );
-    config.pipeline_filter_queue_frames = parse_num(
-        environment,
-        "PIPELINE_FILTER_QUEUE_FRAMES",
-        config.pipeline_filter_queue_frames,
-        &mut errors,
-    );
-    config.pipeline_mux_queue_ms = parse_num(
-        environment,
-        "PIPELINE_MUX_QUEUE_MS",
-        config.pipeline_mux_queue_ms,
-        &mut errors,
-    );
-    config.pipeline_mux_queue_bytes = parse_num(
-        environment,
-        "PIPELINE_MUX_QUEUE_BYTES",
-        config.pipeline_mux_queue_bytes,
-        &mut errors,
-    );
-    config.pipeline_audio_queue_ms = parse_num(
-        environment,
-        "PIPELINE_AUDIO_QUEUE_MS",
-        config.pipeline_audio_queue_ms,
-        &mut errors,
-    );
-    config.pipeline_drop_idr_after_ms = parse_num(
-        environment,
-        "PIPELINE_DROP_IDR_AFTER_MS",
-        config.pipeline_drop_idr_after_ms,
-        &mut errors,
-    );
+    // --- Pipeline timers ---
     config.rtmp_write_stall_ms = parse_num(
         environment,
         "RTMP_WRITE_STALL_MS",
         config.rtmp_write_stall_ms,
-        &mut errors,
-    );
-    config.live_join_timeout_ms = parse_num(
-        environment,
-        "LIVE_JOIN_TIMEOUT_MS",
-        config.live_join_timeout_ms,
         &mut errors,
     );
 
@@ -1239,12 +1071,6 @@ pub fn env_example() -> String {
         ),
         (
             "Controller",
-            Some("forced true; explicit false warns and is ignored"),
-            "ENABLE_SINGLE_STAGE_PIPELINE",
-            "true",
-        ),
-        (
-            "Controller",
             Some("optional default egress stream limit (Go duration; rounded up; 0s disables)"),
             "STREAM_TARGET_DURATION",
             "0s",
@@ -1401,42 +1227,8 @@ pub fn env_example() -> String {
         ),
         (
             "Pipeline (v2)",
-            Some("discontinuity thresholds in PTS milliseconds"),
-            "SRT_PTS_BACKWARD_JUMP_MS",
-            "500",
-        ),
-        ("Pipeline (v2)", None, "SRT_PTS_FORWARD_JUMP_MS", "3000"),
-        (
-            "Pipeline (v2)",
-            None,
-            "PIPELINE_DECODE_QUEUE_FRAMES",
-            "3",
-        ),
-        (
-            "Pipeline (v2)",
-            None,
-            "PIPELINE_FILTER_QUEUE_FRAMES",
-            "3",
-        ),
-        ("Pipeline (v2)", None, "PIPELINE_MUX_QUEUE_MS", "1000"),
-        (
-            "Pipeline (v2)",
-            None,
-            "PIPELINE_MUX_QUEUE_BYTES",
-            "4194304",
-        ),
-        ("Pipeline (v2)", None, "PIPELINE_AUDIO_QUEUE_MS", "1000"),
-        ("Pipeline (v2)", None, "PIPELINE_DROP_IDR_AFTER_MS", "500"),
-        (
-            "Pipeline (v2)",
             Some("mux write deadline"),
             "RTMP_WRITE_STALL_MS",
-            "2000",
-        ),
-        (
-            "Pipeline (v2)",
-            Some("arbiter join wait"),
-            "LIVE_JOIN_TIMEOUT_MS",
             "2000",
         ),
         (
@@ -1552,9 +1344,7 @@ mod tests {
         config.validate().unwrap();
         assert_eq!(config.controller_http_port, 4000);
         assert_eq!(config.srt_latency_ms, 200);
-        assert_eq!(config.pipeline_mux_queue_bytes, 4_194_304);
         assert_eq!(config.egress_nvenc_preset, "p7");
-        assert!(config.enable_single_stage_pipeline);
     }
 
     #[test]

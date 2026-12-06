@@ -267,3 +267,35 @@ fn probe_error_labels_are_the_ingest_metric_reasons() {
         .message()
         .contains("0x1b"));
 }
+
+#[test]
+fn aac_adts_and_raw_audio_are_accepted() {
+    for stream_type in [0x0f_u8, 0x1c] {
+        let pmt = pmt_section(
+            1,
+            &[(STREAM_TYPE_HEVC, VIDEO_PID), (stream_type, AUDIO_PID)],
+        );
+        let ts = stream_with(0, &pmt);
+        let program = parse_pat_pmt(&ts).expect("AAC audio is accepted");
+        assert_eq!(program.audio.unwrap().stream_type, stream_type);
+    }
+}
+
+#[test]
+fn non_aac_audio_is_rejected_with_reason_codec() {
+    for stream_type in [0x11_u8, 0x81, 0x87, 0x03, 0x04] {
+        let pmt = pmt_section(
+            1,
+            &[(STREAM_TYPE_HEVC, VIDEO_PID), (stream_type, AUDIO_PID)],
+        );
+        let ts = stream_with(0, &pmt);
+        assert_eq!(
+            parse_pat_pmt(&ts),
+            Err(ProbeError::UnsupportedAudioCodec { stream_type })
+        );
+        assert_eq!(
+            ProbeError::UnsupportedAudioCodec { stream_type }.metric_reason(),
+            "codec"
+        );
+    }
+}

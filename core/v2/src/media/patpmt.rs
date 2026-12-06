@@ -86,6 +86,8 @@ pub enum ProbeError {
     NoVideoStream,
     /// The PMT's first video stream is not HEVC.
     UnsupportedVideoCodec { stream_type: u8 },
+    /// The PMT's only audio stream is not AAC (`reason=codec`).
+    UnsupportedAudioCodec { stream_type: u8 },
     /// A PSI section was malformed (bad length or CRC).
     InvalidSection { table_id: u8 },
 }
@@ -93,7 +95,10 @@ pub enum ProbeError {
 impl ProbeError {
     /// Metric label for the SRT rejection counter (`strimserver_srt_rejected_total`).
     pub fn metric_reason(&self) -> &'static str {
-        "probe"
+        match self {
+            ProbeError::UnsupportedAudioCodec { .. } => "codec",
+            _ => "probe",
+        }
     }
 
     /// Short human-readable `not-ready` reason for logs and `/status`.
@@ -105,6 +110,9 @@ impl ProbeError {
             ProbeError::NoVideoStream => "PMT lists no video stream".to_string(),
             ProbeError::UnsupportedVideoCodec { stream_type } => format!(
                 "unsupported video codec stream_type 0x{stream_type:02x} (expected HEVC 0x24)"
+            ),
+            ProbeError::UnsupportedAudioCodec { stream_type } => format!(
+                "unsupported audio codec stream_type 0x{stream_type:02x} (AAC 0x0f/0x1c only)"
             ),
             ProbeError::InvalidSection { table_id } => {
                 format!("malformed PSI section table_id 0x{table_id:02x}")
@@ -460,6 +468,7 @@ fn parse_pmt(section: &[u8], pmt_pid: u16) -> Result<ProgramInfo, ProbeError> {
 
     let mut video: Option<(u16, u8)> = None;
     let mut audio: Option<AudioStream> = None;
+    let mut unsupported_audio: Option<u8> = None;
 
     while position + 5 <= body_end {
         let stream_type = section[position];
@@ -467,6 +476,9 @@ fn parse_pmt(section: &[u8], pmt_pid: u16) -> Result<ProgramInfo, ProbeError> {
             (((section[position + 1] & 0x1f) as u16) << 8) | section[position + 2] as u16;
         let es_info_length =
             (((section[position + 3] & 0x0f) as usize) << 8) | section[position + 4] as usize;
+        if position + 5 + es_info_length > body_end {
+            return Err(ProbeError::InvalidSection { table_id });
+        }
         position += 5 + es_info_length;
 
         if video.is_none() && is_video_stream_type(stream_type) {
@@ -478,12 +490,19 @@ fn parse_pmt(section: &[u8], pmt_pid: u16) -> Result<ProgramInfo, ProbeError> {
                 pid: elementary_pid,
                 stream_type,
             });
+        } else if audio.is_none() && is_non_aac_audio_stream_type(stream_type) {
+            unsupported_audio.get_or_insert(stream_type);
         }
     }
 
     let (video_pid, video_stream_type) = video.ok_or(ProbeError::NoVideoStream)?;
     if video_stream_type != STREAM_TYPE_HEVC {
         return Err(ProbeError::UnsupportedVideoCodec { stream_type: video_stream_type });
+    }
+    if audio.is_none() {
+        if let Some(stream_type) = unsupported_audio {
+            return Err(ProbeError::UnsupportedAudioCodec { stream_type });
+        }
     }
 
     Ok(ProgramInfo {
@@ -510,15 +529,20 @@ fn is_video_stream_type(stream_type: u8) -> bool {
     )
 }
 
-/// `stream_type` values that denote an audio elementary stream in a PMT.
+/// `stream_type` values that denote the only audio codec this build decodes
+/// (`Decoder::new("aac")`): ADTS AAC and raw AAC (MAJ-08).
 fn is_audio_stream_type(stream_type: u8) -> bool {
+    matches!(stream_type, 0x0f | 0x1c)
+}
+
+/// Audio stream types this build deliberately rejects with `reason=codec`
+/// instead of silently selecting a stream the AAC decoder cannot handle.
+fn is_non_aac_audio_stream_type(stream_type: u8) -> bool {
     matches!(
         stream_type,
         0x03 | // MPEG-1 audio
         0x04 | // MPEG-2 audio
-        0x0f | // ADTS AAC
         0x11 | // LATM AAC
-        0x1c | // raw AAC
         0x81 | // AC-3 (ATSC)
         0x87  // E-AC-3 (ATSC)
     )

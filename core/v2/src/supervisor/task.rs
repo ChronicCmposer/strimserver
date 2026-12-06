@@ -28,11 +28,13 @@ pub enum RestartClass {
 }
 
 /// One registered task's immutable specification (§8.1).
+///
+/// The production supervisor thread is the task executor; there is no stored
+/// `run` fn pointer here (MIN-31).
 #[derive(Clone)]
 pub struct TaskSpec {
     pub name: &'static str,
     pub class: RestartClass,
-    pub run: fn(TaskCtx) -> Result<(), TaskError>,
 }
 
 impl fmt::Debug for TaskSpec {
@@ -168,7 +170,7 @@ impl ShutdownToken {
     }
 }
 
-/// The context a task body receives from [`TaskSpec::run`].
+/// The context a task body receives from the supervisor's executor.
 #[derive(Debug, Clone)]
 pub struct TaskCtx {
     pub name: &'static str,

@@ -611,3 +611,268 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
     drop(context);
     responder.join().expect("control responder exits");
 }
+
+#[test]
+fn ws_oversized_text_frame_is_closed() {
+    let bus = Arc::new(StatusBus::new(
+        ControllerState::new(Duration::ZERO).snapshot(),
+    ));
+    let (commands, command_rx) = bounded(8);
+    let handle = ControlHandle::new(commands, bus.clone());
+    let responder = thread::spawn(move || {
+        let mut state = ControllerState::new(Duration::ZERO);
+        while let Ok(command) = command_rx.recv() {
+            let _ = apply_command(&mut state, command, Instant::now());
+            bus.publish(state.snapshot());
+        }
+    });
+    let context = Arc::new(ControlContext {
+        control: handle,
+        auth: Arc::new(Auth::from_token(None).expect("auth disabled")),
+        metrics: Arc::new(Metrics::new("2.0.0", "e2e")),
+        health: Arc::new(RwLock::new(HealthSnapshot::starting())),
+        version: "2.0.0".to_owned(),
+        commit: "e2e".to_owned(),
+    });
+    let mut server = ControlServer::start(
+        "127.0.0.1:0".parse().expect("loopback address"),
+        context,
+    )
+    .expect("start control server");
+    let addr = server.local_addr();
+
+    let mut stream = TcpStream::connect(addr).expect("connect websocket");
+    stream.set_read_timeout(Some(IO_WAIT)).expect("read timeout");
+    let mut reader = BufReader::new(stream.try_clone().expect("clone websocket"));
+    write!(
+        stream,
+        "GET /subscribe HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .expect("write handshake");
+    stream.flush().expect("flush handshake");
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).expect("read handshake line");
+        assert!(read > 0, "server closed before the handshake response");
+        if line == "\r\n" {
+            break;
+        }
+    }
+    // Consume the initial snapshot text frame.
+    let _ = read_ws_text_frame(&mut reader);
+
+    // A 1 MiB masked text frame exceeds the 64 KiB server cap.
+    let payload_len = 1024 * 1024usize;
+    let mut frame = Vec::with_capacity(payload_len + 14);
+    frame.push(0x81); // FIN + text
+    frame.push(0x80 | 127); // masked, 64-bit length
+    frame.extend_from_slice(&(payload_len as u64).to_be_bytes());
+    frame.extend_from_slice(&[0, 0, 0, 0]); // mask key (payload stays zeros)
+    frame.extend(std::iter::repeat_n(0u8, payload_len));
+    // The server may close (and reset) the connection while the large frame is
+    // still being written; either outcome proves it refused the frame.
+    let mut closed = stream.write_all(&frame).is_err();
+    let _ = stream.flush();
+
+    // The server must close the connection instead of buffering it.
+
+    let mut scratch = [0u8; 1024];
+    let started = Instant::now();
+    while !closed && started.elapsed() < IO_WAIT {
+        match reader.read(&mut scratch) {
+            Ok(0) => {
+                closed = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                break
+            }
+            Err(_) => {
+                closed = true;
+                break;
+            }
+        }
+    }
+    assert!(closed, "server must close an oversized WebSocket frame");
+    server.shutdown();
+    drop(server);
+    let _ = responder.join();
+}
+
+/// D-03/D-16: a client that stops reading must not lose writability after the
+/// server's `flush()` returns `WouldBlock`, and a `write()` that blocks must
+/// not re-enqueue the frame tungstenite already buffered. The snapshot is
+/// delivered exactly once and the connection stays usable.
+#[test]
+fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
+    let bus = Arc::new(StatusBus::new(
+        ControllerState::new(Duration::ZERO).snapshot(),
+    ));
+    let (commands, command_rx) = bounded(8);
+    let handle = ControlHandle::new(commands, bus.clone());
+    let responder = thread::spawn(move || {
+        while command_rx.recv().is_ok() {}
+    });
+    let context = Arc::new(ControlContext {
+        control: handle,
+        auth: Arc::new(Auth::from_token(None).expect("auth disabled")),
+        metrics: Arc::new(Metrics::new("2.0.0", "e2e")),
+        health: Arc::new(RwLock::new(HealthSnapshot::starting())),
+        version: "2.0.0".to_owned(),
+        commit: "e2e".to_owned(),
+    });
+    // A small send buffer makes the server's first large write block while the
+    // client is not reading, which is what D-16 regresses.
+    let mut server = ControlServer::start_with_send_buffer(
+        "127.0.0.1:0".parse().expect("loopback address"),
+        context,
+        Some(16 * 1024),
+    )
+    .expect("start control server");
+    let addr = server.local_addr();
+
+    let mut stream = TcpStream::connect(addr).expect("connect websocket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(6)))
+        .expect("read timeout");
+    let mut reader = BufReader::new(stream.try_clone().expect("clone websocket"));
+    write!(
+        stream,
+        "GET /subscribe HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .expect("write handshake");
+    stream.flush().expect("flush handshake");
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).expect("read handshake line");
+        assert!(read > 0, "server closed before the handshake response");
+        if line == "\r\n" {
+            break;
+        }
+    }
+    // Consume the small initial snapshot, then stop reading.
+    let _ = read_ws_text_frame(&mut reader);
+
+    // The capped send buffer plus this large snapshot makes the server's
+    // write block while the client is not reading.
+    let marker = format!("D03-MARKER-{}", "x".repeat(900_000));
+    let mut state = ControllerState::new(Duration::ZERO);
+    state.set_last_error(Some(marker));
+    bus.publish(state.snapshot());
+    thread::sleep(Duration::from_millis(200));
+
+    // Draining the socket must re-drive the blocked flush and deliver the
+    // latest snapshot; without the `need_flush` state the connection would
+    // only be closed at the 5 s stall deadline.
+    let frame = read_ws_text_frame(&mut reader);
+    assert!(
+        frame.contains("D03-MARKER-"),
+        "slow client did not receive the latest snapshot: {} bytes",
+        frame.len()
+    );
+
+    // D-16: exactly one copy must be queued. A retry that re-enqueues the
+    // message tungstenite already buffered would deliver a duplicate here.
+    stream
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .expect("short read timeout");
+    let mut extra_header = [0u8; 2];
+    match reader.read_exact(&mut extra_header) {
+        Ok(()) => panic!(
+            "duplicate WebSocket frame delivered after a blocked write (header {extra_header:?})"
+        ),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::WouldBlock
+                || error.kind() == std::io::ErrorKind::TimedOut => {}
+        Err(error) => panic!("unexpected read error after one snapshot: {error}"),
+    }
+
+    // The connection must remain usable: a later snapshot is delivered.
+    stream
+        .set_read_timeout(Some(Duration::from_secs(6)))
+        .expect("restore read timeout");
+    let second = format!("D16-SECOND-{}", "y".repeat(1024));
+    let mut state = ControllerState::new(Duration::ZERO);
+    state.set_last_error(Some(second));
+    bus.publish(state.snapshot());
+    let frame = read_ws_text_frame(&mut reader);
+    assert!(
+        frame.contains("D16-SECOND-"),
+        "connection was not usable after the blocked write: {} bytes",
+        frame.len()
+    );
+
+    server.shutdown();
+    drop(server);
+    let _ = responder.join();
+}
+
+/// D-04: closing WebSockets while accepting new connections must not corrupt a
+/// reused descriptor. Best-effort stress; every subsequent HTTP request must
+/// still receive a response.
+#[test]
+fn concurrent_ws_close_and_accept_does_not_poison_new_connections() {
+    let bus = Arc::new(StatusBus::new(
+        ControllerState::new(Duration::ZERO).snapshot(),
+    ));
+    let (commands, command_rx) = bounded(8);
+    let handle = ControlHandle::new(commands, bus.clone());
+    let responder = thread::spawn(move || {
+        while command_rx.recv().is_ok() {}
+    });
+    let context = Arc::new(ControlContext {
+        control: handle,
+        auth: Arc::new(Auth::from_token(None).expect("auth disabled")),
+        metrics: Arc::new(Metrics::new("2.0.0", "e2e")),
+        health: Arc::new(RwLock::new(HealthSnapshot::starting())),
+        version: "2.0.0".to_owned(),
+        commit: "e2e".to_owned(),
+    });
+    let mut server = ControlServer::start(
+        "127.0.0.1:0".parse().expect("loopback address"),
+        context,
+    )
+    .expect("start control server");
+    let addr = server.local_addr();
+
+    for _ in 0..40 {
+        let stream = TcpStream::connect(addr).expect("connect websocket");
+        stream
+            .set_read_timeout(Some(IO_WAIT))
+            .expect("read timeout");
+        let mut writer = stream.try_clone().expect("clone");
+        write!(
+            writer,
+            "GET /subscribe HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        .expect("write handshake");
+        let _ = writer.flush();
+        // Abruptly drop without reading the handshake/frames.
+        drop(writer);
+        drop(stream);
+
+        let (headers, _) = get(addr, "/status");
+        assert!(
+            headers.starts_with("HTTP/1.1 200"),
+            "a connection accepted after a WS close must still be served: {headers}"
+        );
+    }
+
+    server.shutdown();
+    drop(server);
+    let _ = responder.join();
+}

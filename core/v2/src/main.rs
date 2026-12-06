@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::{bounded, Receiver, Sender};
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -131,14 +131,20 @@ fn run_daemon() -> Result<(), String> {
 
     // The media runtime probes GPU/NVENC/SRT/offline through the Wave 6 safe
     // wrappers before the control plane starts; any failure here exits nonzero
-    // (CONTRACT §3 fail-fast).  It owns the supervisor thread, which is the
-    // only thread that runs `TaskSpec.run` and folds task exits.
-    let supervisor_desired_tx = desired_tx.clone();
-    let mut media =
-        runtime::MediaRuntime::start(&config, desired_rx, event_tx, supervisor_desired_tx)?;
-
+    // (CONTRACT §3 fail-fast).  It owns the supervisor thread and the SRT
+    // listener, and reports real metrics/path readiness to the control plane.
     let health = Arc::new(RwLock::new(HealthSnapshot::starting()));
     let metrics = Arc::new(metrics::Metrics::new(VERSION, COMMIT));
+    let (path_tx, path_rx) = bounded(16);
+    let supervisor_desired_tx = desired_tx.clone();
+    let mut media = runtime::MediaRuntime::start(
+        &config,
+        desired_rx,
+        event_tx,
+        supervisor_desired_tx,
+        metrics.clone(),
+        path_tx,
+    )?;
     let state = seeded_state(config.stream_target_duration);
     let bus = Arc::new(StatusBus::new(state.snapshot()));
 
@@ -156,9 +162,11 @@ fn run_daemon() -> Result<(), String> {
                     command_rx,
                     desired_tx,
                     event_rx,
+                    path_rx,
                     bus,
                     health,
                     metrics,
+                    config.controller_reconcile_interval,
                     control_done_tx,
                 );
             })
@@ -235,14 +243,17 @@ fn run_control_thread(
     command_rx: Receiver<ControlCommand>,
     desired_tx: Sender<DesiredCommand>,
     event_rx: Receiver<SupervisorEvent>,
+    path_rx: Receiver<strimserver_v2::control::state::PathEvent>,
     bus: Arc<StatusBus>,
     health: Arc<RwLock<HealthSnapshot>>,
     metrics: Arc<metrics::Metrics>,
+    reconcile_interval: Duration,
     done: Sender<()>,
 ) {
     // The reconcile tick is the production timer driver (design §3.7, §6.4):
     // timer expiry commits desired=stopped through the supervisor channel.
-    let ticker = crossbeam_channel::tick(Duration::from_millis(100));
+    // The cadence is the validated CONTROLLER_RECONCILE_INTERVAL (50ms-60s).
+    let ticker = crossbeam_channel::tick(reconcile_interval);
     // Last value the supervisor was told, so a `try_send` rejected by a full
     // channel is retried on the next tick instead of being lost.
     let mut forwarded_desired: Option<bool> = None;
@@ -278,6 +289,9 @@ fn run_control_thread(
                 Ok(SupervisorEvent::Task(event)) => {
                     match event.kind {
                         TaskEventKind::Backoff | TaskEventKind::Restarting => {
+                            metrics.inc_task_restarts(event.name);
+                            metrics.set_task_state(event.name, "backoff");
+                            metrics.set_last_error_timestamp(event.name, SystemTime::now());
                             state.record_restart(
                                 event.error.clone(),
                                 Some(format!("{:?}", event.kind)),
@@ -291,6 +305,8 @@ fn run_control_thread(
                             );
                         }
                         TaskEventKind::Failed => {
+                            metrics.set_task_state(event.name, "failed");
+                            metrics.set_last_error_timestamp(event.name, SystemTime::now());
                             publish_degraded_health(
                                 &health,
                                 event
@@ -300,13 +316,29 @@ fn run_control_thread(
                             );
                         }
                         TaskEventKind::Started | TaskEventKind::Running => {
+                            metrics.set_task_state(event.name, "running");
                             publish_ready_health(&health);
                         }
-                        TaskEventKind::Stopped | TaskEventKind::Tolerated => {}
+                        TaskEventKind::Stopped => {
+                            metrics.set_task_state(event.name, "stopped");
+                        }
+                        TaskEventKind::Tolerated => {}
                     }
                     publish_current(&mut state, &health, &metrics, &bus);
                 }
                 Err(_) => break,
+            },
+            recv(path_rx) -> message => match message {
+                Ok(event) => {
+                    if let Some(status) = event.ingress0 {
+                        state.set_ingress0(status);
+                    }
+                    if let Some(status) = event.normalized {
+                        state.set_normalized(status);
+                    }
+                    publish_current(&mut state, &health, &metrics, &bus);
+                }
+                Err(_) => {}
             },
             recv(ticker) -> _ => {
                 let health_changed = sync_health_from_runtime(&mut state, &health);
@@ -324,7 +356,7 @@ fn run_control_thread(
                         changed = true;
                     }
                 }
-                update_metrics_from_state(&state, &metrics);
+                update_metrics_from_state(&mut state, &metrics);
                 if changed || outcome.changed || outcome.stop_egress || health_changed {
                     bus.publish(state.snapshot());
                 }
@@ -354,7 +386,7 @@ fn sync_health_from_runtime(
 
 /// Mirror the authoritative control state into the Prometheus gauges (D118).
 fn update_metrics_from_state(
-    state: &strimserver_v2::control::state::ControllerState,
+    state: &mut strimserver_v2::control::state::ControllerState,
     metrics: &metrics::Metrics,
 ) {
     let health = state.health();
@@ -362,6 +394,10 @@ fn update_metrics_from_state(
     metrics.set_supervisor_state(health.supervisor.as_str());
     metrics.set_egress_desired(state.egress_desired());
     metrics.set_egress_actual(state.egress_actual());
+    // Additive /status counters are derived from the same registry that
+    // renders /metrics, so the two can never disagree (MAJ-05).
+    state.set_dropped_frames(metrics.dropped_frames_total() as i64);
+    state.set_reconnect_count(metrics.rtmp_reconnects() as i64);
 }
 
 /// Synchronize health/metrics and publish one `/status` snapshot.
@@ -487,7 +523,7 @@ mod runtime {
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
-    use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender};
+    use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 
     use strimserver_v2::config::Config;
     use strimserver_v2::ffi::av::demuxer::{
@@ -509,7 +545,7 @@ mod runtime {
         SOFTWARE_DECODER_NAME,
     };
     use strimserver_v2::ffi::av::demuxer::StreamInfo;
-    use strimserver_v2::media::demux::{DemuxedPacket, PacketKind};
+    use strimserver_v2::media::demux::{self, DemuxedPacket, PacketKind};
     use strimserver_v2::media::dts_gen::resolve_reorder_delay;
     use strimserver_v2::media::encode_video::{
         NvencMultipass, NvencPreset, NvencTune, VideoEncoderConfig,
@@ -517,8 +553,8 @@ mod runtime {
     use strimserver_v2::media::filter::{audio_filter_chain, rescale, video_filter_chain};
     use strimserver_v2::media::ingest_srt::ListenerConfig;
     use strimserver_v2::media::session_source::{
-        run_srt_listener, HandoffGuard, LiveReadEnd, LiveSession, LiveSessionGuard,
-        LiveSessionSource, SessionSource,
+        run_srt_listener_with_paths, HandoffGuard, LiveReadEnd, LiveSession,
+        LiveSessionGuard, LiveSessionSource, SessionSource,
     };
     use strimserver_v2::media::mux_rtmp::{
         IngestUrl, MuxConfig, RtmpSession, WriteDeadline,
@@ -528,6 +564,7 @@ mod runtime {
         VideoSource,
     };
     use strimserver_v2::media::rebase::{AudioPacketClock, OutputRebaser, OUTPUT_TIME_BASE};
+    use strimserver_v2::media::silence::{AudioPresence, SilenceGenerator};
     use strimserver_v2::media::video_ledger::{
         DropReason, LedgerDecision, VideoPacketLedger,
     };
@@ -686,6 +723,12 @@ mod runtime {
             let video_info = demux.video_stream_info().ok_or_else(|| {
                 "source has no video stream".to_owned()
             })?;
+            // Enforce the same AAC-only/HEVC selector the live listener uses
+            // before any decoder is opened (MAJ-08). This is the common offline
+            // and live production path; a non-AAC audio track fails closed
+            // instead of reaching `Decoder::new("aac")`.
+            demux::select_streams(&demux.stream_descriptors())
+                .map_err(|error| error.message())?;
             let audio_info = demux.audio_stream_info();
             let decoder_config = if SOFTWARE_BUILD {
                 DecoderConfig::software()
@@ -882,10 +925,14 @@ mod runtime {
         audio_encoder: Encoder,
         scaled_height: u32,
         offline: InputDemuxer,
+        metrics: Arc<strimserver_v2::control::metrics::Metrics>,
     }
 
     impl StartupResources {
-        fn probe(config: &RuntimeConfig) -> Result<Self, String> {
+        fn probe(
+            config: &RuntimeConfig,
+            metrics: Arc<strimserver_v2::control::metrics::Metrics>,
+        ) -> Result<Self, String> {
             let hw = if SOFTWARE_BUILD {
                 None
             } else {
@@ -1032,6 +1079,7 @@ mod runtime {
                 audio_encoder,
                 scaled_height: config.scaled_height,
                 offline,
+                metrics,
             })
         }
 
@@ -1296,7 +1344,6 @@ mod runtime {
     }
 
     static RUNTIME_CONFIG: OnceLock<RuntimeConfig> = OnceLock::new();
-    static STARTUP_RESOURCES: Mutex<Option<StartupResources>> = Mutex::new(None);
     static SRT_SESSIONS: OnceLock<Arc<LiveSessionSource>> = OnceLock::new();
 
     /// One task exit delivered to the supervisor, tagged with the generation
@@ -1324,10 +1371,17 @@ mod runtime {
             desired_rx: Receiver<DesiredCommand>,
             event_tx: Sender<SupervisorEvent>,
             desired_tx: Sender<DesiredCommand>,
+            metrics: Arc<strimserver_v2::control::metrics::Metrics>,
+            path_events: Sender<strimserver_v2::control::state::PathEvent>,
         ) -> Result<Self, String> {
             let runtime_config = RuntimeConfig::from_config(config)?;
-            let resources = StartupResources::probe(&runtime_config)?;
-            install(runtime_config, resources)?;
+            // The supervisor owns the single startup-resource slot and hands it
+            // to the media task; there is no process-global mutex (MAJ-11).
+            let resources = Arc::new(Mutex::new(Some(StartupResources::probe(
+                &runtime_config,
+                metrics.clone(),
+            )?)));
+            install(runtime_config)?;
 
             // SRT bind is a real startup fail-fast condition (D61): bind the
             // libsrt listener now, before the control plane starts.
@@ -1349,16 +1403,19 @@ mod runtime {
             let listener_handle = {
                 let cancel = listener_cancel.clone();
                 let listener_sessions = sessions.clone();
+                let listener_metrics = metrics.clone();
                 thread::Builder::new()
                     .name("srt-listener".to_owned())
                     .spawn(move || {
-                        run_srt_listener(
+                        run_srt_listener_with_paths(
                             listener,
                             listener_sessions,
                             cancel,
                             DEFAULT_DEMUX_TIMEOUT,
                             listener_shutdown_timeout,
                             None,
+                            Some(path_events),
+                            Some(listener_metrics),
                         )
                     })
                     .map_err(|error| format!("spawn SRT listener thread: {error}"))?
@@ -1367,11 +1424,11 @@ mod runtime {
             let supervisor = Supervisor::new(vec![TaskSpec {
                 name: MEDIA_TASK_NAME,
                 class: RestartClass::Restartable,
-                run: media_task,
             }])
             .map_err(|error| error.to_string())?;
             let stage_timeout = config.stage_stop_timeout;
             let (report_tx, report) = bounded(1);
+            let supervisor_resources = resources.clone();
             let handle = thread::Builder::new()
                 .name("supervisor".to_owned())
                 .spawn(move || {
@@ -1381,6 +1438,8 @@ mod runtime {
                         event_tx,
                         stage_timeout,
                         report_tx,
+                        supervisor_resources,
+                        metrics.clone(),
                     );
                 })
                 .map_err(|error| format!("spawn supervisor thread: {error}"))?;
@@ -1436,13 +1495,9 @@ mod runtime {
         event_tx: Sender<SupervisorEvent>,
         stage_timeout: Duration,
         report_tx: Sender<DrainReport>,
+        resources: Arc<Mutex<Option<StartupResources>>>,
+        metrics: Arc<strimserver_v2::control::metrics::Metrics>,
     ) {
-        let run = supervisor
-            .tasks()
-            .first()
-            .expect("media task is registered")
-            .spec
-            .run;
         let ticker = crossbeam_channel::tick(SUPERVISOR_SLICE);
         let (exit_tx, exit_rx) = bounded::<TaskOutcome>(4);
         let mut task: Option<JoinHandle<()>> = None;
@@ -1459,11 +1514,17 @@ mod runtime {
                 recv(desired_rx) -> message => match message {
                     Ok(DesiredCommand::StartEgress) => {
                         if !shutting_down {
+                            // Recover a terminal failure and grant a fresh
+                            // backoff window on an explicit start (MAJ-09).
+                            let _ = supervisor
+                                .apply_desired(DesiredCommand::StartEgress);
                             desired = true;
                             restart_at = None;
                         }
                     }
                     Ok(DesiredCommand::StopEgress) => {
+                        let _ =
+                            supervisor.apply_desired(DesiredCommand::StopEgress);
                         desired = false;
                         restart_at = None;
                     }
@@ -1487,6 +1548,7 @@ mod runtime {
                             &event_tx,
                             &mut restart_at,
                             &mut desired,
+                            &metrics,
                         );
                     } else {
                         supervisor.set_actual_egress(ActualEgress::Stopped);
@@ -1510,13 +1572,57 @@ mod runtime {
                         return;
                     }
 
+                    // A task thread can terminate without delivering an exit
+                    // (e.g. an abortive panic before the send). Detect the
+                    // finished handle and synthesize the missing outcome
+                    // (MAJ-10).
+                    if task.as_ref().is_some_and(|handle| handle.is_finished()) {
+                        let queued = match exit_rx.try_recv() {
+                            Ok(outcome) => Some(outcome),
+                            Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
+                        };
+                        task = None;
+                        token = None;
+                        if desired {
+                            let error = match queued {
+                                Some(outcome) if outcome.generation == generation => {
+                                    outcome.error
+                                }
+                                _ => Some(TaskError::Restartable(RestartableError::Join(
+                                    "media task exited without reporting an outcome"
+                                        .to_owned(),
+                                ))),
+                            };
+                            handle_task_exit(
+                                &mut supervisor,
+                                error,
+                                &event_tx,
+                                &mut restart_at,
+                                &mut desired,
+                                &metrics,
+                            );
+                        } else {
+                            supervisor.set_actual_egress(ActualEgress::Stopped);
+                            publish_actual(
+                                &event_tx,
+                                &supervisor,
+                                ActualEgress::Stopped,
+                            );
+                        }
+                    }
+
                     if desired && task.is_none() {
                         let due = restart_at.map_or(true, |at| Instant::now() >= at);
                         if due {
                             restart_at = None;
                             generation = generation.wrapping_add(1);
                             let new_token = ShutdownToken::new();
-                            match spawn_media(run, new_token.clone(), generation, exit_tx.clone()) {
+                            match spawn_media(
+                                new_token.clone(),
+                                generation,
+                                exit_tx.clone(),
+                                resources.clone(),
+                            ) {
                                 Ok(handle) => {
                                     task = Some(handle);
                                     token = Some(new_token);
@@ -1545,17 +1651,97 @@ mod runtime {
         }
     }
 
+    /// Extract a printable message from a `catch_unwind` payload.
+    fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+        if let Some(message) = payload.downcast_ref::<&str>() {
+            (*message).to_owned()
+        } else if let Some(message) = payload.downcast_ref::<String>() {
+            message.clone()
+        } else {
+            "non-string panic payload".to_owned()
+        }
+    }
+
+    /// Run `body` with the supervisor-owned startup resources, restoring them
+    /// on **both** the normal and panic paths (MAJ-10/MAJ-11).
+    ///
+    /// The resources are moved out of the slot only for the duration of the
+    /// run (never holding the lock across `run_media`). A panic inside `body`
+    /// is caught here, the resources are put back, and the panic is translated
+    /// into a restartable task error so the next start can take them again.
+    fn run_with_startup_resources<F>(
+        resources: &Arc<Mutex<Option<StartupResources>>>,
+        body: F,
+    ) -> Result<(), TaskError>
+    where
+        F: FnOnce(&mut StartupResources) -> Result<(), TaskError>,
+    {
+        let mut guard = resources
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(mut owned) = guard.take() else {
+            return Err(TaskError::Fatal(FatalError::Config(
+                "previous media task still owns startup resources".to_owned(),
+            )));
+        };
+        drop(guard);
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            body(&mut owned)
+        }));
+
+        // Restore before interpreting the panic so a restarted task never sees
+        // an empty slot (D-02). This is outside the inner catch on purpose.
+        let mut guard = resources
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(owned);
+        drop(guard);
+
+        match outcome {
+            Ok(result) => result,
+            Err(payload) => {
+                let message = panic_payload_message(&payload);
+                let redacted = strimserver_v2::logging::redact_error(&message);
+                log::error!(target: "media", "media task panicked: {redacted}");
+                Err(TaskError::Restartable(RestartableError::Join(format!(
+                    "media task panicked: {redacted}"
+                ))))
+            }
+        }
+    }
+
     fn spawn_media(
-        run: fn(TaskCtx) -> Result<(), TaskError>,
         token: ShutdownToken,
         generation: u64,
         exit_tx: Sender<TaskOutcome>,
+        resources: Arc<Mutex<Option<StartupResources>>>,
     ) -> std::io::Result<JoinHandle<()>> {
         thread::Builder::new()
             .name(MEDIA_TASK_NAME.to_owned())
             .spawn(move || {
                 let context = TaskCtx::new(MEDIA_TASK_NAME, token);
-                let error = run(context).err();
+                // A panic must still produce an exit outcome; otherwise the
+                // supervisor believes the task is alive forever (MAJ-10).
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_with_startup_resources(&resources, |owned| {
+                        media_task(context, owned)
+                    })
+                }));
+                let error = match outcome {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error),
+                    Err(payload) => {
+                        // The helper restores resources on the inner panic; this
+                        // outer arm only covers a panic before/after that call.
+                        let message = panic_payload_message(&payload);
+                        let redacted = strimserver_v2::logging::redact_error(&message);
+                        log::error!(target: "media", "media task panicked: {redacted}");
+                        Some(TaskError::Restartable(RestartableError::Join(format!(
+                            "media task panicked: {redacted}"
+                        ))))
+                    }
+                };
                 let _ = exit_tx.send(TaskOutcome { generation, error });
             })
     }
@@ -1589,18 +1775,27 @@ mod runtime {
         event_tx: &Sender<SupervisorEvent>,
         restart_at: &mut Option<Instant>,
         desired: &mut bool,
+        metrics: &strimserver_v2::control::metrics::Metrics,
     ) {
         let error = error.unwrap_or_else(|| {
             TaskError::Restartable(RestartableError::Join(
                 "media task exited while egress was desired".to_owned(),
             ))
         });
+        let rtmp_disconnect = matches!(
+            &error,
+            TaskError::Restartable(RestartableError::RtmpDisconnect(_))
+        );
         let action = supervisor.on_task_exit(MEDIA_TASK_NAME, error, Instant::now());
         let last_error = supervisor
             .runtime(MEDIA_TASK_NAME)
             .and_then(|runtime| runtime.last_error.clone());
         match action {
             Ok(SupervisorAction::Restart { delay, .. }) => {
+                // Only an RTMP session failure counts as a reconnect (MAJ-05).
+                if rtmp_disconnect {
+                    metrics.inc_rtmp_reconnects();
+                }
                 let _ = event_tx.send(SupervisorEvent::task(TaskEvent {
                     name: MEDIA_TASK_NAME,
                     kind: TaskEventKind::Backoff,
@@ -1644,29 +1839,19 @@ mod runtime {
         let _ = event_tx.send(SupervisorEvent::Actual(actual));
     }
 
-    fn install(config: RuntimeConfig, resources: StartupResources) -> Result<(), String> {
+    fn install(config: RuntimeConfig) -> Result<(), String> {
         RUNTIME_CONFIG
             .set(config)
-            .map_err(|_| "media runtime already installed".to_owned())?;
-        let mut slot = STARTUP_RESOURCES
-            .lock()
-            .map_err(|_| "media startup resources lock poisoned".to_owned())?;
-        *slot = Some(resources);
-        Ok(())
+            .map_err(|_| "media runtime already installed".to_owned())
     }
 
-    fn media_task(context: TaskCtx) -> Result<(), TaskError> {
+    fn media_task(
+        context: TaskCtx,
+        resources: &mut StartupResources,
+    ) -> Result<(), TaskError> {
         let config = RUNTIME_CONFIG.get().ok_or_else(|| {
             TaskError::Fatal(FatalError::Config(
                 "media runtime config not installed".to_owned(),
-            ))
-        })?;
-        let mut slot = STARTUP_RESOURCES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let resources = slot.as_mut().ok_or_else(|| {
-            TaskError::Fatal(FatalError::Config(
-                "media startup resources not installed".to_owned(),
             ))
         })?;
         run_media(resources, config, &context)
@@ -1774,6 +1959,7 @@ mod runtime {
             .map_err(|error| restartable(RestartableError::DecodeDied(error)))?;
         *video_sink_tb = resources.source.video_filter.sink_time_base();
         rebaser.on_discontinuity();
+                    resources.metrics.inc_pipeline_discontinuities();
         *audio_samples = 0;
         // Each decoder owns its own error window (D131), so both must be
         // cleared at an epoch boundary.
@@ -1853,6 +2039,10 @@ mod runtime {
         let mut audio_packet_clock = AudioPacketClock::new();
         let mut video_sink_tb = resources.source.video_filter.sink_time_base();
         let mut audio_samples = 0i64;
+        // Audio-less sources are filled with AAC silence on the audio clock
+        // (MAJ-07); `last_video_output` is the latest rebased video timestamp.
+        let mut last_video_output = 0i64;
+        let mut silence = SilenceGenerator::new();
         // Every new RTMP session (including a supervisor restart after a
         // reconnect) must start with an IDR (D70).
         let mut force_idr = true;
@@ -1922,6 +2112,7 @@ mod runtime {
                     }
                     video_sink_tb = resources.source.video_filter.sink_time_base();
                     rebaser.on_discontinuity();
+                    resources.metrics.inc_pipeline_discontinuities();
                     audio_samples = 0;
                     video_tracker.reset();
                     audio_tracker.reset();
@@ -1945,6 +2136,7 @@ mod runtime {
                 handoff.install_into(&mut live);
                 live_await_keyframe = true;
                 rebaser.on_discontinuity();
+                    resources.metrics.inc_pipeline_discontinuities();
                 audio_samples = 0;
                 video_tracker.reset();
                 audio_tracker.reset();
@@ -1988,6 +2180,11 @@ mod runtime {
 
             if let Some(item) = live_item.as_ref() {
                 if drop_before_live_keyframe(item, &mut live_await_keyframe) {
+                    if item.kind == PacketKind::Audio {
+                        resources
+                            .metrics
+                            .inc_audio_frames_dropped("reconnect");
+                    }
                     continue;
                 }
             }
@@ -2005,6 +2202,7 @@ mod runtime {
                 }
                 video_sink_tb = resources.source.video_filter.sink_time_base();
                 rebaser.on_discontinuity();
+                    resources.metrics.inc_pipeline_discontinuities();
                 audio_samples = 0;
                 video_tracker.reset();
                 audio_tracker.reset();
@@ -2049,6 +2247,11 @@ mod runtime {
                 }
             };
 
+            if item_from_live {
+                resources
+                    .metrics
+                    .add_srt_bytes_in(item.packet.size().max(0) as u64);
+            }
             if let Err(error) = process_media_item(
                 resources,
                 &item,
@@ -2062,6 +2265,8 @@ mod runtime {
                 &mut force_idr,
                 &mut audio_packet_clock,
                 &mut audio_samples,
+                &mut last_video_output,
+                &mut silence,
                 &mut pacing,
                 &cancelled,
             ) {
@@ -2118,6 +2323,7 @@ mod runtime {
             pacing.total_slept().as_millis(),
             pacing.behind_count()
         );
+        resources.metrics.set_rtmp_connected(false);
         log::info!(target: "media", "media pipeline stopped");
         result
     }
@@ -2366,6 +2572,8 @@ mod runtime {
         force_idr: &mut bool,
         audio_packet_clock: &mut AudioPacketClock,
         audio_samples: &mut i64,
+        last_video_output: &mut i64,
+        silence: &mut SilenceGenerator,
         pacing: &mut PacingController<C, P>,
         cancelled: &AtomicBool,
     ) -> Result<(), TaskError> {
@@ -2377,19 +2585,34 @@ mod runtime {
             VideoSource::Offline
         };
         match item.kind {
-            PacketKind::Video => process_video(
-                resources,
-                &item.packet,
-                mux,
-                video_tracker,
-                generation,
-                rebaser,
-                video_sink_tb,
-                force_idr,
-                video_source,
-                pacing,
-                cancelled,
-            ),
+            PacketKind::Video => {
+                process_video(
+                    resources,
+                    &item.packet,
+                    mux,
+                    video_tracker,
+                    generation,
+                    rebaser,
+                    video_sink_tb,
+                    force_idr,
+                    video_source,
+                    last_video_output,
+                    pacing,
+                    cancelled,
+                )?;
+                if resources.source.audio_decoder.is_none() {
+                    emit_silence_until(
+                        resources,
+                        mux,
+                        rebaser,
+                        audio_packet_clock,
+                        audio_samples,
+                        silence,
+                        *last_video_output,
+                    )?;
+                }
+                Ok(())
+            }
             PacketKind::Audio => process_audio(
                 resources,
                 &item.packet,
@@ -2413,22 +2636,48 @@ mod runtime {
         sink_time_base: AVRational,
         force_idr: &mut bool,
         video_source: VideoSource,
+        last_video_output: &mut i64,
         pacing: &mut PacingController<C, P>,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<(), TaskError> {
         let mut frames = Vec::new();
+        // Tag decoded frames with their real provenance so the ledger/arbiter
+        // admits offline vs live correctly (MAJ-14).
+        let source_id = match video_source {
+            VideoSource::Live => SourceId::Live,
+            VideoSource::Offline => SourceId::Offline,
+        };
+        let source_label = match source_id {
+            SourceId::Live => "live",
+            SourceId::Offline => "offline",
+        };
+        let decode_errors_before = tracker.total_errors();
         let action = decode_packet(
             &mut resources.source.video_decoder,
             packet,
-            SourceId::Live,
+            source_id,
             generation,
             tracker,
             &mut frames,
         );
+        // A tolerated decode error consumed the unit without producing a
+        // frame; count it at the real drop point (MAJ-01/D-06). The tracker's
+        // total is monotonic, so a burst reset cannot hide the first error of
+        // the next burst (D-18).
+        let decode_errors = tracker.total_errors().saturating_sub(decode_errors_before);
+        for _ in 0..decode_errors {
+            resources
+                .metrics
+                .inc_video_frames_dropped("decode", "decode-error");
+        }
         if action == DecodeAction::Restart {
+            resources.metrics.inc_video_decode_errors(source_label);
             return Err(restartable(RestartableError::DecodeDied(
                 "decode error window exceeded".to_owned(),
             )));
+        }
+        for _ in &frames {
+            resources.metrics.inc_video_frames_decoded(source_label);
         }
 
         for mut frame in frames {
@@ -2436,13 +2685,19 @@ mod runtime {
                 .source
                 .video_filter
                 .push_frame(frame.frame_mut())
-                .map_err(|error| restartable(RestartableError::DecodeDied(error.description())))?;
+                .map_err(|error| {
+                    resources
+                        .metrics
+                        .inc_video_frames_dropped("filter", "filter-error");
+                    restartable(RestartableError::DecodeDied(error.description()))
+                })?;
             loop {
                 match resources.source.video_filter.pull_frame() {
                     Ok(Some(mut filtered)) => {
                         let input = rescale(filtered.pts(), sink_time_base, OUTPUT_90K)
                             .unwrap_or(0);
                         let output = rebaser.rebase_video(input);
+                        *last_video_output = output;
                         // Pace the rebased output timeline before submitting
                         // the frame.  Audio packets are interleaved in file
                         // order, so this wait cannot let audio run ahead by
@@ -2468,6 +2723,9 @@ mod runtime {
                         let pts = rescale(output, OUTPUT_90K, VIDEO_ENCODER_TIME_BASE)
                             .unwrap_or(output);
                         filtered.set_pts(pts);
+                        if *force_idr {
+                            resources.metrics.inc_force_idr("reconnect");
+                        }
                         apply_forced_idr(&mut filtered, force_idr);
                         resources
                             .video_encoder
@@ -2475,23 +2733,93 @@ mod runtime {
                             .map_err(|error| {
                                 restartable(RestartableError::EncodeDied(error.description()))
                             })?;
+                        resources.metrics.inc_video_frames_encoded();
+                        let before = resources.video_encoder.video_ledger_counters();
                         let outcome = drain_encoded(
                             &mut resources.video_encoder,
                             mux,
                             PacketClock::video(),
                         )?;
+                        let after = resources.video_encoder.video_ledger_counters();
+                        let ledger_dropped = (after.dropped_empty
+                            .saturating_sub(before.dropped_empty)
+                            + after.dropped_duplicate
+                                .saturating_sub(before.dropped_duplicate)
+                            + after
+                                .dropped_stale
+                                .saturating_sub(before.dropped_stale)
+                            + after.expired.saturating_sub(before.expired))
+                            as u64;
+                        if ledger_dropped > 0 {
+                            resources
+                                .metrics
+                                .add_video_frames_dropped("encoder", "ledger", ledger_dropped);
+                        }
                         if outcome.request_idr {
+                            resources.metrics.inc_drop_windows();
                             *force_idr = true;
                         }
                     }
                     Ok(None) => break,
                     Err(error) => {
+                        resources
+                            .metrics
+                            .inc_video_frames_dropped("filter", "filter-error");
                         return Err(restartable(RestartableError::DecodeDied(
                             error.description(),
                         )));
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Emit AAC silence up to the latest rebased video output timestamp so a
+    /// video-only source still carries continuous audio (MAJ-07).
+    ///
+    /// Drives the existing [`SilenceGenerator`] on the 48 kHz audio clock and
+    /// encodes through the same encoder/drain path as real audio, preserving
+    /// A/V continuity and the rebaser invariants.
+    fn emit_silence_until<S: RtmpSession>(
+        resources: &mut StartupResources,
+        mux: &mut S,
+        rebaser: &mut OutputRebaser,
+        clock: &mut AudioPacketClock,
+        audio_samples: &mut i64,
+        silence: &mut SilenceGenerator,
+        target_output_90k: i64,
+    ) -> Result<(), TaskError> {
+        if target_output_90k <= 0 {
+            return Ok(());
+        }
+        let target_samples =
+            (target_output_90k as i128 * 48_000 / 90_000).min(i64::MAX as i128) as i64;
+        silence.set_presence(AudioPresence::Absent);
+        while silence.next_sample_position() < target_samples {
+            let (silent, output_pts) = silence.rebase(rebaser);
+            let nb_samples = silent.nb_samples() as i32;
+            let mut frame =
+                Frame::new_audio(48_000, AV_SAMPLE_FMT_S16, nb_samples, 2, 0).map_err(|error| {
+                    restartable(RestartableError::EncodeDied(error.description()))
+                })?;
+            frame.fill_silence();
+            let pts = rescale(output_pts, OUTPUT_90K, AUDIO_ENCODER_TIME_BASE)
+                .unwrap_or(output_pts);
+            frame.set_pts(pts);
+            resources
+                .audio_encoder
+                .send_frame(Some(&frame))
+                .map_err(|error| {
+                    restartable(RestartableError::EncodeDied(error.description()))
+                })?;
+            resources.metrics.inc_audio_frames_encoded();
+            *audio_samples = audio_samples.saturating_add(i64::from(nb_samples));
+            drain_encoded(
+                &mut resources.audio_encoder,
+                mux,
+                PacketClock::audio(clock, pts, i64::from(nb_samples)),
+            )?;
         }
         Ok(())
     }
@@ -2549,6 +2877,9 @@ mod runtime {
         // unit, and only restart after the sustained-error window (D127).
         if let Err(error) = audio_decoder.send_packet(packet) {
             if error.code != AVERROR_EAGAIN {
+                resources
+                    .metrics
+                    .inc_audio_frames_dropped("decode");
                 tolerate_audio_decode_error(
                     tracker,
                     media_time_us,
@@ -2563,6 +2894,9 @@ mod runtime {
                 Ok(Some(mut frame)) => {
                     tracker.record_success();
                     if let Err(error) = audio_filter.push_frame(&mut frame) {
+                        resources
+                            .metrics
+                            .inc_audio_frames_dropped("filter");
                         tolerate_audio_decode_error(
                             tracker,
                             media_time_us,
@@ -2588,6 +2922,7 @@ mod runtime {
                                             error.description(),
                                         ))
                                     })?;
+                                resources.metrics.inc_audio_frames_encoded();
                                 drain_encoded(
                                     &mut resources.audio_encoder,
                                     mux,
@@ -2596,6 +2931,9 @@ mod runtime {
                             }
                             Ok(None) => break,
                             Err(error) => {
+                                resources
+                                    .metrics
+                                    .inc_audio_frames_dropped("filter");
                                 tolerate_audio_decode_error(
                                     tracker,
                                     media_time_us,
@@ -2612,6 +2950,9 @@ mod runtime {
                     if error.code == AVERROR_EAGAIN || error.code == AVERROR_EOF {
                         break;
                     }
+                    resources
+                        .metrics
+                        .inc_audio_frames_dropped("decode");
                     tolerate_audio_decode_error(
                         tracker,
                         media_time_us,
@@ -2853,22 +3194,23 @@ mod runtime {
         config: &RuntimeConfig,
         deadline: Arc<WriteDeadline>,
     ) -> Result<RtmpMuxer, TaskError> {
-        // Bound the connect/header path as well as steady-state writes.
-        deadline.arm(config.mux_config.write_stall);
-        let mut mux = RtmpMuxer::open_with_flv(
+        // The configured stall bounds connect, header, trailer, and packets;
+        // it is installed on the muxer before `avio_open2`.
+        let mut mux = RtmpMuxer::open_with_flv_and_stall(
             &config.ingest_url.url(),
             deadline.clone(),
             config.mux_config.flv,
+            config.mux_config.write_stall,
         )
         .map_err(|error| restartable(RestartableError::RtmpDisconnect(error.to_string())))?;
-        deadline.disarm();
-        mux.set_write_stall(config.mux_config.write_stall);
         mux.add_video_stream(&resources.video_encoder)
             .map_err(|error| restartable(RestartableError::RtmpDisconnect(error.to_string())))?;
         mux.add_audio_stream(&resources.audio_encoder)
             .map_err(|error| restartable(RestartableError::RtmpDisconnect(error.to_string())))?;
+        mux.set_metrics(resources.metrics.clone());
         mux.write_header()
             .map_err(|error| restartable(RestartableError::RtmpDisconnect(error.to_string())))?;
+        resources.metrics.set_rtmp_connected(true);
         Ok(mux)
     }
 
@@ -3115,6 +3457,9 @@ mod runtime {
                 audio_encoder,
                 scaled_height: 36,
                 offline,
+                metrics: Arc::new(
+                    strimserver_v2::control::metrics::Metrics::new("test", "test"),
+                ),
             }
         }
 
@@ -3155,6 +3500,8 @@ mod runtime {
             state: &mut PumpState,
         ) {
             let mut pumped = 0usize;
+            let mut last_video_output = 0i64;
+            let mut silence = SilenceGenerator::new();
             while pumped < count {
                 let item = match resources.offline.next_packet() {
                     Ok(Some(item)) => item,
@@ -3178,6 +3525,8 @@ mod runtime {
                     &mut state.force_idr,
                     &mut state.audio_clock,
                     &mut state.audio_samples,
+                    &mut last_video_output,
+                    &mut silence,
                     pacing,
                     &state.cancelled,
                 )
@@ -3231,6 +3580,27 @@ mod runtime {
                 .expect("the offline clip is in the test runfiles")
         }
 
+        /// D-01: the real demuxer exposes descriptors that the production AAC
+        /// selector consumes; this is the live/offline gate seam, not the
+        /// unused `parse_pat_pmt` parser.
+        #[test]
+        fn d01_real_demuxer_descriptors_pass_the_production_selector() {
+            let demux = InputDemuxer::open_url(
+                offline_clip_path().to_str().expect("utf8 fixture path"),
+            )
+            .expect("the offline fixture opens");
+            let descriptors = demux.stream_descriptors();
+            assert!(
+                descriptors
+                    .iter()
+                    .any(|stream| stream.codec_type == 0),
+                "the fixture must advertise a video stream"
+            );
+            let selected = demux::select_streams(&descriptors)
+                .expect("the production selector accepts the real fixture");
+            assert_eq!(selected.video_index, 0);
+        }
+
         /// D114: the production `build_with_chain` call site must store the
         /// mapped `StreamInfo → VideoSourceParams` value (bt709/tv for the real
         /// fixture), not a hardware-only or inline literal. Building through
@@ -3279,6 +3649,9 @@ mod runtime {
                 audio_encoder,
                 scaled_height: 36,
                 offline,
+                metrics: Arc::new(
+                    strimserver_v2::control::metrics::Metrics::new("test", "test"),
+                ),
             }
         }
 
@@ -4601,6 +4974,7 @@ mod runtime {
                     .rebuild_filters(None)
                     .expect("fresh video graph rebuilds after the boundary");
                 rebaser.on_discontinuity();
+                    resources.metrics.inc_pipeline_discontinuities();
                 epoch_packet_counts.push(mux.timestamps.len());
             }
 
@@ -5112,6 +5486,8 @@ mod runtime {
             let mut video_tracker = DecodeErrorTracker::new();
             let mut audio_tracker = DecodeErrorTracker::new();
             let cancelled = AtomicBool::new(false);
+            let mut last_video_output = 0i64;
+            let mut silence = SilenceGenerator::new();
 
             let mut dispatch = |item: &DemuxedPacket,
                                 video_tracker: &mut DecodeErrorTracker,
@@ -5132,6 +5508,8 @@ mod runtime {
                     &mut force_idr,
                     &mut audio_clock,
                     &mut audio_samples,
+                    &mut last_video_output,
+                    &mut silence,
                     &mut pacing,
                     &cancelled,
                 )
@@ -5291,6 +5669,43 @@ mod runtime {
             assert!(
                 emitted,
                 "a restarted run must emit frames from the restored offline source"
+            );
+        }
+
+        /// D-02: a media-task panic must restore the supervisor-owned startup
+        /// resources so the restart budget can actually start the next run.
+        #[test]
+        fn d02_panic_restores_startup_resources_then_restart_can_take_them() {
+            let (video_encoder, _audio_encoder) =
+                software_test_encoders(36).expect("software encoders build");
+            let resources = Arc::new(Mutex::new(Some(software_startup_resources(
+                video_encoder,
+            ))));
+
+            let result = run_with_startup_resources(&resources, |_owned| {
+                panic!("synthetic media-task panic");
+            });
+            let error = result.expect_err("the panic must become a task error");
+            assert!(
+                matches!(
+                    &error,
+                    TaskError::Restartable(RestartableError::Join(message))
+                        if message.contains("media task panicked")
+                ),
+                "panic must stay restartable, got {error:?}"
+            );
+            let available = resources
+                .lock()
+                .expect("resources lock")
+                .is_some();
+            assert!(
+                available,
+                "panic dropped StartupResources; the next start would fatal"
+            );
+            let taken = resources.lock().expect("resources lock").take();
+            assert!(
+                taken.is_some(),
+                "a restart must be able to take the restored resources"
             );
         }
 
@@ -5764,6 +6179,7 @@ mod tests {
         let (command_tx, command_rx) = bounded(8);
         let (desired_tx, desired_rx) = bounded(8);
         let (event_tx, event_rx) = bounded(8);
+        let (_path_tx, path_rx) = bounded(8);
         let (done_tx, done_rx) = bounded(1);
 
         let control_thread = {
@@ -5778,9 +6194,11 @@ mod tests {
                         command_rx,
                         desired_tx,
                         event_rx,
+                        path_rx,
                         bus,
                         health,
                         metrics,
+                        Duration::from_millis(100),
                         done_tx,
                     );
                 })

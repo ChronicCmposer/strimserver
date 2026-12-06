@@ -11,7 +11,7 @@ use strimserver_v2::supervisor::lifecycle::{
     DrainCoordinator, DrainHooks, DrainStep, JoinOutcome, JoinStage, STAGE_STOP_TIMEOUT, Supervisor,
 };
 use strimserver_v2::supervisor::task::{
-    ActualEgress, DesiredCommand, RestartClass, TaskCtx, TaskError, TaskSpec, ShutdownToken,
+    ActualEgress, DesiredCommand, RestartClass, TaskSpec, ShutdownToken,
 };
 
 #[derive(Default)]
@@ -60,15 +60,10 @@ impl DrainHooks for RecordingHooks {
     }
 }
 
-fn noop_task(_ctx: TaskCtx) -> Result<(), TaskError> {
-    Ok(())
-}
-
 fn mux_supervisor() -> Supervisor {
     Supervisor::new(vec![TaskSpec {
         name: "mux",
         class: RestartClass::Restartable,
-        run: noop_task,
     }])
     .expect("unique task name")
 }

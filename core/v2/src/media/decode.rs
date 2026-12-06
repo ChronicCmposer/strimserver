@@ -146,6 +146,9 @@ pub struct DecodeErrorTracker {
     window_start_us: Option<i64>,
     last_error_us: Option<i64>,
     error_count: u64,
+    /// Monotonic lifetime count of recorded errors; never reset by a new burst
+    /// or a decoder restart, so drop metrics count every error (D-18).
+    total_errors: u64,
     success_count: u64,
 }
 
@@ -173,6 +176,7 @@ impl DecodeErrorTracker {
         };
         self.last_error_us = Some(now);
         self.error_count = self.error_count.saturating_add(1);
+        self.total_errors = self.total_errors.saturating_add(1);
         if self.error_count >= 2 && now.saturating_sub(start) > DECODE_ERROR_WINDOW_US {
             return DecodeAction::Restart;
         }
@@ -193,6 +197,11 @@ impl DecodeErrorTracker {
 
     pub fn errors(&self) -> u64 {
         self.error_count
+    }
+
+    /// Lifetime error count, unaffected by burst resets and [`Self::reset`].
+    pub fn total_errors(&self) -> u64 {
+        self.total_errors
     }
 
     pub fn successes(&self) -> u64 {
@@ -305,5 +314,37 @@ fn drain_frames<D: VideoDecoder + ?Sized>(
             }
             Err(_) => return tracker.record_error(media_time_us),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// D-18: a new error burst resets the windowed `errors()` count but the
+    /// lifetime total keeps counting, so drop metrics never lose the first
+    /// error of a burst.
+    #[test]
+    fn total_errors_spans_burst_resets_and_decoder_restarts() {
+        let mut tracker = DecodeErrorTracker::new();
+        assert_eq!(tracker.record_error(0), DecodeAction::Continue);
+        assert_eq!(tracker.errors(), 1);
+        assert_eq!(tracker.total_errors(), 1);
+
+        // A quiet gap longer than the window starts a fresh burst.
+        assert_eq!(
+            tracker.record_error(DECODE_ERROR_WINDOW_US + 1_000_000),
+            DecodeAction::Continue
+        );
+        assert_eq!(tracker.errors(), 1, "the burst count restarts");
+        assert_eq!(tracker.total_errors(), 2, "the total keeps both errors");
+
+        tracker.reset();
+        assert_eq!(tracker.errors(), 0);
+        assert_eq!(
+            tracker.total_errors(),
+            2,
+            "a decoder restart must not erase the lifetime total"
+        );
     }
 }

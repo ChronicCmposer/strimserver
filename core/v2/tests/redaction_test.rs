@@ -13,7 +13,7 @@ use strimserver_v2::logging;
 use strimserver_v2::secret::{Redactor, SecretString};
 use strimserver_v2::supervisor::lifecycle::Supervisor;
 use strimserver_v2::supervisor::task::{
-    RestartClass, TaskCtx, TaskError, TaskSpec,
+    RestartClass, TaskError, TaskSpec,
 };
 
 const CANARY: &str = "sk-live-CANARY-4f8a2d";
@@ -137,14 +137,9 @@ fn status_snapshot_redacts_raw_errors_at_the_production_writer() {
 
 #[test]
 fn supervisor_last_error_bridge_redacts_the_raw_task_error() {
-    fn unused_task(_: TaskCtx) -> Result<(), TaskError> {
-        Ok(())
-    }
-
     let spec = TaskSpec {
         name: "egress",
         class: RestartClass::Restartable,
-        run: unused_task,
     };
     let mut supervisor = Supervisor::new([spec]).expect("register the egress task");
     let raw = format!(

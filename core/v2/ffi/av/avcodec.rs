@@ -127,3 +127,8 @@ unsafe extern "C" {
         nb_channels: c_int,
     ) -> c_int;
 }
+
+/// `AV_CODEC_ID_AC3` (audio codec id used by the codec-gate tests).
+pub const AV_CODEC_ID_AC3: c_int = 86_019;
+/// `AV_CODEC_ID_MP2` (audio codec id used by the codec-gate tests).
+pub const AV_CODEC_ID_MP2: c_int = 86_016;

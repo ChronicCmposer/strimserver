@@ -19,9 +19,6 @@ pub const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 const HEALTH_STATES: [&str; 4] = ["starting", "ok", "degraded", "failed"];
 const SUPERVISOR_STATES: [&str; 4] = ["starting", "healthy", "degraded", "failed"];
 const TASK_STATES: [&str; 5] = ["starting", "running", "backoff", "failed", "stopped"];
-const VIDEO_SOURCES: [&str; 2] = ["live", "offline"];
-const QUEUE_NAMES: [&str; 5] = ["live_video", "filter_video", "audio", "mux_video", "mux_audio"];
-const BYTE_QUEUE_NAMES: [&str; 2] = ["mux_video", "mux_audio"];
 
 /// Counter/gauge holder for the fixed series plus a `/metrics` renderer.
 pub struct Metrics {
@@ -42,9 +39,10 @@ pub struct Metrics {
     video_decoded_offline: AtomicU64,
     video_decode_errors_live: AtomicU64,
     video_decode_errors_offline: AtomicU64,
-    video_dropped_decode: AtomicU64,
-    video_dropped_filter: AtomicU64,
-    audio_dropped_reconnect: AtomicU64,
+    /// Video drops keyed by `(stage, reason)` so `/metrics` reports the real
+    /// cause instead of a hard-coded label (D-19).
+    video_dropped: Mutex<BTreeMap<(String, String), u64>>,
+    audio_dropped: Mutex<BTreeMap<String, u64>>,
     drop_windows_total: AtomicU64,
     video_frames_encoded_total: AtomicU64,
     audio_frames_encoded_total: AtomicU64,
@@ -54,16 +52,11 @@ pub struct Metrics {
     rtmp_bytes_out_total: AtomicU64,
     rtmp_write_stalls_total: AtomicU64,
 
-    queue_depth: [AtomicU64; 5],
-    queue_bytes: [AtomicU64; 2],
-
     pipeline_discontinuities_total: AtomicU64,
 
     egress_desired: AtomicU64,
     egress_actual: AtomicU64,
     timer_remaining_seconds: AtomicU64,
-    dropped_frames_total: AtomicU64,
-    reconnect_count: AtomicU64,
 
     force_idr: Mutex<BTreeMap<String, u64>>,
     task_restarts: Mutex<BTreeMap<String, u64>>,
@@ -102,9 +95,8 @@ impl Metrics {
             video_decoded_offline: AtomicU64::new(0),
             video_decode_errors_live: AtomicU64::new(0),
             video_decode_errors_offline: AtomicU64::new(0),
-            video_dropped_decode: AtomicU64::new(0),
-            video_dropped_filter: AtomicU64::new(0),
-            audio_dropped_reconnect: AtomicU64::new(0),
+            video_dropped: Mutex::new(BTreeMap::new()),
+            audio_dropped: Mutex::new(BTreeMap::new()),
             drop_windows_total: AtomicU64::new(0),
             video_frames_encoded_total: AtomicU64::new(0),
             audio_frames_encoded_total: AtomicU64::new(0),
@@ -112,14 +104,10 @@ impl Metrics {
             rtmp_reconnects_total: AtomicU64::new(0),
             rtmp_bytes_out_total: AtomicU64::new(0),
             rtmp_write_stalls_total: AtomicU64::new(0),
-            queue_depth: std::array::from_fn(|_| AtomicU64::new(0)),
-            queue_bytes: std::array::from_fn(|_| AtomicU64::new(0)),
             pipeline_discontinuities_total: AtomicU64::new(0),
             egress_desired: AtomicU64::new(0),
             egress_actual: AtomicU64::new(0),
             timer_remaining_seconds: AtomicU64::new(0),
-            dropped_frames_total: AtomicU64::new(0),
-            reconnect_count: AtomicU64::new(0),
             force_idr: Mutex::new(BTreeMap::new()),
             task_restarts: Mutex::new(BTreeMap::new()),
             task_state: Mutex::new(BTreeMap::new()),
@@ -181,18 +169,53 @@ impl Metrics {
         }
     }
 
-    /// `stage` is `decode` or `filter`; `reason` is always `overflow`.
-    pub fn inc_video_frames_dropped(&self, stage: &str, _reason: &str) {
-        match stage {
-            "decode" => Self::inc(&self.video_dropped_decode),
-            "filter" => Self::inc(&self.video_dropped_filter),
-            _ => {}
-        }
+    /// `stage` is `decode`, `filter`, or `encoder`; `reason` is the concrete
+    /// drop cause (`decode-error`, `filter-error`, `ledger`, ...).
+    pub fn inc_video_frames_dropped(&self, stage: &str, reason: &str) {
+        self.add_video_frames_dropped(stage, reason, 1);
     }
 
-    /// `reason` is `reconnect`.
-    pub fn inc_audio_frames_dropped(&self, _reason: &str) {
-        Self::inc(&self.audio_dropped_reconnect);
+    /// Add a batch of dropped frames for `stage`/`reason` (MAJ-05, D-19).
+    pub fn add_video_frames_dropped(&self, stage: &str, reason: &str, count: u64) {
+        if count == 0 {
+            return;
+        }
+        let mut map = self
+            .video_dropped
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *map.entry((stage.to_owned(), reason.to_owned())).or_insert(0) += count;
+    }
+
+    /// Aggregate video frames dropped anywhere in the pipeline (MAJ-05).
+    pub fn dropped_frames_total(&self) -> u64 {
+        let map = self
+            .video_dropped
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.values().copied().sum()
+    }
+
+    /// RTMP session reconnects (MAJ-05; not SRT/decoder restarts).
+    pub fn rtmp_reconnects(&self) -> u64 {
+        self.rtmp_reconnects_total.load(Ordering::Relaxed)
+    }
+
+    pub fn video_frames_encoded(&self) -> u64 {
+        self.video_frames_encoded_total.load(Ordering::Relaxed)
+    }
+
+    pub fn audio_frames_encoded(&self) -> u64 {
+        self.audio_frames_encoded_total.load(Ordering::Relaxed)
+    }
+
+    /// Count a dropped audio unit by reason (`decode`, `filter`, `reconnect`).
+    pub fn inc_audio_frames_dropped(&self, reason: &str) {
+        let mut map = self
+            .audio_dropped
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *map.entry(reason.to_owned()).or_insert(0) += 1;
     }
 
     pub fn inc_drop_windows(&self) {
@@ -223,20 +246,6 @@ impl Metrics {
 
     pub fn inc_rtmp_write_stalls(&self) {
         Self::inc(&self.rtmp_write_stalls_total);
-    }
-
-    // ---- queues ----
-
-    pub fn set_queue_depth(&self, queue: &str, depth: u64) {
-        if let Some(index) = QUEUE_NAMES.iter().position(|name| *name == queue) {
-            Self::set(&self.queue_depth[index], depth);
-        }
-    }
-
-    pub fn set_queue_bytes(&self, queue: &str, bytes: u64) {
-        if let Some(index) = BYTE_QUEUE_NAMES.iter().position(|name| *name == queue) {
-            Self::set(&self.queue_bytes[index], bytes);
-        }
     }
 
     // ---- pipeline ----
@@ -308,14 +317,6 @@ impl Metrics {
 
     pub fn set_timer_remaining_seconds(&self, remaining: u64) {
         Self::set(&self.timer_remaining_seconds, remaining);
-    }
-
-    pub fn inc_dropped_frames_total(&self) {
-        Self::inc(&self.dropped_frames_total);
-    }
-
-    pub fn set_reconnect_count(&self, count: u64) {
-        Self::set(&self.reconnect_count, count);
     }
 
     // ---- rendering ----
@@ -455,16 +456,19 @@ impl Metrics {
             "strimserver_video_frames_dropped_total",
             "Video frames dropped before encode",
         );
-        for (stage, counter) in [
-            ("decode", &self.video_dropped_decode),
-            ("filter", &self.video_dropped_filter),
-        ] {
-            sample(
-                &mut out,
-                "strimserver_video_frames_dropped_total",
-                &[("stage", stage), ("reason", "overflow")],
-                &counter.load(Ordering::Relaxed).to_string(),
-            );
+        {
+            let map = self
+                .video_dropped
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for ((stage, reason), value) in map.iter() {
+                sample(
+                    &mut out,
+                    "strimserver_video_frames_dropped_total",
+                    &[("stage", stage), ("reason", reason)],
+                    &value.to_string(),
+                );
+            }
         }
 
         counter_header(
@@ -472,12 +476,20 @@ impl Metrics {
             "strimserver_audio_frames_dropped_total",
             "Audio frames dropped by reason",
         );
-        sample(
-            &mut out,
-            "strimserver_audio_frames_dropped_total",
-            &[("reason", "reconnect")],
-            &self.audio_dropped_reconnect.load(Ordering::Relaxed).to_string(),
-        );
+        {
+            let map = self
+                .audio_dropped
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (reason, value) in map.iter() {
+                sample(
+                    &mut out,
+                    "strimserver_audio_frames_dropped_total",
+                    &[("reason", reason)],
+                    &value.to_string(),
+                );
+            }
+        }
 
         counter_header(&mut out, "strimserver_drop_windows_total", "Drop-IDR windows");
         sample(
@@ -546,26 +558,6 @@ impl Metrics {
             &[],
             &self.rtmp_write_stalls_total.load(Ordering::Relaxed).to_string(),
         );
-
-        header(&mut out, "strimserver_queue_depth", "gauge", "Pipeline queue depth");
-        for (index, queue) in QUEUE_NAMES.iter().enumerate() {
-            sample(
-                &mut out,
-                "strimserver_queue_depth",
-                &[("queue", queue)],
-                &self.queue_depth[index].load(Ordering::Relaxed).to_string(),
-            );
-        }
-
-        header(&mut out, "strimserver_queue_bytes", "gauge", "Mux queue bytes");
-        for (index, queue) in BYTE_QUEUE_NAMES.iter().enumerate() {
-            sample(
-                &mut out,
-                "strimserver_queue_bytes",
-                &[("queue", queue)],
-                &self.queue_bytes[index].load(Ordering::Relaxed).to_string(),
-            );
-        }
 
         counter_header(
             &mut out,
@@ -685,26 +677,26 @@ impl Metrics {
         counter_header(
             &mut out,
             "strimserver_dropped_frames_total",
-            "Aggregate dropped frames (for /status)",
+            "Aggregate dropped frames (the same value /status reports)",
         );
         sample(
             &mut out,
             "strimserver_dropped_frames_total",
             &[],
-            &self.dropped_frames_total.load(Ordering::Relaxed).to_string(),
+            &self.dropped_frames_total().to_string(),
         );
 
         header(
             &mut out,
             "strimserver_reconnect_count",
             "gauge",
-            "Reconnect count (for /status)",
+            "Reconnect count (the same value /status reports)",
         );
         sample(
             &mut out,
             "strimserver_reconnect_count",
             &[],
-            &self.reconnect_count.load(Ordering::Relaxed).to_string(),
+            &self.rtmp_reconnects().to_string(),
         );
 
         out
@@ -747,4 +739,136 @@ fn escape_label_value(value: &str) -> String {
         }
     }
     escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_frames_count_every_stage_and_reconnect_is_rtmp_only() {
+        let metrics = Metrics::new("test", "test");
+        metrics.inc_video_frames_dropped("decode", "overflow");
+        metrics.inc_video_frames_dropped("filter", "overflow");
+        metrics.inc_video_frames_dropped("encoder", "stale");
+        assert_eq!(metrics.dropped_frames_total(), 3);
+        metrics.inc_rtmp_reconnects();
+        metrics.inc_rtmp_reconnects();
+        assert_eq!(metrics.rtmp_reconnects(), 2);
+        assert!(!metrics.render().contains("strimserver_queue_depth"));
+        assert!(!metrics.render().contains("strimserver_queue_bytes"));
+    }
+
+    /// D-05: the Prometheus aggregate must be the exact value `/status` derives
+    /// from the same method, never a separate always-zero atomic.
+    #[test]
+    fn rendered_dropped_frames_equals_the_status_aggregation() {
+        let metrics = Metrics::new("test", "test");
+        metrics.add_video_frames_dropped("decode", "decode-error", 2);
+        metrics.add_video_frames_dropped("filter", "filter-error", 3);
+        metrics.add_video_frames_dropped("encoder", "ledger", 5);
+        let rendered = metrics.render();
+        let line = rendered
+            .lines()
+            .find(|line| line.starts_with("strimserver_dropped_frames_total "))
+            .expect("dropped frames series");
+        assert_eq!(
+            line,
+            format!(
+                "strimserver_dropped_frames_total {}",
+                metrics.dropped_frames_total()
+            )
+        );
+        assert!(line.ends_with(" 10"), "got {line}");
+    }
+
+    /// D-17: the legacy reconnect gauge must render the same non-zero source
+    /// as `/status.reconnectCount`, never a separate always-zero atomic.
+    #[test]
+    fn rendered_reconnect_count_equals_the_status_source() {
+        let metrics = Metrics::new("test", "test");
+        metrics.inc_rtmp_reconnects();
+        metrics.inc_rtmp_reconnects();
+        metrics.inc_rtmp_reconnects();
+        let rendered = metrics.render();
+        let line = rendered
+            .lines()
+            .find(|line| line.starts_with("strimserver_reconnect_count "))
+            .expect("reconnect series");
+        assert_eq!(
+            line,
+            format!(
+                "strimserver_reconnect_count {}",
+                metrics.rtmp_reconnects()
+            )
+        );
+        assert!(line.ends_with(" 3"), "got {line}");
+        assert!(
+            !rendered.contains("strimserver_reconnect_count 0"),
+            "reconnect gauge must not be stuck at zero: {rendered}"
+        );
+    }
+
+    /// D-19: a decode drop renders its actual reason, not `overflow`, and the
+    /// aggregate total still includes it.
+    #[test]
+    fn video_drop_reason_renders_the_actual_label() {
+        let metrics = Metrics::new("test", "test");
+        metrics.inc_video_frames_dropped("decode", "decode-error");
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains(
+                "strimserver_video_frames_dropped_total{stage=\"decode\",reason=\"decode-error\"} 1"
+            ),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("strimserver_video_frames_dropped_total{stage=\"decode\",reason=\"overflow\"}"),
+            "the hard-coded overflow label must be gone: {rendered}"
+        );
+        assert_eq!(metrics.dropped_frames_total(), 1);
+    }
+
+    /// D-06: the audio drop setter is a real labelled counter, not an
+    /// always-zero series.
+    #[test]
+    fn audio_drop_reasons_render_non_zero() {
+        let metrics = Metrics::new("test", "test");
+        metrics.inc_audio_frames_dropped("decode");
+        metrics.inc_audio_frames_dropped("filter");
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains("strimserver_audio_frames_dropped_total{reason=\"decode\"} 1"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("strimserver_audio_frames_dropped_total{reason=\"filter\"} 1"),
+            "{rendered}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod srt_metric_tests {
+    use super::*;
+
+    /// D-06: the SRT override and codec/probe rejection reasons are real
+    /// labelled series, not always-zero setters.
+    #[test]
+    fn srt_override_and_rejection_reasons_render_non_zero() {
+        let metrics = Metrics::new("test", "test");
+        metrics.inc_srt_override();
+        metrics.inc_srt_rejected("codec");
+        metrics.inc_srt_rejected("probe");
+        let rendered = metrics.render();
+        assert!(rendered.contains("strimserver_srt_override_total 1"), "{rendered}");
+        assert!(
+            rendered.contains("strimserver_srt_rejected_total{reason=\"codec\"} 1"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("strimserver_srt_rejected_total{reason=\"probe\"} 1"),
+            "{rendered}"
+        );
+    }
 }

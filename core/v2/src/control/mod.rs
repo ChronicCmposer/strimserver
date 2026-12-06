@@ -26,10 +26,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{
-    bounded, Receiver, RecvTimeoutError, SendTimeoutError, Sender, TryRecvError,
-    TrySendError,
+    bounded, Receiver, RecvTimeoutError, SendTimeoutError, Sender, TrySendError,
 };
 
+use crate::ffi::epoll::EventFd;
 use crate::health as runtime_health;
 
 use self::state::{ControllerState, StatusSnapshot};
@@ -58,6 +58,8 @@ pub enum CommandError {
     NotImplemented(String),
     /// Internal state/reconcile failure: 500 with a redacted message.
     Internal(String),
+    /// The command queue is full or the control thread is gone: 503.
+    Unavailable(String),
 }
 
 impl CommandError {
@@ -65,6 +67,7 @@ impl CommandError {
         match self {
             Self::BadRequest(_) => 400,
             Self::NotImplemented(_) | Self::Internal(_) => 500,
+            Self::Unavailable(_) => 503,
         }
     }
 
@@ -73,7 +76,8 @@ impl CommandError {
         let message = match self {
             Self::BadRequest(message)
             | Self::NotImplemented(message)
-            | Self::Internal(message) => message,
+            | Self::Internal(message)
+            | Self::Unavailable(message) => message,
         };
         format!("{message}\n")
     }
@@ -214,80 +218,54 @@ impl ControlHandle {
         self.bus.current()
     }
 
-    /// Register a subscriber: returns the current snapshot plus a keep-latest
-    /// subscription (design §3.4).
-    pub fn subscribe(&self) -> (StatusSnapshot, Subscription) {
-        self.bus.subscribe()
+    /// Attach the epoll thread's eventfd so `publish` wakes the fan-out.
+    pub fn set_status_notifier(&self, notifier: Arc<EventFd>) {
+        self.bus.set_notifier(notifier);
     }
 
-    /// Close every subscriber so WS threads send 1001 and drop (design §4.7).
-    pub fn close_subscribers(&self) {
-        self.bus.close();
-    }
-}
-
-/// One push observed by a WebSocket subscriber.
-#[derive(Debug)]
-pub enum Update {
-    Snapshot(Arc<StatusSnapshot>),
-    Empty,
-    /// The bus closed the subscriber (server shutdown); send 1001.
-    Closed,
-}
-
-/// A keep-latest subscription: a slot holding the newest unread snapshot and a
-/// one-slot wake channel. A slow consumer overwrites instead of queueing.
-pub struct Subscription {
-    slot: Arc<Mutex<Option<Arc<StatusSnapshot>>>>,
-    wake: Receiver<()>,
-}
-
-impl Subscription {
-    /// Take the newest snapshot, or report empty/closed. Callers poll this on
-    /// their bounded read timeout.
-    pub fn try_next(&mut self) -> Update {
-        if let Some(snapshot) = self.take_slot() {
-            return Update::Snapshot(snapshot);
-        }
-        match self.wake.try_recv() {
-            Ok(()) => match self.take_slot() {
-                Some(snapshot) => Update::Snapshot(snapshot),
-                None => Update::Empty,
-            },
-            Err(TryRecvError::Empty) => Update::Empty,
-            Err(TryRecvError::Disconnected) => Update::Closed,
+    /// Submit one action without blocking. The returned receiver yields the
+    /// control thread's eventual reply. A full queue maps to 503 (MAJ-15).
+    pub fn try_submit(
+        &self,
+        action: ControlAction,
+    ) -> Result<Receiver<CommandResult>, CommandError> {
+        let (reply, answer) = bounded(1);
+        match self.commands.try_send(ControlCommand::Apply { action, reply }) {
+            Ok(()) => Ok(answer),
+            Err(TrySendError::Full(_)) => Err(CommandError::Unavailable(
+                "control queue full".to_owned(),
+            )),
+            Err(TrySendError::Disconnected(_)) => Err(CommandError::Unavailable(
+                "control thread unavailable".to_owned(),
+            )),
         }
     }
-
-    fn take_slot(&self) -> Option<Arc<StatusSnapshot>> {
-        self.slot
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-    }
 }
 
-struct Subscriber {
-    slot: Arc<Mutex<Option<Arc<StatusSnapshot>>>>,
-    wake: Sender<()>,
-}
-
-/// The kept-latest status fan-out used by `/status` readers and `/subscribe`.
+/// The latest snapshot plus an optional eventfd wake-up.
 ///
-/// One `RwLock` holds the canonical snapshot; each subscriber has an overwrite
-/// slot plus a capacity-1 wake channel, so a slow subscriber never queues
-/// stale frames (design §3.4).
+/// `publish` stores the new snapshot and writes the eventfd. The epoll thread
+/// wakes, serializes `current()` once, and fans the same value out to every
+/// WebSocket (MAJ-15, decision 25a).
 pub struct StatusBus {
     snapshot: RwLock<StatusSnapshot>,
-    subscribers: Mutex<Vec<Subscriber>>,
+    notifier: Mutex<Option<Arc<EventFd>>>,
 }
 
 impl StatusBus {
     pub fn new(initial: StatusSnapshot) -> Self {
         Self {
             snapshot: RwLock::new(initial),
-            subscribers: Mutex::new(Vec::new()),
+            notifier: Mutex::new(None),
         }
+    }
+
+    /// Attach the epoll thread's eventfd. Idempotent.
+    pub fn set_notifier(&self, notifier: Arc<EventFd>) {
+        *self
+            .notifier
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(notifier);
     }
 
     /// Clone the current snapshot. `timer.remainingSec` is recomputed when the
@@ -299,63 +277,23 @@ impl StatusBus {
             .clone()
     }
 
-    /// Publish a new snapshot: store it, then overwrite every subscriber's
-    /// pending slot and wake it if it is not already awake.
+    /// Publish a new snapshot and wake the epoll fan-out.
     pub fn publish(&self, snapshot: StatusSnapshot) {
         {
             let mut slot = self
                 .snapshot
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *slot = snapshot.clone();
+            *slot = snapshot;
         }
-        let shared = Arc::new(snapshot);
-        let mut subscribers = self
-            .subscribers
+        if let Some(notifier) = self
+            .notifier
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        subscribers.retain(|subscriber| {
-            *subscriber
-                .slot
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(shared.clone());
-            // A full wake channel already guarantees a pending wake-up; the
-            // slot still holds the newest snapshot.
-            matches!(
-                subscriber.wake.try_send(()),
-                Ok(()) | Err(TrySendError::Full(()))
-            )
-        });
-    }
-
-    /// Register a subscriber and hand back the snapshot visible at connect.
-    pub fn subscribe(&self) -> (StatusSnapshot, Subscription) {
-        let slot = Arc::new(Mutex::new(None));
-        let (wake, wake_rx) = bounded(1);
-        let current = {
-            let mut subscribers = self
-                .subscribers
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            subscribers.push(Subscriber {
-                slot: slot.clone(),
-                wake,
-            });
-            self.snapshot
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone()
-        };
-        (current, Subscription { slot, wake: wake_rx })
-    }
-
-    /// Drop all subscriber senders; receivers observe disconnect and close 1001.
-    pub fn close(&self) {
-        let mut subscribers = self
-            .subscribers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        subscribers.clear();
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            notifier.notify();
+        }
     }
 }
 

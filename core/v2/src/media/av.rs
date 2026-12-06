@@ -30,7 +30,7 @@ use core::fmt;
 use core::ptr::NonNull;
 
 use crate::ffi::av::{
-    self, AVRational, AVFrame, AVPacket, AV_FRAME_FLAG_KEY, AV_NOPTS_VALUE, AV_SAMPLE_FMT_FLTP,
+    self, AVRational, AVFrame, AVPacket, AV_FRAME_FLAG_KEY, AV_SAMPLE_FMT_FLTP,
     AV_SAMPLE_FMT_NONE, AV_SAMPLE_FMT_S16, AV_SAMPLE_FMT_S32, AV_SAMPLE_FMT_U8,
 };
 
@@ -241,6 +241,29 @@ impl Frame {
         Ok(frame)
     }
 
+    /// Zero every allocated audio sample buffer (silence synthesis).
+    ///
+    /// Packed formats use `data[0]`; planar formats use `data[0..channels]`.
+    /// The frame must already have a buffer from [`Self::new_audio`].
+    pub fn fill_silence(&mut self) {
+        // SAFETY: the wrapper owns a live AVFrame with an allocated buffer; the
+        // data pointers and line sizes describe that buffer and are only
+        // written for their declared length.
+        unsafe {
+            let raw = self.0.as_ptr();
+            for index in 0..8 {
+                let data = (*raw).data[index];
+                if data.is_null() {
+                    break;
+                }
+                let line = (*raw).linesize[index];
+                if line > 0 {
+                    core::ptr::write_bytes(data, 0, line as usize);
+                }
+            }
+        }
+    }
+
     /// Allocate a video frame with an owned pixel buffer.
     ///
     /// Used by software integration tests to drive the real filter/encoder
@@ -316,13 +339,6 @@ impl Frame {
         }
     }
 
-    /// Approximate planar buffer size of an audio frame.
-    fn audio_byte_len(&self) -> usize {
-        let per_sample = Self::bytes_per_sample(self.format());
-        let samples = self.nb_samples().max(0) as usize;
-        let channels = self.nb_channels().max(0) as usize;
-        samples.saturating_mul(channels).saturating_mul(per_sample)
-    }
 }
 
 impl Drop for Frame {
@@ -668,51 +684,6 @@ impl EncodedPacket {
 unsafe impl Send for EncodedPacket {}
 
 /// Convert a packet timestamp to microseconds using the packet's own time base.
-fn packet_ts_us(ts: i64, tb: AVRational) -> i64 {
-    if ts == AV_NOPTS_VALUE {
-        return 0;
-    }
-    if tb.num <= 0 || tb.den <= 0 {
-        return ts;
-    }
-    let target = AVRational {
-        num: 1,
-        den: 1_000_000,
-    };
-    // SAFETY: pure arithmetic on plain values; no pointers involved.
-    unsafe { av::av_rescale_q(ts, tb, target) }
-}
-
-impl super::queues::QueueItem for AudioFrame {
-    fn pts_us(&self) -> i64 {
-        self.input_pts_us
-    }
-
-    fn byte_len(&self) -> usize {
-        self.frame.audio_byte_len()
-    }
-}
-
-impl super::queues::QueueItem for EncodedPacket {
-    fn pts_us(&self) -> i64 {
-        let ts = if self.pts != AV_NOPTS_VALUE {
-            self.pts
-        } else {
-            self.dts
-        };
-        packet_ts_us(ts, self.packet.time_base())
-    }
-
-    fn byte_len(&self) -> usize {
-        self.packet.size()
-    }
-}
-
-impl super::queues::DropItem for VideoFrame {
-    fn is_key(&self) -> bool {
-        self.key
-    }
-}
 
 #[cfg(test)]
 mod wrapper_exercise_tests {

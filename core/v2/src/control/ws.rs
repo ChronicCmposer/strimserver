@@ -1,50 +1,47 @@
-//! WebSocket status stream (design §3.4, §6.1).
+//! WebSocket transport helpers for the epoll control loop (MAJ-15).
 //!
-//! The HTTP layer parses and authorizes the upgrade first, then hands the raw
-//! buffered stream to [`serve`]. A prefix-replaying adapter returns the exact
-//! request bytes (headers + body) plus any coalesced trailing bytes, because
-//! `tungstenite` parses the HTTP upgrade itself; dropping those bytes would
-//! make it wait for a second request until the 5 s read timeout. The handshake
-//! callback adds the build headers and echoes the selected `bearer.<token>`
-//! subprotocol when auth is enabled.
-//!
-//! Each subscriber sends one full snapshot on connect and then coalesced
-//! updates: a capacity-1 keep-latest slot means a slow client never queues
-//! stale frames. On server shutdown the bus drops the senders, the thread sends
-//! close 1001, and the connection is torn down.
+//! The epoll thread owns the handshake/read/write state machine; this module
+//! keeps the small reusable pieces: a prefix-replaying stream (the HTTP request
+//! was already parsed), a handshake callback that adds the build headers and
+//! echo subprotocol, the bounded [`WebSocketConfig`], and close frames.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
-use super::Update;
-use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::handshake::server::{Request, Response};
 use tungstenite::http::HeaderValue;
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::frame::CloseFrame;
-use tungstenite::protocol::Message;
+use tungstenite::protocol::WebSocketConfig;
 use tungstenite::Error;
 
-use super::state::StatusSnapshot;
-use super::{ControlContext, Subscription, HTTP_IO_TIMEOUT, WEBSOCKET_POLL_INTERVAL};
+/// Per-frame/per-message cap for client WebSocket payloads (MAJ-12).
+pub const WEB_SOCKET_LIMIT_BYTES: usize = 64 * 1024;
+/// Maximum queued outbound bytes before a slow client is closed (MAJ-15).
+pub const WEB_SOCKET_WRITE_BUFFER_BYTES: usize = 1024 * 1024;
+
+/// The bounded WebSocket configuration shared by handshakes.
+pub fn websocket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_frame_size(Some(WEB_SOCKET_LIMIT_BYTES))
+        .max_message_size(Some(WEB_SOCKET_LIMIT_BYTES))
+        .max_write_buffer_size(WEB_SOCKET_WRITE_BUFFER_BYTES)
+}
 
 /// A stream that replays an in-memory prefix before reading the socket.
-struct PrefixedStream {
+pub(crate) struct PrefixedStream {
     stream: TcpStream,
     prefix: Vec<u8>,
     offset: usize,
 }
 
 impl PrefixedStream {
-    fn new(stream: TcpStream, prefix: Vec<u8>) -> Self {
+    pub(crate) fn new(stream: TcpStream, prefix: Vec<u8>) -> Self {
         Self {
             stream,
             prefix,
             offset: 0,
         }
-    }
-
-    fn stream_mut(&mut self) -> &mut TcpStream {
-        &mut self.stream
     }
 }
 
@@ -71,123 +68,52 @@ impl Write for PrefixedStream {
     }
 }
 
-fn is_timeout(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-    )
+/// Handshake callback adding build headers and the selected subprotocol.
+pub(crate) struct NamedCallback {
+    pub version: String,
+    pub commit: String,
+    pub selected_subprotocol: Option<String>,
 }
 
-fn close_frame(code: CloseCode) -> Option<CloseFrame> {
+impl tungstenite::handshake::server::Callback for NamedCallback {
+    fn on_request(
+        self,
+        _request: &Request,
+        mut response: Response,
+    ) -> Result<Response, tungstenite::handshake::server::ErrorResponse> {
+        let headers = response.headers_mut();
+        if let Ok(value) = HeaderValue::from_str(&self.version) {
+            headers.insert("X-Strimserver-Version", value);
+        }
+        if let Ok(value) = HeaderValue::from_str(&self.commit) {
+            headers.insert("X-Strimserver-Commit", value);
+        }
+        if let Some(protocol) = self.selected_subprotocol.as_deref() {
+            if let Ok(value) = HeaderValue::from_str(protocol) {
+                headers.insert("Sec-WebSocket-Protocol", value);
+            }
+        }
+        Ok(response)
+    }
+}
+
+pub(crate) fn close_frame(code: CloseCode) -> Option<CloseFrame> {
     Some(CloseFrame {
         code,
         reason: "".into(),
     })
 }
 
-/// Serve one upgraded WebSocket connection until client close, write failure,
-/// or server shutdown.
-pub fn serve(
-    stream: TcpStream,
-    prefix: Vec<u8>,
-    context: &ControlContext,
-    selected_subprotocol: Option<String>,
-) -> io::Result<()> {
-    // Handshake and first write are bounded by the HTTP timeout; the steady
-    // state read poll is short so queued snapshots flush promptly.
-    let _ = stream.set_read_timeout(Some(HTTP_IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(HTTP_IO_TIMEOUT));
-
-    let version = context.version.clone();
-    let commit = context.commit.clone();
-    let callback = move |_request: &Request, mut response: Response| -> Result<Response, ErrorResponse> {
-        let headers = response.headers_mut();
-        if let Ok(value) = HeaderValue::from_str(&version) {
-            headers.insert("X-Strimserver-Version", value);
-        }
-        if let Ok(value) = HeaderValue::from_str(&commit) {
-            headers.insert("X-Strimserver-Commit", value);
-        }
-        if let Some(protocol) = selected_subprotocol.as_deref() {
-            if let Ok(value) = HeaderValue::from_str(protocol) {
-                headers.insert("Sec-WebSocket-Protocol", value);
-            }
-        }
-        Ok(response)
-    };
-
-    let mut websocket = match tungstenite::accept_hdr(PrefixedStream::new(stream, prefix), callback)
-    {
-        Ok(websocket) => websocket,
-        // The client got an HTTP handshake error from tungstenite; there is no
-        // WebSocket to close.
-        Err(_) => return Ok(()),
-    };
-
-    let _ = websocket
-        .get_mut()
-        .stream_mut()
-        .set_read_timeout(Some(WEBSOCKET_POLL_INTERVAL));
-
-    let (initial, mut updates) = context.control.subscribe();
-    if send_snapshot(&mut websocket, &initial).is_err() {
-        return Ok(());
-    }
-    stream_updates(&mut websocket, &mut updates)
+pub(crate) fn is_would_block(error: &Error) -> bool {
+    matches!(error, Error::Io(io_error) if io_error.kind() == io::ErrorKind::WouldBlock)
 }
 
-fn send_snapshot<S: Read + Write>(
-    websocket: &mut tungstenite::WebSocket<S>,
-    snapshot: &StatusSnapshot,
-) -> Result<(), Error> {
-    let text = match serde_json::to_string(snapshot) {
-        Ok(text) => text,
+pub(crate) fn serialize_snapshot<T: serde::Serialize>(snapshot: &T) -> Option<String> {
+    match serde_json::to_string(snapshot) {
+        Ok(text) => Some(text),
         Err(error) => {
             log::error!("subscribe serialization failed: {}", error);
-            return Err(Error::Utf8(error.to_string()));
-        }
-    };
-    websocket.send(Message::text(text))
-}
-
-fn stream_updates<S: Read + Write>(
-    websocket: &mut tungstenite::WebSocket<S>,
-    updates: &mut Subscription,
-) -> io::Result<()> {
-    loop {
-        loop {
-            match updates.try_next() {
-                Update::Snapshot(snapshot) => {
-                    if send_snapshot(websocket, &snapshot).is_err() {
-                        return Ok(());
-                    }
-                }
-                Update::Empty => break,
-                Update::Closed => {
-                    // Server shutdown: close every subscriber with 1001.
-                    let _ = websocket.close(close_frame(CloseCode::Away));
-                    return Ok(());
-                }
-            }
-        }
-
-        match websocket.read() {
-            Ok(Message::Close(_)) => {
-                let _ = websocket.close(None);
-                return Ok(());
-            }
-            // Client text/binary payloads are ignored; pings are answered by
-            // tungstenite automatically.
-            Ok(_) => {}
-            Err(Error::Io(error)) if is_timeout(&error) => continue,
-            Err(Error::ConnectionClosed) | Err(Error::AlreadyClosed) => return Ok(()),
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
-                return Ok(())
-            }
-            Err(_) => {
-                let _ = websocket.close(close_frame(CloseCode::Error));
-                return Ok(());
-            }
+            None
         }
     }
 }

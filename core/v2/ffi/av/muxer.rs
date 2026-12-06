@@ -12,6 +12,7 @@ use std::ffi::CString;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::control::metrics::Metrics;
 use crate::media::av::{AvError, EncodedPacket, StreamKind};
 use crate::media::mux_rtmp::{
     FlvOptions, MuxError, RtmpSession, WriteDeadline, DEFAULT_RTMP_WRITE_STALL_MS,
@@ -43,6 +44,10 @@ pub struct RtmpMuxer {
     trailer_written: bool,
     write_stall: Duration,
     flv: FlvOptions,
+    /// Optional media metrics. Attached by the production `open_session` so
+    /// packet bytes and deadline stalls are counted at the muxer write seam
+    /// (MAJ-01/D-06). Tests can attach their own registry.
+    metrics: Option<Arc<Metrics>>,
 }
 
 impl RtmpMuxer {
@@ -58,7 +63,18 @@ impl RtmpMuxer {
         deadline: Arc<WriteDeadline>,
         flv: FlvOptions,
     ) -> Result<Self, MuxError> {
-        Self::open_with_format(url, "flv", deadline, flv)
+        Self::open_with_flv_and_stall(url, deadline, flv, connect_stall())
+    }
+
+    /// Open with the configured `RTMP_WRITE_STALL_MS`, applied before the
+    /// connect so `avio_open2`, the header, and the trailer all share it.
+    pub fn open_with_flv_and_stall(
+        url: &str,
+        deadline: Arc<WriteDeadline>,
+        flv: FlvOptions,
+        stall: Duration,
+    ) -> Result<Self, MuxError> {
+        Self::open_with_format(url, "flv", deadline, flv, stall)
     }
 
     /// Open an output context for `format_name`.  Production always passes
@@ -69,6 +85,7 @@ impl RtmpMuxer {
         format_name: &str,
         deadline: Arc<WriteDeadline>,
         flv: FlvOptions,
+        stall: Duration,
     ) -> Result<Self, MuxError> {
         let url = CString::new(url)
             .map_err(|_| MuxError::Connect("URL contains a NUL byte".to_string()))?;
@@ -110,7 +127,7 @@ impl RtmpMuxer {
         let avio_flags = AVIO_FLAG_WRITE;
         // SAFETY: `ctx` is live.  The opaque pointer points into the Arc we
         // keep alive in this struct; the callback only reads it.
-        deadline.arm(connect_stall());
+        deadline.arm(stall);
         let rc = unsafe {
             let ctx_ptr = ctx.as_ptr();
             (*ctx_ptr).interrupt_callback.callback = Some(deadline_interrupt);
@@ -142,8 +159,9 @@ impl RtmpMuxer {
             audio_time_base: None,
             header_written: false,
             trailer_written: false,
-            write_stall: connect_stall(),
+            write_stall: stall,
             flv,
+            metrics: None,
         })
     }
 
@@ -218,6 +236,12 @@ impl RtmpMuxer {
         self.write_stall = stall;
     }
 
+    /// Attach the metrics registry so successful packet writes add their byte
+    /// count and deadline-expired writes increment the stall counter.
+    pub fn set_metrics(&mut self, metrics: Arc<Metrics>) {
+        self.metrics = Some(metrics);
+    }
+
     /// Create the video output stream and copy the encoder parameters.
     pub fn add_video_stream(&mut self, encoder: &Encoder) -> Result<i32, MuxError> {
         let index = self.add_stream(encoder, StreamKind::Video)?;
@@ -277,11 +301,15 @@ impl RtmpMuxer {
             return Ok(());
         }
         // The header handshake writes over the freshly connected socket, so
-        // bound it with the same interrupt deadline as a steady-state packet.
-        self.deadline.arm(connect_stall());
+        // bound it with the configured RTMP_WRITE_STALL_MS.
+        self.deadline.arm(self.write_stall);
         // SAFETY: `ctx` is live with an open `pb`; NULL options.
         let rc = unsafe { avformat_write_header(self.ctx.as_ptr(), core::ptr::null_mut()) };
+        let aborted = self.deadline.aborted();
         self.deadline.disarm();
+        if aborted {
+            self.record_write_stall();
+        }
         if rc < 0 {
             return Err(MuxError::Header(format!(
                 "avformat_write_header: {}",
@@ -307,6 +335,7 @@ impl RtmpMuxer {
             ))
         })?;
 
+        let packet_bytes = packet.packet().size() as u64;
         let packet_ptr = packet.packet_mut().as_mut_ptr();
         // The FLV header forces every output stream to `1/1000`, so the packet
         // must be rescaled out of the encoder time base before the interleaver
@@ -327,12 +356,19 @@ impl RtmpMuxer {
         // SAFETY: `ctx` is live; the muxer takes ownership of the packet's
         // data references and unrefs the packet before returning.
         let rc = unsafe { av_interleaved_write_frame(self.ctx.as_ptr(), packet_ptr) };
+        let aborted = self.deadline.aborted();
         self.deadline.disarm();
+        if aborted {
+            self.record_write_stall();
+        }
         if rc < 0 {
             return Err(MuxError::Write(format!(
                 "av_interleaved_write_frame: {}",
                 AvError::new(rc, "av_interleaved_write_frame").description()
             )));
+        }
+        if let Some(metrics) = &self.metrics {
+            metrics.add_rtmp_bytes_out(packet_bytes);
         }
         Ok(())
     }
@@ -370,12 +406,22 @@ impl RtmpMuxer {
         if !self.header_written || self.trailer_written {
             return Ok(());
         }
-        self.deadline.arm(connect_stall());
+        self.deadline.arm(self.write_stall);
         // SAFETY: `ctx` is live and the header was written.
         let _rc = unsafe { av_write_trailer(self.ctx.as_ptr()) };
+        let aborted = self.deadline.aborted();
         self.deadline.disarm();
+        if aborted {
+            self.record_write_stall();
+        }
         self.trailer_written = true;
         Ok(())
+    }
+
+    fn record_write_stall(&self) {
+        if let Some(metrics) = &self.metrics {
+            metrics.inc_rtmp_write_stalls();
+        }
     }
 
     /// The shared write-stall deadline.
@@ -482,6 +528,7 @@ mod tests {
             "adts",
             deadline,
             FlvOptions::default(),
+            super::connect_stall(),
         );
         let error = match result {
             Ok(_) => panic!("a rejected option must not return a muxer"),
@@ -491,6 +538,79 @@ mod tests {
             error.to_string().contains("av_opt_set"),
             "the error must come from option rejection, got: {error}"
         );
+    }
+
+    /// D7/EF5 + MAJ-13: the configured `RTMP_WRITE_STALL_MS` (not the 2 s
+    /// default) must bound connect, header, and trailer writes.  We observe
+    /// the stall each call arms through [`WriteDeadline::last_arm`], so the
+    /// assertion is exact and does not depend on wall-clock timing.
+    #[test]
+    fn d7_header_and_trailer_arm_the_configured_stall() {
+        use crate::ffi::av::{AVRational, AV_SAMPLE_FMT_S16};
+        use std::io::Read;
+
+        // A peer that drains everything, so connect/header/trailer complete.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("tcp listener");
+        let port = listener.local_addr().expect("local addr").port();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept peer");
+            let mut sink = [0u8; 4096];
+            while matches!(stream.read(&mut sink), Ok(n) if n > 0) {}
+        });
+
+        // Audio-only: libfdk_aac is an official FLV codec, so the header path
+        // emits no codec warnings that could perturb the global log bridge.
+        let mut audio = Encoder::new("libfdk_aac").expect("libfdk_aac is linked");
+        audio
+            .set_audio_format(48_000, AV_SAMPLE_FMT_S16, 1_024, 2, 0)
+            .expect("audio format");
+        audio
+            .set_time_base(AVRational { num: 1, den: 48_000 })
+            .expect("time base");
+        audio
+            .set_bit_rate(160_000, None, None, None)
+            .expect("bit rate");
+        audio.set_global_header().expect("global header");
+        audio.open().expect("libfdk_aac opens");
+
+        let configured = Duration::from_millis(1_234);
+        let deadline = Arc::new(WriteDeadline::new());
+        let url = format!("tcp://127.0.0.1:{port}");
+        let mut mux = RtmpMuxer::open_with_flv_and_stall(
+            &url,
+            deadline.clone(),
+            FlvOptions::default(),
+            configured,
+        )
+        .expect("FLV output over TCP opens");
+        assert_eq!(
+            deadline.last_arm(),
+            Some(configured),
+            "connect must use the configured stall"
+        );
+        mux.add_audio_stream(&audio).expect("audio stream");
+
+        // Poison the recording so a header that armed the constant would show.
+        deadline.arm(Duration::from_millis(7));
+        deadline.disarm();
+        mux.write_header().expect("FLV header writes over TCP");
+        assert_eq!(
+            deadline.last_arm(),
+            Some(configured),
+            "the FLV header must use the configured stall"
+        );
+
+        deadline.arm(Duration::from_millis(7));
+        deadline.disarm();
+        mux.write_trailer().expect("trailer is best effort");
+        assert_eq!(
+            deadline.last_arm(),
+            Some(configured),
+            "the FLV trailer must use the configured stall"
+        );
+
+        drop(mux);
+        peer.join().expect("peer thread exits");
     }
 
     #[test]
@@ -572,6 +692,8 @@ mod tests {
             FlvOptions::default(),
         )
         .expect("FLV output over TCP opens");
+        let metrics = Arc::new(Metrics::new("test", "test"));
+        mux.set_metrics(metrics.clone());
         mux.add_video_stream(&encoder).expect("video stream");
         // SAFETY: `mux` owns the context and its stream array; the mpeg4
         // encoder does not emit global-header extradata, which is the path
@@ -594,6 +716,15 @@ mod tests {
         let mut encoded = EncodedPacket::new(packet, StreamKind::Video, 0, 0, 1);
         mux.write_packet(&mut encoded)
             .expect("empty-extradata video write must resolve extract_extradata");
+        let rendered = metrics.render();
+        let bytes_line = rendered
+            .lines()
+            .find(|line| line.starts_with("strimserver_rtmp_bytes_out_total "))
+            .expect("rtmp bytes series");
+        assert!(
+            !bytes_line.ends_with(" 0"),
+            "a successful RtmpMuxer write must add bytes out: {bytes_line}"
+        );
 
         drop(mux);
         peer.join().expect("peer thread exits");
@@ -1169,6 +1300,35 @@ mod tests {
         }
         tags.reverse();
         tags
+    }
+
+    /// D-06: the muxer's write-stall seam increments the metric. The deadline
+    /// expiry path calls this same helper from header/packet/trailer.
+    #[test]
+    fn rtmp_write_stall_metric_is_wired_at_the_muxer() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("tcp listener");
+        let port = listener.local_addr().expect("local addr").port();
+        let peer = std::thread::spawn(move || {
+            let _stream = listener.accept().expect("accept peer");
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        let url = format!("tcp://127.0.0.1:{port}");
+        let mut mux = RtmpMuxer::open_with_flv(
+            &url,
+            Arc::new(WriteDeadline::new()),
+            FlvOptions::default(),
+        )
+        .expect("FLV output over TCP opens");
+        let metrics = Arc::new(Metrics::new("test", "test"));
+        mux.set_metrics(metrics.clone());
+        mux.record_write_stall();
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains("strimserver_rtmp_write_stalls_total 1"),
+            "{rendered}"
+        );
+        drop(mux);
+        peer.join().expect("peer thread exits");
     }
 }
 

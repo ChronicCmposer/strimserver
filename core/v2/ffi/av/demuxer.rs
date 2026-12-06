@@ -26,7 +26,9 @@ use super::{
     AVERROR_ENOMEM, AVMEDIA_TYPE_AUDIO, AVMEDIA_TYPE_VIDEO, AVRational, AVSEEK_FLAG_BACKWARD,
     AVFMT_FLAG_CUSTOM_IO,
 };
-use crate::media::demux::{DemuxError, DemuxSource, DemuxedPacket, PacketKind};
+use crate::media::demux::{
+    DemuxError, DemuxSource, DemuxedPacket, PacketKind, StreamDescriptor,
+};
 
 /// Default bound for each blocking demux operation (open, probe, and read).
 ///
@@ -485,6 +487,37 @@ impl InputDemuxer {
     /// Index of the first audio stream, if any.
     pub fn audio_stream_index(&self) -> Option<c_int> {
         self.audio_stream
+    }
+
+    /// Every advertised stream's type/codec facts after `find_stream_info`.
+    ///
+    /// The production codec gate (`media::demux::select_streams`) consumes
+    /// these descriptors before any decoder is opened, so the AAC-only rule is
+    /// enforced on the real live and offline open paths.
+    pub fn stream_descriptors(&self) -> Vec<StreamDescriptor> {
+        let mut descriptors = Vec::new();
+        // SAFETY: `ctx` is a live, populated input context. The stream array is
+        // owned by libav and valid for the context's lifetime.
+        unsafe {
+            let ctx = self.ctx.as_ptr();
+            for index in 0..(*ctx).nb_streams {
+                let stream = *(*ctx).streams.add(index as usize);
+                if stream.is_null() {
+                    continue;
+                }
+                let parameters = (*stream).codecpar;
+                if parameters.is_null() {
+                    continue;
+                }
+                descriptors.push(StreamDescriptor {
+                    index: index as usize,
+                    pid: None,
+                    codec_type: (*parameters).codec_type,
+                    codec_id: (*parameters).codec_id,
+                });
+            }
+        }
+        descriptors
     }
 
     /// Whether a video stream was found.

@@ -161,10 +161,31 @@ impl Supervisor {
 
     /// Fold a task's successful start.
     pub fn on_task_started(&mut self, name: &'static str) -> Result<(), LifecycleError> {
+        // Starting a task is a fresh start: a previously terminal `Failed`
+        // aggregate must never be able to poison this run (MAJ-09).
+        self.clear_failure();
         let runtime = self.runtime_mut(name)?;
         runtime.state = TaskState::Running;
         self.recompute_state();
         Ok(())
+    }
+
+    /// Clear a terminal `Failed` aggregate and any per-task `Failed` marker.
+    ///
+    /// A later explicit start (or an observed task start) makes the failure
+    /// recoverable instead of permanent. `last_error`/`last_exit` are kept as
+    /// diagnostic history; only the terminal state is cleared.
+    fn clear_failure(&mut self) {
+        if self.state != SupervisorState::Failed {
+            return;
+        }
+        self.state = SupervisorState::Starting;
+        self.convergence_suspended = false;
+        for task in &mut self.tasks {
+            if task.runtime.state == TaskState::Failed {
+                task.runtime.state = TaskState::Starting;
+            }
+        }
     }
 
     /// Fold a `Running` observation and maintain the 60 s healthy clock.
@@ -275,6 +296,12 @@ impl Supervisor {
                 SupervisorAction::None
             }
             DesiredCommand::StartEgress => {
+                // An explicit operator start recovers a terminal failure and
+                // grants a fresh backoff window (MAJ-09).
+                self.clear_failure();
+                for backoff in self.backoff.values_mut() {
+                    backoff.reset();
+                }
                 self.egress_desired = true;
                 SupervisorAction::None
             }
@@ -552,10 +579,7 @@ mod tests {
     use super::super::task::{FatalError, RestartableError, ToleratedError};
 
     fn spec(name: &'static str, class: RestartClass) -> TaskSpec {
-        fn run(_ctx: super::super::task::TaskCtx) -> Result<(), TaskError> {
-            Ok(())
-        }
-        TaskSpec { name, class, run }
+        TaskSpec { name, class }
     }
 
     #[test]
@@ -584,6 +608,28 @@ mod tests {
         assert!(matches!(action, SupervisorAction::Fatal { .. }));
         assert_eq!(supervisor.state(), SupervisorState::Failed);
         assert!(supervisor.is_shutting_down());
+    }
+
+    #[test]
+    fn explicit_start_recovers_after_exhaustion() {
+        let now = Instant::now();
+        let mut supervisor =
+            Supervisor::new(vec![spec("media", RestartClass::Restartable)]).unwrap();
+        for _ in 0..6 {
+            let _ = supervisor.on_task_exit(
+                "media",
+                TaskError::Restartable(RestartableError::DecodeDied("x".into())),
+                now,
+            );
+        }
+        assert_eq!(supervisor.state(), SupervisorState::Failed);
+
+        // An explicit operator start clears the terminal state and the backoff
+        // window; a subsequent task start recomputes Healthy (MAJ-09).
+        let _ = supervisor.apply_desired(DesiredCommand::StartEgress);
+        supervisor.on_task_started("media").unwrap();
+        assert_eq!(supervisor.state(), SupervisorState::Healthy);
+        assert!(!supervisor.convergence_suspended());
     }
 
     #[test]

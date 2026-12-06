@@ -32,10 +32,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::control::metrics::Metrics;
+use crate::control::state::{PathEvent, PathStatus};
 use crate::ffi::srt::{SrtAccept, SrtListener};
 use crate::media::av::InputDemuxer;
 use crate::media::demux::{
-    bounded_channels, DemuxError, DemuxRouter, DemuxSource, DemuxedPacket, IngestMode,
+    bounded_channels, select_streams, DemuxError, DemuxRouter, DemuxSource, DemuxedPacket,
+    IngestMode,
 };
 
 /// A source that can be read and discarded while egress is stopped.
@@ -184,6 +187,16 @@ impl<T: DrainSource> SessionSource<T> {
         inner.next_accept_seq = inner.next_accept_seq.wrapping_add(1);
         inner.newest_accept_seq = Some(sequence);
         sequence
+    }
+
+    /// True when a publisher is already installed in the drain. A successful
+    /// offer from a newer accept while this is true is an SRT override.
+    pub fn has_current(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .current
+            .is_some()
     }
 
     /// Install a publisher offered directly (tests and callers that own the
@@ -1024,6 +1037,30 @@ pub fn run_srt_listener(
     shutdown_timeout: Duration,
     observer: Option<Arc<ListenerObserver>>,
 ) {
+    run_srt_listener_with_paths(
+        listener,
+        source,
+        cancelled,
+        demux_timeout,
+        shutdown_timeout,
+        observer,
+        None,
+        None,
+    )
+}
+
+/// Listener loop with a dedicated path-readiness channel (MAJ-04). The SRT
+/// listener owns `ingress0` and `normalized`; `/event` never mutates them.
+pub fn run_srt_listener_with_paths(
+    listener: SrtListener,
+    source: Arc<SessionSource<InputDemuxer>>,
+    cancelled: Arc<AtomicBool>,
+    demux_timeout: Duration,
+    shutdown_timeout: Duration,
+    observer: Option<Arc<ListenerObserver>>,
+    path_events: Option<crossbeam_channel::Sender<PathEvent>>,
+    metrics: Option<Arc<Metrics>>,
+) {
     let mut probes: Vec<Probe> = Vec::new();
 
     while !cancelled.load(Ordering::Acquire) {
@@ -1034,10 +1071,21 @@ pub fn run_srt_listener(
                 let worker_cancel = session_cancel.clone();
                 let worker_source = source.clone();
                 let worker_observer = observer.clone();
+                let worker_metrics = metrics.clone();
+                let worker_paths = path_events.clone();
                 // Authoritative accept order: stamp the sequence here, before
                 // the probe can block, so a slower older probe that finishes
                 // later is rejected by `offer_sequenced` (D130).
                 let sequence = worker_source.accept();
+                if let Some(metrics) = &metrics {
+                    metrics.inc_srt_connections();
+                }
+                if let Some(path_events) = &path_events {
+                    let _ = path_events.try_send(PathEvent {
+                        ingress0: Some(PathStatus::Ready),
+                        normalized: Some(PathStatus::Ready),
+                    });
+                }
                 if let Some(observer) = &worker_observer {
                     observer.mark_started();
                 }
@@ -1050,29 +1098,68 @@ pub fn run_srt_listener(
                             demux_timeout,
                         ) {
                             Ok(demux) => {
-                                match worker_source.offer_sequenced(
-                                    demux,
-                                    worker_cancel,
-                                    sequence,
-                                ) {
-                                    Ok(installed) => {
-                                        if let Some(observer) = &worker_observer {
-                                            observer.mark_offer(installed);
-                                        }
-                                        if !installed {
-                                            log::debug!(
-                                                target: "srt",
-                                                "dropping stale probe for accept sequence {sequence}; a newer publisher was accepted"
-                                            );
+                                // AAC-only gate on the real live open path,
+                                // before the demuxer is offered to media and
+                                // therefore before any `Decoder::new("aac")`.
+                                if let Err(error) =
+                                    select_streams(&demux.stream_descriptors())
+                                {
+                                    if let Some(metrics) = &worker_metrics {
+                                        if let Some(reason) = error.metric_reason() {
+                                            metrics.inc_srt_rejected(reason);
                                         }
                                     }
-                                    Err(error) => {
-                                        log::warn!(target: "srt", "drain worker failed: {error}");
+                                    log::warn!(
+                                        target: "srt",
+                                        "live source rejected by codec gate: {error}"
+                                    );
+                                    if let Some(path_events) = &worker_paths {
+                                        let _ = path_events.try_send(PathEvent {
+                                            ingress0: Some(PathStatus::NotReady),
+                                            normalized: Some(PathStatus::NotReady),
+                                        });
+                                    }
+                                    worker_source.probe_failed(sequence);
+                                } else {
+                                    let replacing = worker_source.has_current();
+                                    match worker_source.offer_sequenced(
+                                        demux,
+                                        worker_cancel,
+                                        sequence,
+                                    ) {
+                                        Ok(installed) => {
+                                            if installed && replacing {
+                                                if let Some(metrics) = &worker_metrics {
+                                                    metrics.inc_srt_override();
+                                                }
+                                            }
+                                            if let Some(observer) = &worker_observer {
+                                                observer.mark_offer(installed);
+                                            }
+                                            if !installed {
+                                                log::debug!(
+                                                    target: "srt",
+                                                    "dropping stale probe for accept sequence {sequence}; a newer publisher was accepted"
+                                                );
+                                            }
+                                        }
+                                        Err(error) => {
+                                            log::warn!(target: "srt", "drain worker failed: {error}");
+                                        }
                                     }
                                 }
                             }
                             Err(error) => {
                                 log::warn!(target: "srt", "live input open failed: {error}");
+                                if let Some(metrics) = &worker_metrics {
+                                    metrics.inc_srt_rejected("probe");
+                                }
+                                if let Some(path_events) = &worker_paths {
+                                    let _ = path_events.try_send(PathEvent {
+                                        ingress0: Some(PathStatus::NotReady),
+                                        normalized: Some(PathStatus::NotReady),
+                                    });
+                                }
                                 // The newest accept did not materialize: let a
                                 // healthy publisher held behind it become
                                 // claimable again (D140).
@@ -1094,6 +1181,15 @@ pub fn run_srt_listener(
                 }
             }
             Ok(SrtAccept::Rejected) => {
+                if let Some(metrics) = &metrics {
+                    metrics.inc_srt_rejected("streamid");
+                }
+                if let Some(path_events) = &path_events {
+                    let _ = path_events.try_send(PathEvent {
+                        ingress0: Some(PathStatus::NotReady),
+                        normalized: Some(PathStatus::NotReady),
+                    });
+                }
                 log::warn!(target: "srt", "rejected publisher: streamid != publish:ingress0");
             }
             Ok(SrtAccept::Pending) => {}
@@ -1118,3 +1214,35 @@ pub fn run_srt_listener(
 
 /// The accepted-session type the binary's listener produces.
 pub type LiveSessionSource = SessionSource<InputDemuxer>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct IdleSource;
+
+    impl DrainSource for IdleSource {
+        fn next_packet(&mut self) -> Result<Option<DemuxedPacket>, DemuxError> {
+            Ok(None)
+        }
+
+        fn set_cancel(&mut self, _cancelled: Arc<AtomicBool>) {}
+    }
+
+    /// D-06: the override metric is driven by the drain owner actually being
+    /// replaced, which `has_current` exposes to the listener's offer path.
+    #[test]
+    fn installing_a_second_publisher_reports_an_existing_owner() {
+        let source: SessionSource<IdleSource> = SessionSource::new();
+        assert!(!source.has_current());
+        source
+            .offer(IdleSource, Arc::new(AtomicBool::new(false)))
+            .expect("first offer installs");
+        assert!(source.has_current());
+        source
+            .offer(IdleSource, Arc::new(AtomicBool::new(false)))
+            .expect("second offer overrides");
+        assert!(source.has_current());
+        source.shutdown(Duration::from_millis(100));
+    }
+}
