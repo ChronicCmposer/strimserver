@@ -426,18 +426,20 @@ impl Encoder {
 
     /// Submit one frame; `None` sends a flush frame.
     pub fn send_frame(&mut self, frame: Option<&Frame>) -> Result<(), AvError> {
-        if let Some(frame) = frame {
-            self.record_pts(frame.pts());
-            if let Some(ledger) = self.video_ledger.as_mut() {
-                ledger.submit(frame.pts());
-            }
-        }
         let frame_ptr = frame.map_or(core::ptr::null(), |frame| frame.as_ptr());
         // SAFETY: `frame_ptr` is either NULL (flush) or a live borrowed frame;
         // the encoder copies what it needs before returning.
         let rc = unsafe { avcodec_send_frame(self.ctx.as_ptr(), frame_ptr) };
         if rc < 0 {
+            // The frame was not accepted (e.g. EAGAIN): commit nothing, so the
+            // PTS generator and packet ledger stay in step with the encoder.
             return Err(AvError::new(rc, "avcodec_send_frame"));
+        }
+        if let Some(frame) = frame {
+            self.record_pts(frame.pts());
+            if let Some(ledger) = self.video_ledger.as_mut() {
+                ledger.submit(frame.pts());
+            }
         }
         Ok(())
     }

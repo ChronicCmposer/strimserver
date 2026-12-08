@@ -77,7 +77,7 @@ rust_library(
     name = "v2_lib",
     srcs = glob(
         ["src/**/*.rs", "ffi/**/*.rs"],
-        exclude = ["src/main.rs"],
+        exclude = ["src/main.rs", "src/main_tests.rs", "src/runtime.rs"],
     ),
     crate_features = select({
         ":software": ["software"],
@@ -100,7 +100,7 @@ rust_library(
 # PID 1 entrypoint.
 rust_binary(
     name = "strimserver",
-    srcs = ["src/main.rs"],
+    srcs = ["src/main.rs", "src/runtime.rs", "src/main_tests.rs"],
     crate_features = select({
         ":software": ["software"],
         "//conditions:default": [],
@@ -308,9 +308,9 @@ rust_test(
 rust_test(
     name = "srt_drain_test",
     srcs = ["tests/srt_drain_test.rs"],
-    # `src/main.rs` is compile_data so the diff-scoped D133/D134/D135 pins can
-    # assert the production `run_media` call sites are present.
-    compile_data = ["tests/data/ingest_fixture.ts", "src/main.rs"],
+    # `src/runtime.rs` holds the `run_media` implementation, so it is
+    # compile_data for the diff-scoped D133/D134/D135 call-site pins.
+    compile_data = ["tests/data/ingest_fixture.ts", "src/runtime.rs"],
     edition = "2024",
     deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
 )
@@ -378,7 +378,8 @@ rust_test(
 
 rust_test(
     name = "strimserver_main_test",
-    srcs = ["src/main.rs"],
+    srcs = ["src/main.rs", "src/runtime.rs", "src/main_tests.rs"],
+    crate_root = "src/main.rs",
     # The offline clip is the real run-start seek fixture (D92 T4b); the test
     # only demuxes it and never decodes. The live loop TS is the real HEVC
     # publisher for the D138 run_media reachability test.

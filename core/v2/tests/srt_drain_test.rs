@@ -1370,7 +1370,7 @@ fn code_without_comments(source: &str) -> String {
 /// before the tail drain rather than at function exit (mutation M2).
 #[test]
 fn d133_run_media_end_of_run_return_is_pinned() {
-    let source = code_without_comments(include_str!("../src/main.rs"));
+    let source = code_without_comments(include_str!("../src/runtime.rs"));
     assert!(
         source.contains("LiveSessionGuard::new(sessions.as_ref())"),
         "run_media must own the live session through the RAII guard (D132/D133)"
@@ -1385,7 +1385,7 @@ fn d133_run_media_end_of_run_return_is_pinned() {
 /// effect; the only explicit close is the clean end-of-stream path.
 #[test]
 fn d134_run_media_cancel_classification_is_pinned() {
-    let source = code_without_comments(include_str!("../src/main.rs"));
+    let source = code_without_comments(include_str!("../src/runtime.rs"));
     assert!(
         source.contains("Some(Err(error)) => match live.end_read_on_error(&cancelled)"),
         "run_media must classify a live read error through the guard seam (D134)"
@@ -1405,7 +1405,7 @@ fn d134_run_media_cancel_classification_is_pinned() {
 /// authority is the `HandoffGuard` drop tests below; this pin is secondary.
 #[test]
 fn d135_run_media_local_failure_retention_is_pinned() {
-    let source = code_without_comments(include_str!("../src/main.rs"));
+    let source = code_without_comments(include_str!("../src/runtime.rs"));
     assert!(
         source.contains("HandoffGuard::new(sessions.as_ref(), LiveSession::new(demux, sequence))"),
         "run_media must wrap every handoff in the RAII guard immediately (D138)"

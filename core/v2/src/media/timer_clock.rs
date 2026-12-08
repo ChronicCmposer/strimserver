@@ -53,6 +53,8 @@ pub struct TimerProgramSnapshot {
 /// Control-owned timer program. Only the control thread writes it.
 #[derive(Debug, Default)]
 pub struct TimerProgram {
+    /// Seqlock sequence: even when quiescent, odd while a publish is writing.
+    sequence: AtomicU64,
     generation: AtomicU64,
     active: AtomicBool,
     target_ticks: AtomicI64,
@@ -76,21 +78,38 @@ impl TimerProgram {
         anchor_policy: AnchorPolicy,
         not_before_pts: i64,
     ) {
+        // Seqlock writer: mark the sequence odd, write every field, then make
+        // it even again. A reader that overlaps the write retries.
+        let sequence = self.sequence.load(Ordering::Relaxed);
+        self.sequence.store(sequence.wrapping_add(1), Ordering::SeqCst);
+        self.generation.store(generation, Ordering::SeqCst);
         self.active.store(active, Ordering::SeqCst);
         self.target_ticks.store(target_ticks, Ordering::SeqCst);
         self.anchor_policy
             .store(anchor_policy as u8, Ordering::SeqCst);
         self.not_before_pts.store(not_before_pts, Ordering::SeqCst);
-        self.generation.store(generation, Ordering::SeqCst);
+        self.sequence
+            .store(sequence.wrapping_add(2), Ordering::SeqCst);
     }
 
     pub fn snapshot(&self) -> TimerProgramSnapshot {
-        TimerProgramSnapshot {
-            generation: self.generation.load(Ordering::SeqCst),
-            active: self.active.load(Ordering::SeqCst),
-            target_ticks: self.target_ticks.load(Ordering::SeqCst),
-            anchor_policy: AnchorPolicy::from_u8(self.anchor_policy.load(Ordering::SeqCst)),
-            not_before_pts: self.not_before_pts.load(Ordering::SeqCst),
+        // Seqlock reader: a stable, even sequence before and after the field
+        // reads proves the snapshot is not torn.
+        loop {
+            let before = self.sequence.load(Ordering::SeqCst);
+            if before & 1 == 1 {
+                continue;
+            }
+            let snapshot = TimerProgramSnapshot {
+                generation: self.generation.load(Ordering::SeqCst),
+                active: self.active.load(Ordering::SeqCst),
+                target_ticks: self.target_ticks.load(Ordering::SeqCst),
+                anchor_policy: AnchorPolicy::from_u8(self.anchor_policy.load(Ordering::SeqCst)),
+                not_before_pts: self.not_before_pts.load(Ordering::SeqCst),
+            };
+            if self.sequence.load(Ordering::SeqCst) == before {
+                return snapshot;
+            }
         }
     }
 }
@@ -107,6 +126,8 @@ pub struct MediaTimerSnapshot {
 /// Media-owned timer state. Only the media thread writes it.
 #[derive(Debug, Default)]
 pub struct MediaTimerState {
+    /// Seqlock sequence: even when quiescent, odd while a publish is writing.
+    sequence: AtomicU64,
     media_pts: AtomicI64,
     anchor_generation: AtomicU64,
     anchor_pts: AtomicI64,
@@ -126,22 +147,47 @@ impl MediaTimerState {
 
     /// Publish the latest output video PTS (absolute media time).
     pub fn publish_media_pts(&self, pts: i64) {
+        self.begin_write();
         self.media_pts.store(pts, Ordering::SeqCst);
+        self.end_write();
     }
 
     /// Latch the anchor and derived deadline for `generation`.
     pub fn publish_anchor(&self, generation: u64, anchor_pts: i64, deadline_pts: i64) {
+        self.begin_write();
         self.anchor_pts.store(anchor_pts, Ordering::SeqCst);
         self.deadline_pts.store(deadline_pts, Ordering::SeqCst);
         self.anchor_generation.store(generation, Ordering::SeqCst);
+        self.end_write();
+    }
+
+    fn begin_write(&self) {
+        let sequence = self.sequence.load(Ordering::Relaxed);
+        self.sequence.store(sequence.wrapping_add(1), Ordering::SeqCst);
+    }
+
+    fn end_write(&self) {
+        let sequence = self.sequence.load(Ordering::Relaxed);
+        self.sequence.store(sequence.wrapping_add(1), Ordering::SeqCst);
     }
 
     pub fn snapshot(&self) -> MediaTimerSnapshot {
-        MediaTimerSnapshot {
-            media_pts: self.media_pts.load(Ordering::SeqCst),
-            anchor_generation: self.anchor_generation.load(Ordering::SeqCst),
-            anchor_pts: self.anchor_pts.load(Ordering::SeqCst),
-            deadline_pts: self.deadline_pts.load(Ordering::SeqCst),
+        // Seqlock reader: retry until the sequence is stable and even, so a
+        // generation can never be paired with another publish's data.
+        loop {
+            let before = self.sequence.load(Ordering::SeqCst);
+            if before & 1 == 1 {
+                continue;
+            }
+            let snapshot = MediaTimerSnapshot {
+                media_pts: self.media_pts.load(Ordering::SeqCst),
+                anchor_generation: self.anchor_generation.load(Ordering::SeqCst),
+                anchor_pts: self.anchor_pts.load(Ordering::SeqCst),
+                deadline_pts: self.deadline_pts.load(Ordering::SeqCst),
+            };
+            if self.sequence.load(Ordering::SeqCst) == before {
+                return snapshot;
+            }
         }
     }
 }
