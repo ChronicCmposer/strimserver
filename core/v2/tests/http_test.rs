@@ -281,6 +281,39 @@ fn read_request_rejects_chunked_and_oversized_bodies_with_the_right_status() {
 }
 
 #[test]
+fn chunked_wins_over_content_length_and_duplicate_lengths_are_rejected() {
+    // A chunked request with a large Content-Length must be the unsupported
+    // framing error (400), not a misleading body-cap 413.
+    let chunked_with_length = request_error(
+        format!(
+            "POST /control HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\nContent-Length: {}\r\n\r\n",
+            MAX_BODY_BYTES + 1
+        )
+        .into_bytes(),
+    );
+    assert!(matches!(
+        chunked_with_length,
+        RequestError::ChunkedUnsupported
+    ));
+    assert_eq!(chunked_with_length.status(), 400);
+
+    // Ambiguous framing (two Content-Length headers) is rejected outright
+    // rather than resolved by header order.
+    let duplicate = request_error(
+        b"POST /control HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nA"
+            .to_vec(),
+    );
+    assert!(matches!(duplicate, RequestError::Malformed));
+    assert_eq!(duplicate.status(), 400);
+
+    // A single Content-Length still frames the body normally.
+    let single = parsed(
+        b"POST /control HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\n\r\nA".to_vec(),
+    );
+    assert_eq!(single.request.body(), b"A");
+}
+
+#[test]
 fn read_request_separates_414_uri_overflow_from_431_header_overflow() {
     let uri_overflow = request_error(format!("GET /{}", "a".repeat(MAX_HEADER_BYTES + 1)).into_bytes());
     assert!(matches!(uri_overflow, RequestError::UriTooLong));

@@ -687,6 +687,14 @@ fn drive_ws_read(conn: &mut Connection) {
                 conn.deadline = Some(Instant::now() + HTTP_IO_TIMEOUT);
                 break;
             }
+            Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => {
+                // tungstenite queues an automatic Pong in its write buffer, but
+                // it is only written when EPOLLOUT is armed. Without this a
+                // keepalive Pong would wait for the next status fan-out (up to
+                // CONTROLLER_RECONCILE_INTERVAL) and the client could time out.
+                need_flush = true;
+                continue;
+            }
             Ok(_) => continue,
             Err(error) if is_would_block(&error) => break,
             Err(WsError::ConnectionClosed) | Err(WsError::AlreadyClosed) => {

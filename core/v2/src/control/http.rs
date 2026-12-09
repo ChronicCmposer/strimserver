@@ -202,13 +202,16 @@ pub fn parse_buffered(buffer: &[u8]) -> Result<Option<ParsedRequest>, RequestErr
             return Ok(None);
         }
     };
-    let content_length = content_length(&headers)?;
+    // Reject chunked framing before consulting `Content-Length`: a chunked
+    // request with a large/valid-looking length must be 400 (unsupported),
+    // not a misleading 413.
     if headers.iter().any(|(name, value)| {
         name.eq_ignore_ascii_case("transfer-encoding")
             && value.to_ascii_lowercase().contains("chunked")
     }) {
         return Err(RequestError::ChunkedUnsupported);
     }
+    let content_length = content_length(&headers)?;
     let body_end = header_len + content_length;
     if buffer.len() < body_end {
         return Ok(None);
@@ -229,13 +232,19 @@ pub fn parse_buffered(buffer: &[u8]) -> Result<Option<ParsedRequest>, RequestErr
 }
 
 fn content_length(headers: &[(String, String)]) -> Result<usize, RequestError> {
-    let Some(value) = headers
+    // Duplicate `Content-Length` headers make framing depend on header order
+    // (request-smuggling shape); reject any ambiguity instead of using the
+    // first value.
+    let mut values = headers
         .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .map(|(_, value)| value)
-    else {
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map(|(_, value)| value);
+    let Some(value) = values.next() else {
         return Ok(0);
     };
+    if values.next().is_some() {
+        return Err(RequestError::Malformed);
+    }
     let length: usize = value
         .trim()
         .parse()
