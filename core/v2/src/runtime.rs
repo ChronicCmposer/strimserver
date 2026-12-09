@@ -3672,7 +3672,12 @@
             let shutdown = ShutdownToken::new();
             let context = TaskCtx::new(MEDIA_TASK_NAME, shutdown.clone());
             let cancel = context.shutdown.shared_flag();
-            let (recording, peer, _captured) = tcp_recording_mux(&resources.video_encoder);
+            // Production `open_session` always configures both output streams;
+            // the audio-less software source still emits generated silence, so
+            // the recording mux must mirror that shape or the first silence
+            // packet is rejected as an unconfigured stream.
+            let (recording, peer, _captured) =
+                tcp_recording_av_mux(&resources.video_encoder, &resources.audio_encoder);
             let live_packets = Arc::new(AtomicUsize::new(0));
             let mux = AdoptionRecordingMux {
                 inner: recording,
