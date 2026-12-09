@@ -1186,6 +1186,12 @@ pub fn run_srt_listener_with_paths(
                         join,
                     }),
                     Err(error) => {
+                        // The reserved accept never became a probe: roll the
+                        // high-water mark back so an older healthy/rejected
+                        // publisher can be claimed again (D140). The closure
+                        // owned `worker_source`; the outer `source` is the same
+                        // handle.
+                        source.probe_failed(sequence);
                         log::warn!(target: "srt", "spawn live probe failed: {error}");
                     }
                 }

@@ -960,10 +960,13 @@
         /// return its report.  The outer wait is bounded as well (D18/EF5).
         pub fn shutdown(&mut self, stage_timeout: Duration) -> DrainReport {
             let _ = self.desired_tx.send(DesiredCommand::Shutdown);
-            let clock = BoundedJoin::with_budget(stage_timeout);
             // The outer wait is derived from the total budget plus one margin
-            // second, not from a second per-stage timeout.
+            // second, not from a second per-stage timeout. The join clock uses
+            // the same outer bound: starting it at `stage_timeout` would let
+            // the report wait consume the whole budget and leave the listener
+            // and SRT-session joins no time to run.
             let outer_bound = stage_timeout.saturating_add(Duration::from_secs(1));
+            let clock = BoundedJoin::with_budget(outer_bound);
             let mut report = match self.report.recv_timeout(outer_bound) {
                 Ok(report) => report,
                 Err(RecvTimeoutError::Timeout) => {
@@ -1090,7 +1093,7 @@
                         // stopped, publish the cause, and never restart.
                         desired = false;
                         restart_at = None;
-                        supervisor.set_actual_egress(ActualEgress::Stopped);
+                        settle_timer_expiry(&mut supervisor);
                         publish_actual_with_cause(
                             &event_tx,
                             &supervisor,
@@ -1168,7 +1171,7 @@
                         ) {
                             desired = false;
                             restart_at = None;
-                            supervisor.set_actual_egress(ActualEgress::Stopped);
+                            settle_timer_expiry(&mut supervisor);
                             publish_actual_with_cause(
                                 &event_tx,
                                 &supervisor,
@@ -1527,6 +1530,17 @@
         egress: ActualEgress,
     ) {
         publish_actual_with_cause(event_tx, supervisor, egress, None);
+    }
+
+    /// Commit a timer-expiry stop through the same desired-state path as an
+    /// operator stop.
+    ///
+    /// The supervisor owns the authoritative `desired` bit that
+    /// `publish_actual_with_cause` publishes; setting only the loop-local
+    /// mirror would leave `desired=true` in `/status` after a completed timer.
+    fn settle_timer_expiry(supervisor: &mut Supervisor) {
+        let _ = supervisor.apply_desired(DesiredCommand::StopEgress);
+        supervisor.set_actual_egress(ActualEgress::Stopped);
     }
 
     fn publish_actual_with_cause(
@@ -2052,11 +2066,12 @@
         };
 
         // A run that reached the deadline/stop reports why; a restartable
-        // error has no graceful cause.
-        let run_report = RunReport {
+        // error has no graceful cause. Publish the report now so a panic in
+        // the tail drain or trailer below cannot lose the media produced so
+        // far; `produced_ticks` is refreshed after the drain.
+        *report_out = RunReport {
             // The rebaser's output clock is the *end* of produced media, not
-            // the start PTS of the last submitted frame (off by one interval)
-            // and it includes tail-drained frames.
+            // the start PTS of the last submitted frame (off by one interval).
             produced_ticks: rebaser.next_video_out(),
             cause: match &result {
                 Ok(()) => Some(timer.cause()),
@@ -2103,6 +2118,12 @@
             log::warn!(target: "media", "graceful stop tail drain failed: {error}");
         }
 
+        // The graceful tail drains additional video frames, so re-read the
+        // output clock *after* it: the supervisor advances `media_time_offset`
+        // by this value, which must cover every produced frame to keep media
+        // time monotonic across restarts.
+        report_out.produced_ticks = rebaser.next_video_out();
+
         if let Err(error) = mux.write_trailer() {
             log::warn!(target: "media", "egress trailer failed: {error}");
         }
@@ -2124,10 +2145,8 @@
         );
         resources.metrics.set_rtmp_connected(false);
         log::info!(target: "media", "media pipeline stopped");
-        // Always publish the run report, even on a restartable error, so the
-        // supervisor advances `media_time_offset` by the media this run really
-        // produced (F1).
-        *report_out = run_report;
+        // The run report was published before the tail drain (and refreshed
+        // after it), so it survives even a panic in the trailer path (F1).
         result
     }
 
@@ -5874,6 +5893,28 @@
                 "discardcorrupt missing: {flags:#x}"
             );
             assert_ne!(flags & AVFMT_FLAG_GENPTS, 0, "genpts missing: {flags:#x}");
+        }
+    }
+
+    /// Timer-expiry desired-state projection (non-software build).
+    #[cfg(test)]
+    mod timer_expiry_desired_tests {
+        use super::*;
+
+        #[test]
+        fn settling_timer_expiry_clears_desired_and_reports_stopped() {
+            let mut supervisor =
+                Supervisor::new(Vec::<TaskSpec>::new()).expect("empty supervisor");
+            let _ = supervisor.apply_desired(DesiredCommand::StartEgress);
+            assert!(supervisor.egress_desired());
+
+            settle_timer_expiry(&mut supervisor);
+
+            assert!(
+                !supervisor.egress_desired(),
+                "timer expiry must commit desired=stopped so /status cannot lie"
+            );
+            assert_eq!(supervisor.actual_egress(), ActualEgress::Stopped);
         }
     }
 

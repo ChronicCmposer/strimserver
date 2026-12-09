@@ -108,6 +108,23 @@ impl fmt::Display for SupervisorHealth {
     }
 }
 
+/// Project the supervisor's authoritative state onto the public health domain.
+///
+/// Keeping this a total mapping (rather than testing only for `Failed` at the
+/// control seam) means a `Degraded`/`Starting` supervisor can never be reported
+/// as `ok`.
+impl From<crate::supervisor::task::SupervisorState> for SupervisorHealth {
+    fn from(state: crate::supervisor::task::SupervisorState) -> Self {
+        use crate::supervisor::task::SupervisorState;
+        match state {
+            SupervisorState::Starting => Self::Starting,
+            SupervisorState::Healthy => Self::Healthy,
+            SupervisorState::Degraded => Self::Degraded,
+            SupervisorState::Failed => Self::Failed,
+        }
+    }
+}
+
 /// `health.gpu` domain (design §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -355,4 +372,32 @@ fn json_escape(value: &str) -> String {
         }
     }
     escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::supervisor::task::SupervisorState;
+
+    #[test]
+    fn supervisor_state_maps_to_every_health_variant() {
+        // The control seam projects every authoritative supervisor state, not
+        // just `Failed`; a degraded/starting supervisor must never be `ok`.
+        assert_eq!(
+            SupervisorHealth::from(SupervisorState::Starting),
+            SupervisorHealth::Starting
+        );
+        assert_eq!(
+            SupervisorHealth::from(SupervisorState::Healthy),
+            SupervisorHealth::Healthy
+        );
+        assert_eq!(
+            SupervisorHealth::from(SupervisorState::Degraded),
+            SupervisorHealth::Degraded
+        );
+        assert_eq!(
+            SupervisorHealth::from(SupervisorState::Failed),
+            SupervisorHealth::Failed
+        );
+    }
 }

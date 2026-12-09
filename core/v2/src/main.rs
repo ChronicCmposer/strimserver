@@ -337,14 +337,28 @@ fn run_control_thread(
                     // The supervisor's own state is authoritative: a terminal
                     // exhaustion must project Failed, not the generic Degraded
                     // a restart event would leave behind.
-                    if actual.supervisor == SupervisorState::Failed {
-                        // No drain runs for exhaustion/spawn failure, so settle
-                        // the local desired/timer projection here as well.
-                        state.reconcile_terminal_stopped();
-                        forwarded_desired = None;
-                        publish_failed_health(&health, "supervisor failed");
-                    } else if actual.egress == ActualEgress::Running {
-                        publish_ready_health(&health);
+                    // Consume the supervisor's authoritative state for every
+                    // Actual event, not only terminal failure: a degraded or
+                    // starting supervisor must not be projected as `ok`.
+                    match actual.supervisor {
+                        SupervisorState::Failed => {
+                            // No drain runs for exhaustion/spawn failure, so
+                            // settle the local desired/timer projection here.
+                            state.reconcile_terminal_stopped();
+                            forwarded_desired = None;
+                            publish_failed_health(&health, "supervisor failed");
+                        }
+                        SupervisorState::Degraded => {
+                            publish_degraded_health(&health, "supervisor degraded");
+                        }
+                        SupervisorState::Starting => {
+                            set_supervisor_health(&health, SupervisorState::Starting);
+                        }
+                        SupervisorState::Healthy => {
+                            if actual.egress == ActualEgress::Running {
+                                publish_ready_health(&health);
+                            }
+                        }
                     }
                     publish_current(&mut state, &health, &metrics, &bus);
                 }
@@ -498,6 +512,14 @@ fn write_health(health: &RwLock<HealthSnapshot>, snapshot: HealthSnapshot) {
     *health
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = snapshot;
+}
+
+/// Update only the `health.supervisor` component, preserving status/reason.
+fn set_supervisor_health(health: &RwLock<HealthSnapshot>, state: SupervisorState) {
+    let mut snapshot = health
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    snapshot.supervisor = SupervisorHealth::from(state);
 }
 
 /// Every startup readiness gate passed (probes returned, control bound): this
