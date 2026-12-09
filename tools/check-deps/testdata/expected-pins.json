@@ -102,7 +102,7 @@
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "aspect_rules_js", "version": "3.6.1", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "aspect_rules_ts", "version": "3.10.1", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_nodejs", "version": "6.7.7", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "stackctl", "version": "0.3.0", "kind": "version", "tracked_now": true},
+    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "stackctl", "version": "0.3.1", "kind": "version", "tracked_now": true},
 
     {"source": "MODULE.bazel:single_version_override", "file": "MODULE.bazel", "name": "aspect_bazel_lib", "version": "2.22.5", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:single_version_override", "file": "MODULE.bazel", "name": "bazel_lib", "version": "3.8.0", "kind": "version", "tracked_now": true},

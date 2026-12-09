@@ -889,18 +889,21 @@ register_toolchains(
 )
 
 # --- stackctl (deploy pipeline migration, pilot) ---------------------------
-# Pinned to the annotated v0.3.0 tag (commit 62fea18) so every operator uses
+# Pinned to the annotated v0.3.1 tag (commit 169c92b) so every operator uses
 # the same deploy binary. The wrapper target //deploy/aws:stackctl resolves
 # @stackctl//core/cli/dispatch:stackctl from this pin.
-# v0.3.0 adds log collection on terminate: a new `logs` verb and the
-# declarative LOG_SOURCE_SPEC config key drive local-first, agentless SSH
-# collection of a bundle + manifest before the instance goes away.
-bazel_dep(name = "stackctl", version = "0.3.0")
+# v0.3.1 makes remote log collection shell-neutral: it base64/bootstraps the
+# collection path so it no longer depends on a specific login shell or quoting
+# conventions. It also carries v0.3.0's log collection on terminate: a new
+# `logs` verb and the declarative LOG_SOURCE_SPEC config key drive
+# local-first, agentless SSH collection of a bundle + manifest before the
+# instance goes away.
+bazel_dep(name = "stackctl", version = "0.3.1")
 
 git_override(
     module_name = "stackctl",
     # Public GitHub mirror; https is served, so Bazel's fetch needs no host
     # ssh key (the former git.cmposer.cc remote was ssh-only).
     remote = "https://github.com/ChronicCmposer/stackctl.git",
-    commit = "62fea18ca2aeda47002cf94cf3b046ad21b37fa9",
+    commit = "169c92b8a88b3eb57f7881ae3244e7d0c863fa82",
 )
