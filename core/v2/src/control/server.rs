@@ -28,6 +28,7 @@ use super::routes::{self, Resolution, Route};
 use super::state::StatusSnapshot;
 use super::ws::{self, close_frame, is_would_block, PrefixedStream};
 use super::{CommandResult, ControlContext, CONTROLLER_SHUTDOWN_TIMEOUT, HTTP_IO_TIMEOUT};
+use crate::supervisor::lifecycle::{BoundedJoin, DrainOutcome};
 
 /// Hard cap on concurrent control connections (documented constant, MAJ-15).
 pub const MAX_CONNECTIONS: usize = 64;
@@ -165,17 +166,15 @@ impl ControlServer {
             return;
         }
         self.wake.notify();
-        let deadline = Instant::now() + CONTROLLER_SHUTDOWN_TIMEOUT;
         if let Some(handle) = self.loop_handle.take() {
-            while !handle.is_finished() {
-                if Instant::now() >= deadline {
-                    log::warn!(target: "control", "epoll loop did not stop within the shutdown bound; detaching");
-                    drop(handle);
-                    return;
-                }
-                thread::sleep(Duration::from_millis(2));
+            let outcome = BoundedJoin::with_budget(CONTROLLER_SHUTDOWN_TIMEOUT)
+                .join_thread(handle);
+            if outcome != DrainOutcome::Joined {
+                log::warn!(
+                    target: "control",
+                    "epoll loop stop ended with {outcome:?}; detached at the shutdown bound"
+                );
             }
-            let _ = handle.join();
         }
     }
 }

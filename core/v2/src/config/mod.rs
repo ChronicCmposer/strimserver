@@ -78,6 +78,11 @@ const IGNORED_VARS: &[&str] = &[
     "NORMALIZED_MPEGTS_SOCKET",
     "MEDIAMTX_READ_TIMEOUT_DURATION",
     "EGRESS_TIMEOUT_FILE",
+    // Removed controller knobs: the server uses fixed documented bounds, so a
+    // deployment that still sets them must see a warning rather than silence.
+    "CONTROLLER_INFLIGHT_TIMEOUT",
+    "CONTROLLER_SHUTDOWN_TIMEOUT",
+    "WEBSOCKET_WRITE_TIMEOUT",
 ];
 
 /// `NORMALIZED_*` vars are validated for format, then ignored (`design §7.2`).
@@ -190,9 +195,6 @@ pub struct Config {
     pub controller_bind_addr: IpAddr,
     pub controller_auth_token: Option<String>,
     pub controller_reconcile_interval: Duration,
-    pub controller_inflight_timeout: Duration,
-    pub controller_shutdown_timeout: Duration,
-    pub websocket_write_timeout: Duration,
     pub controller_actions_buffer_size: u8,
 
     // --- Timer seed (§3.7 / §6.4) ---
@@ -249,9 +251,6 @@ impl Default for Config {
             controller_bind_addr: IpAddr::from([0, 0, 0, 0]),
             controller_auth_token: None,
             controller_reconcile_interval: Duration::from_secs(5),
-            controller_inflight_timeout: Duration::from_secs(30),
-            controller_shutdown_timeout: Duration::from_secs(30),
-            websocket_write_timeout: Duration::from_secs(5),
             controller_actions_buffer_size: 16,
             stream_target_duration: Duration::ZERO,
             stream_target_duration_secs: 0,
@@ -300,9 +299,6 @@ impl fmt::Debug for Config {
                 "controller_reconcile_interval",
                 &self.controller_reconcile_interval,
             )
-            .field("controller_inflight_timeout", &self.controller_inflight_timeout)
-            .field("controller_shutdown_timeout", &self.controller_shutdown_timeout)
-            .field("websocket_write_timeout", &self.websocket_write_timeout)
             .field(
                 "controller_actions_buffer_size",
                 &self.controller_actions_buffer_size,
@@ -649,24 +645,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         environment,
         "CONTROLLER_RECONCILE_INTERVAL",
         config.controller_reconcile_interval,
-        &mut errors,
-    );
-    config.controller_inflight_timeout = parse_duration(
-        environment,
-        "CONTROLLER_INFLIGHT_TIMEOUT",
-        config.controller_inflight_timeout,
-        &mut errors,
-    );
-    config.controller_shutdown_timeout = parse_duration(
-        environment,
-        "CONTROLLER_SHUTDOWN_TIMEOUT",
-        config.controller_shutdown_timeout,
-        &mut errors,
-    );
-    config.websocket_write_timeout = parse_duration(
-        environment,
-        "WEBSOCKET_WRITE_TIMEOUT",
-        config.websocket_write_timeout,
         &mut errors,
     );
     config.controller_actions_buffer_size = parse_num(
@@ -1049,24 +1027,6 @@ pub fn env_example() -> String {
             "Controller",
             Some("how often the reconcile ticker fires (Go duration)"),
             "CONTROLLER_RECONCILE_INTERVAL",
-            "5s",
-        ),
-        (
-            "Controller",
-            Some("per-op timeout for start/stop"),
-            "CONTROLLER_INFLIGHT_TIMEOUT",
-            "30s",
-        ),
-        (
-            "Controller",
-            Some("graceful HTTP shutdown budget"),
-            "CONTROLLER_SHUTDOWN_TIMEOUT",
-            "30s",
-        ),
-        (
-            "Controller",
-            Some("per-message write deadline on /subscribe"),
-            "WEBSOCKET_WRITE_TIMEOUT",
             "5s",
         ),
         (

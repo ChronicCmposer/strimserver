@@ -36,16 +36,6 @@ impl HealthStatus {
         }
     }
 
-    /// Parse a wire string; `unhealthy` is deliberately not accepted.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "starting" => Some(Self::Starting),
-            "ok" => Some(Self::Ok),
-            "degraded" => Some(Self::Degraded),
-            "failed" => Some(Self::Failed),
-            _ => None,
-        }
-    }
 }
 
 impl fmt::Display for HealthStatus {
@@ -83,20 +73,6 @@ impl HealthReason {
         }
     }
 
-    /// Parse a wire string back into the enum.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "starting" => Some(Self::Starting),
-            "control_not_listening" => Some(Self::ControlNotListening),
-            "gpu_init_failed" => Some(Self::GpuInitFailed),
-            "nvenc_init_failed" => Some(Self::NvencInitFailed),
-            "cuvid_init_failed" => Some(Self::CuvidInitFailed),
-            "srt_bind_failed" => Some(Self::SrtBindFailed),
-            "supervisor_failed" => Some(Self::SupervisorFailed),
-            "shutting_down" => Some(Self::ShuttingDown),
-            _ => None,
-        }
-    }
 }
 
 impl fmt::Display for HealthReason {
@@ -221,26 +197,6 @@ pub struct HealthSnapshot {
 }
 
 impl HealthSnapshot {
-    /// Build a snapshot from explicit component states.
-    pub fn new(
-        status: HealthStatus,
-        supervisor: SupervisorHealth,
-        gpu: GpuHealth,
-        srt: SrtHealth,
-        control: ControlHealth,
-        reason: Option<HealthReason>,
-    ) -> Self {
-        Self {
-            status,
-            supervisor,
-            gpu,
-            srt,
-            control,
-            reason,
-            detail: None,
-        }
-    }
-
     /// Initial state: nothing is ready, so `/healthz` is 503 `starting`.
     pub fn starting() -> Self {
         Self {
@@ -309,18 +265,6 @@ impl HealthSnapshot {
         }
     }
 
-    /// Attach or replace the redacted failure detail.
-    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(crate::logging::redact_error(&detail.into()));
-        self
-    }
-
-    /// Replace the reason.
-    pub fn with_reason(mut self, reason: HealthReason) -> Self {
-        self.reason = Some(reason);
-        self
-    }
-
     /// Replace all component states.
     pub fn with_components(
         mut self,
@@ -370,19 +314,6 @@ impl HealthSnapshot {
         )
     }
 
-    /// `/status.health` object: `{"status","supervisor","gpu","srt","control","reason"}`
-    /// (design §3.2). The detail string is not part of the status shape.
-    pub fn to_status_json(&self) -> String {
-        format!(
-            "{{\"status\":\"{}\",\"supervisor\":\"{}\",\"gpu\":\"{}\",\"srt\":\"{}\",\"control\":\"{}\",\"reason\":{}}}",
-            self.status.as_str(),
-            self.supervisor.as_str(),
-            self.gpu.as_str(),
-            self.srt.as_str(),
-            self.control.as_str(),
-            reason_json(self.reason),
-        )
-    }
 }
 
 impl Default for HealthSnapshot {

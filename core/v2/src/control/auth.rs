@@ -110,7 +110,9 @@ impl Auth {
             None => Ok(Self { token: None }),
             Some(text) if text.trim().is_empty() => Err(EmptyToken),
             Some(text) => Ok(Self {
-                token: Some(AuthToken::new(text)),
+                // Normalize once at the boundary: an env value with a trailing
+                // newline/space must compare equal to the trimmed header token.
+                token: Some(AuthToken::new(text.trim())),
             }),
         }
     }
@@ -177,9 +179,12 @@ impl Auth {
     }
 }
 
-/// Extract the raw `token` query parameter value. The caller may percent-decode
-/// it before calling [`Auth::check_ws`].
-pub fn query_token(query: Option<&str>) -> Option<&str> {
+/// Extract and percent-decode the `token` query parameter value.
+///
+/// `+` is treated as a space (form-encoding convention) and malformed `%`
+/// escapes are left verbatim rather than silently dropped, so a token that
+/// legitimately contains `%` still authenticates.
+pub fn query_token(query: Option<&str>) -> Option<String> {
     let query = query?;
     for pair in query.split('&') {
         let (key, value) = match pair.split_once('=') {
@@ -187,10 +192,52 @@ pub fn query_token(query: Option<&str>) -> Option<&str> {
             None => continue,
         };
         if key == "token" {
-            return Some(value);
+            return Some(percent_decode(value));
         }
     }
     None
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hi = hex_value(bytes[index + 1]);
+                let lo = hex_value(bytes[index + 2]);
+                match (hi, lo) {
+                    (Some(hi), Some(lo)) => {
+                        out.push(hi << 4 | lo);
+                        index += 3;
+                    }
+                    _ => {
+                        out.push(b'%');
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Constant-time equality over the full maximum length.

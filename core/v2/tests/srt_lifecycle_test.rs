@@ -13,7 +13,6 @@ use strimserver_v2::ffi::srt::{
     SRT_INVALID_SOCK, SRTO_LATENCY, SRTO_PASSPHRASE, SRTO_PBKEYLEN, SRTO_RCVTIMEO,
     SRTO_REUSEADDR, SRTO_SNDTIMEO, SRTO_STREAMID, SRTO_TRANSTYPE,
 };
-use strimserver_v2::media::demux::IngestMode;
 use strimserver_v2::media::ingest_srt::{
     classify_receive, classify_send, decide_accept, live_socket_options, stream_id_allowed,
     stream_id_allowed_c, AcceptDecision, IngressReadiness, IngestSession, ListenerConfig,
@@ -216,17 +215,13 @@ fn receive_and_send_results_classify_into_session_events() {
 
 #[test]
 fn ingress_session_walks_probe_ready_and_loss_states() {
-    let mut session = IngestSession::new(IngestMode::Discard);
-    assert_eq!(session.mode(), IngestMode::Discard);
+    let mut session = IngestSession::new();
     assert_eq!(
         session.readiness(),
         IngressReadiness::NotReady(NotReadyReason::NoPublisher)
     );
     assert!(!session.is_ready());
     assert!(!session.session_should_end());
-
-    session.set_mode(IngestMode::Pipeline);
-    assert!(session.mode().emits());
 
     let publisher = PublisherId(7);
     session.on_publisher_connected(publisher);
@@ -246,7 +241,7 @@ fn ingress_session_walks_probe_ready_and_loss_states() {
     assert_eq!(session.readiness().reason(), Some(NotReadyReason::ReadTimeout));
     assert!(session.session_should_end());
 
-    let mut codec = IngestSession::new(IngestMode::Pipeline);
+    let mut codec = IngestSession::new();
     codec.on_publisher_connected(PublisherId(8));
     codec.on_codec_rejected();
     assert_eq!(
@@ -259,7 +254,7 @@ fn ingress_session_walks_probe_ready_and_loss_states() {
 
 #[test]
 fn stream_id_rejection_does_not_clobber_an_active_publisher() {
-    let mut session = IngestSession::new(IngestMode::Pipeline);
+    let mut session = IngestSession::new();
     session.on_stream_id_rejected();
     assert_eq!(
         session.readiness().reason(),
@@ -278,14 +273,14 @@ fn stream_id_rejection_does_not_clobber_an_active_publisher() {
 
 #[test]
 fn cancellation_ends_the_session_between_bounded_waits() {
-    let mut session = IngestSession::new(IngestMode::Pipeline);
+    let mut session = IngestSession::new();
     session.on_publisher_connected(PublisherId(3));
     assert!(!session.is_cancelled());
     session.cancel();
     assert!(session.is_cancelled());
     assert!(session.session_should_end());
 
-    let mut replaced = IngestSession::new(IngestMode::Pipeline);
+    let mut replaced = IngestSession::new();
     replaced.on_publisher_connected(PublisherId(4));
     replaced.on_publisher_loss(NotReadyReason::Replaced);
     assert!(replaced.session_should_end());

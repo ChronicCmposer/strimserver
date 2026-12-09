@@ -30,6 +30,8 @@ use strimserver_v2::supervisor::{
     channels as supervisor_channels, ActualEgress, DesiredCommand, SupervisorChannels,
     SupervisorEvent, TaskEventKind,
 };
+use strimserver_v2::supervisor::SupervisorState;
+use strimserver_v2::supervisor::lifecycle::{BoundedJoin, DrainOutcome};
 use strimserver_v2::supervisor::task::StopCause;
 use strimserver_v2::{config, logging};
 
@@ -108,7 +110,12 @@ fn dispatch() -> Result<ExitCode, String> {
 
 fn run_check_env() -> Result<ExitCode, String> {
     match Config::load_from_env() {
-        Ok(_) => {
+        Ok(config) => {
+            // `--check-env` is a validation surface too: legacy/renamed
+            // variables must be visible here, not only at daemon startup.
+            for warning in &config.warnings {
+                eprintln!("warning: {warning}");
+            }
             println!("env OK");
             Ok(ExitCode::SUCCESS)
         }
@@ -226,33 +233,42 @@ fn run_daemon() -> Result<(), String> {
     // forever.
     let shutdown_bound = config.derived_shutdown_bound();
     let drain = media.shutdown(shutdown_bound);
-    if drain.timed_out.is_empty() {
-        log::info!(target: "control", "media drain complete (all stages joined)");
-    } else {
-        log::warn!(
-            target: "control",
-            "media drain completed with bounded timeouts: {:?}",
-            drain.timed_out
-        );
+    match drain.outcome {
+        DrainOutcome::Joined | DrainOutcome::NotRunning if drain.timed_out.is_empty() => {
+            log::info!(target: "control", "media drain complete (all stages joined)");
+        }
+        outcome => {
+            log::warn!(
+                target: "control",
+                "media drain ended with {outcome:?}; timed_out={:?} detached={:?}                  panicked={:?} disconnected={:?}",
+                drain.timed_out,
+                drain.detached,
+                drain.panicked,
+                drain.disconnected
+            );
+        }
     }
 
     server.shutdown();
     drop(server);
 
     // D18/EF5: the outer control-thread join is bounded by the same shutdown
-    // deadline; a stuck control thread is detached rather than waited on.
-    let control_joined = joins_within(&control_done_rx, shutdown_bound);
-    if control_joined {
-        let _ = control_thread.join();
-        log::info!(target: "control", "control thread joined within the shutdown bound");
-    } else {
-        log::warn!(
+    // budget. A stuck control thread is classified and detached, never waited
+    // on forever and never reported as a clean join.
+    let clock = BoundedJoin::with_budget(shutdown_bound);
+    match clock.join_thread(control_thread) {
+        DrainOutcome::Joined => {
+            log::info!(target: "control", "control thread joined within the shutdown bound")
+        }
+        other => log::warn!(
             target: "control",
-            "control thread did not stop within {}ms; detaching",
+            "control thread stop ended with {other:?}; detached at the {}ms bound",
             shutdown_bound.as_millis()
-        );
-        drop(control_thread);
+        ),
     }
+    // The bounded join consumes the completion receiver's sender lifetime; the
+    // receiver is kept so the channel closes with the thread.
+    drop(control_done_rx);
     Ok(())
 }
 
@@ -312,7 +328,22 @@ fn run_control_thread(
                         }
                         _ => state.set_egress_actual(actual.egress == ActualEgress::Running),
                     }
-                    if actual.egress == ActualEgress::Running {
+                    // The supervisor's desired bit is authoritative. Adopt it
+                    // so a terminal failure/spawn failure cannot leave
+                    // `desired=running, actual=stopped` in `/status`, and keep
+                    // the forwarded mirror in sync so a later start retries.
+                    state.set_egress_desired(actual.desired);
+                    forwarded_desired = Some(actual.desired);
+                    // The supervisor's own state is authoritative: a terminal
+                    // exhaustion must project Failed, not the generic Degraded
+                    // a restart event would leave behind.
+                    if actual.supervisor == SupervisorState::Failed {
+                        // No drain runs for exhaustion/spawn failure, so settle
+                        // the local desired/timer projection here as well.
+                        state.reconcile_terminal_stopped();
+                        forwarded_desired = None;
+                        publish_failed_health(&health, "supervisor failed");
+                    } else if actual.egress == ActualEgress::Running {
                         publish_ready_health(&health);
                     }
                     publish_current(&mut state, &health, &metrics, &bus);
@@ -338,7 +369,15 @@ fn run_control_thread(
                         TaskEventKind::Failed => {
                             metrics.set_task_state(event.name, "failed");
                             metrics.set_last_error_timestamp(event.name, SystemTime::now());
-                            publish_degraded_health(
+                            // A terminal failure must be visible on
+                            // `/status.lastError`, not only in health.
+                            state.set_last_error(event.error.clone());
+                            // Terminal failure: converge desired/timer and
+                            // forget the last forwarded value so a later start
+                            // is not suppressed by a stale local mirror.
+                            state.reconcile_terminal_stopped();
+                            forwarded_desired = None;
+                            publish_failed_health(
                                 &health,
                                 event
                                     .error
@@ -463,6 +502,17 @@ fn write_health(health: &RwLock<HealthSnapshot>, snapshot: HealthSnapshot) {
 
 /// Every startup readiness gate passed (probes returned, control bound): this
 /// is the only way `/healthz` becomes `200 ok\n` (D118).
+fn publish_failed_health(health: &RwLock<HealthSnapshot>, detail: impl Into<String>) {
+    let snapshot = HealthSnapshot::failed(HealthReason::SupervisorFailed, detail)
+        .with_components(
+            SupervisorHealth::Failed,
+            reported_gpu_health(),
+            SrtHealth::Listening,
+            ControlHealth::Listening,
+        );
+    write_health(health, snapshot);
+}
+
 fn publish_ready_health(health: &RwLock<HealthSnapshot>) {
     write_health(
         health,
@@ -488,10 +538,6 @@ fn publish_degraded_health(health: &RwLock<HealthSnapshot>, detail: impl Into<St
     write_health(health, snapshot);
 }
 
-/// Wait for `done`, returning `true` only if it arrived within `timeout`.
-fn joins_within(done: &Receiver<()>, timeout: Duration) -> bool {
-    done.recv_timeout(timeout).is_ok()
-}
 
 /// Load the process environment plus the bind-mounted env file, then apply the
 /// loaded `FFMPEG_LOG_LEVEL`.
@@ -501,6 +547,11 @@ fn joins_within(done: &Receiver<()>, timeout: Duration) -> bool {
 fn load_config_and_apply_logging() -> Result<Config, String> {
     let config = Config::load_from_env().map_err(|errors| errors.to_string())?;
     apply_config_logging(&config);
+    // Config parsing collects legacy/ignored-variable warnings; surface them
+    // now that the log backend is installed.
+    for warning in &config.warnings {
+        log::warn!(target: "config", "{warning}");
+    }
     Ok(config)
 }
 

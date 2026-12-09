@@ -290,7 +290,9 @@ fn write_line(level: log::Level, task: &str, message: &str) {
         log::Level::Debug => "debug",
         log::Level::Trace => "trace",
     };
-    let redacted = redact(message);
+    // Every log sink is an observable error/log surface: scrub the rtmp
+    // user/path component as well as installed secrets (design §9/§12.1).
+    let redacted = redact_error(message);
     let line = format!(
         "ts={} level={} task={} msg=\"{}\"\n",
         iso8601_utc(SystemTime::now()),

@@ -9,7 +9,6 @@
 //! `health` object. `timer.remainingSec` is computed by the control thread
 //! from the shared media clock and stored in the snapshot (R6).
 
-use std::sync::RwLock;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -226,6 +225,22 @@ impl ControllerState {
         self.egress_actual
     }
 
+    /// Adopt the supervisor's authoritative desired-egress bit.
+    ///
+    /// This is the reconciliation seam for terminal supervisor states: when the
+    /// supervisor stops wanting egress (fatal, exhaustion, spawn failure),
+    /// `/status` must not keep projecting the stale local intent.
+    pub fn set_egress_desired(&mut self, desired: bool) {
+        self.egress_desired = desired;
+    }
+
+    /// Terminal stop: desired becomes stopped and the timer is settled.
+    pub fn reconcile_terminal_stopped(&mut self) {
+        self.egress_desired = false;
+        self.timer.stop();
+        self.publish_timer_program(false);
+    }
+
     /// Publisher/validation event for `paths.ingress0` (design §3.2, §3.10).
     pub fn set_ingress0(&mut self, status: PathStatus) {
         self.paths.ingress0 = status;
@@ -373,13 +388,6 @@ impl ControllerState {
         }
     }
 
-    /// Publish the current snapshot to the shared reader slot.
-    pub fn publish_to(&self, shared: &RwLock<StatusSnapshot>) {
-        let mut slot = shared
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *slot = self.snapshot();
-    }
 }
 
 /// Redact a `lastError` value at the writer through the shared log redactor.
@@ -465,6 +473,36 @@ mod tests {
         assert!(!stored.contains(":pw@"));
         assert!(stored.contains("rtmp://host.test/REDACTED"));
         assert_eq!(state.snapshot().stages.single_stage_egress.restart_count, 0);
+    }
+
+    #[test]
+    fn terminal_reconcile_clears_desired_and_stops_the_timer() {
+        let mut state = ControllerState::new(Duration::from_secs(3_600));
+        state.start_egress(Some(60)).expect("start is valid");
+        assert!(state.egress_desired());
+        assert_eq!(state.snapshot().timer.state, TimerState::Armed);
+
+        state.reconcile_terminal_stopped();
+
+        assert!(!state.egress_desired());
+        assert_eq!(
+            state.snapshot().stages.single_stage_egress.desired,
+            StageState::Stopped
+        );
+        assert_eq!(state.snapshot().timer.state, TimerState::Idle);
+    }
+
+    #[test]
+    fn adopting_the_supervisor_desired_bit_overrides_stale_intent() {
+        let mut state = ControllerState::new(Duration::from_secs(3_600));
+        state.start_egress(Some(60)).expect("start is valid");
+        assert!(state.egress_desired());
+        state.set_egress_desired(false);
+        assert!(!state.egress_desired());
+        assert_eq!(
+            state.snapshot().stages.single_stage_egress.desired,
+            StageState::Stopped
+        );
     }
 
     #[test]

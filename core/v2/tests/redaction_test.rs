@@ -56,6 +56,19 @@ fn redactor_replaces_secrets_longest_first_and_folds_duplicates() {
 }
 
 #[test]
+fn redactor_debug_never_renders_installed_secrets() {
+    let mut redactor = Redactor::new();
+    redactor.add_secret(CANARY);
+    redactor.add_secret("another-secret-value");
+
+    let debug = format!("{redactor:?}");
+    assert!(debug.contains("Redactor"));
+    assert!(debug.contains("2 redacted"));
+    assert!(!debug.contains(CANARY));
+    assert!(!debug.contains("another-secret-value"));
+}
+
+#[test]
 fn redactor_error_path_scrubs_rtmp_userinfo_and_stream_path() {
     let redactor = Redactor::new();
 

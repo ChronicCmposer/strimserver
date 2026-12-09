@@ -77,7 +77,7 @@ rust_library(
     name = "v2_lib",
     srcs = glob(
         ["src/**/*.rs", "ffi/**/*.rs"],
-        exclude = ["src/main.rs", "src/main_tests.rs", "src/runtime.rs"],
+        exclude = ["src/main.rs", "src/main_tests.rs", "src/runtime.rs", "src/runtime/**"],
     ),
     crate_features = select({
         ":software": ["software"],
@@ -100,7 +100,7 @@ rust_library(
 # PID 1 entrypoint.
 rust_binary(
     name = "strimserver",
-    srcs = ["src/main.rs", "src/runtime.rs", "src/main_tests.rs"],
+    srcs = ["src/main.rs", "src/runtime.rs", "src/runtime/timer.rs", "src/runtime/media_run.rs", "src/main_tests.rs"],
     crate_features = select({
         ":software": ["software"],
         "//conditions:default": [],
@@ -378,7 +378,7 @@ rust_test(
 
 rust_test(
     name = "strimserver_main_test",
-    srcs = ["src/main.rs", "src/runtime.rs", "src/main_tests.rs"],
+    srcs = ["src/main.rs", "src/runtime.rs", "src/runtime/timer.rs", "src/runtime/media_run.rs", "src/main_tests.rs"],
     crate_root = "src/main.rs",
     # The offline clip is the real run-start seek fixture (D92 T4b); the test
     # only demuxes it and never decodes. The live loop TS is the real HEVC

@@ -7,8 +7,7 @@
 //!
 //! 1. every accepted publisher is opened off the accept thread and moved into
 //!    a per-session drain worker that reads and validates/discards its packets
-//!    in [`IngestMode::Discard`] until either the publisher ends or egress
-//!    claims the session;
+//!    until either the publisher ends or egress claims the session;
 //! 2. [`SessionSource::take`] requests the **same open demuxer** at a
 //!    packet boundary; a timed-out request is withdrawn, so the worker keeps
 //!    draining instead of parking the socket (D124);
@@ -37,9 +36,9 @@ use crate::control::state::{PathEvent, PathStatus};
 use crate::ffi::srt::{SrtAccept, SrtListener};
 use crate::media::av::InputDemuxer;
 use crate::media::demux::{
-    bounded_channels, select_streams, DemuxError, DemuxRouter, DemuxSource, DemuxedPacket,
-    IngestMode,
+    select_streams, DemuxError, DemuxRouter, DemuxSource, DemuxedPacket,
 };
+use crate::supervisor::lifecycle::{BoundedJoin, DrainOutcome};
 
 /// A source that can be read and discarded while egress is stopped.
 ///
@@ -511,7 +510,14 @@ impl<T: DrainSource> SessionSource<T> {
                 let mut source = source;
                 source.set_cancel(media_cancel);
                 if let Some(join) = join {
-                    let _ = join.join();
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let outcome = BoundedJoin::with_budget(remaining).join_thread(join);
+                    if outcome != DrainOutcome::Joined {
+                        log::warn!(
+                            target: "srt",
+                            "handoff worker join ended with {outcome:?}"
+                        );
+                    }
                 }
                 return Some((source, worker.sequence));
             }
@@ -590,7 +596,7 @@ impl<T: DrainSource> SessionSource<T> {
     /// Workers whose blocking read has not yet observed cancellation by the
     /// deadline are detached; the media task no longer owns their sources, so
     /// this cannot hang egress shutdown.
-    pub fn shutdown(&self, timeout: Duration) {
+    pub fn shutdown(&self, timeout: Duration) -> DrainOutcome {
         let workers = {
             let mut inner = self
                 .inner
@@ -612,7 +618,8 @@ impl<T: DrainSource> SessionSource<T> {
             worker.cancel.store(true, Ordering::Release);
         }
 
-        let deadline = Instant::now() + timeout;
+        let clock = BoundedJoin::with_budget(timeout);
+        let mut outcome = DrainOutcome::NotRunning;
         for worker in workers {
             let join = worker
                 .join
@@ -620,9 +627,16 @@ impl<T: DrainSource> SessionSource<T> {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take();
             if let Some(join) = join {
-                join_until(join, deadline);
+                let joined = clock.join_thread(join);
+                if joined != DrainOutcome::Joined {
+                    log::warn!(target: "srt", "drain worker shutdown ended with {joined:?}");
+                    outcome = joined;
+                } else if outcome == DrainOutcome::NotRunning {
+                    outcome = DrainOutcome::Joined;
+                }
             }
         }
+        outcome
     }
 
     /// Number of workers currently tracked (current plus not-yet-reaped).
@@ -890,15 +904,15 @@ impl<T: DrainSource> Drop for HandoffGuard<'_, T> {
 }
 
 /// The drain loop owns `source` until the publisher ends, cancellation, or a
-/// handoff request. It always reads whole demuxed packets and discards them
-/// through the production [`DemuxRouter`] in [`IngestMode::Discard`].
+/// handoff request. It reads whole demuxed packets and counts them through the
+/// production [`DemuxRouter`], which validates and drops in-thread without
+/// allocating a queue.
 fn drain_loop<T: DrainSource>(
     mut source: T,
     handoff: Arc<Mutex<Handoff<T>>>,
     cancel: Arc<AtomicBool>,
 ) {
-    let (channels, _receivers) = bounded_channels();
-    let mut router = DemuxRouter::new(IngestMode::Discard, channels);
+    let mut router = DemuxRouter::new();
 
     loop {
         // The handoff check runs before cancellation so a packet boundary that
@@ -949,17 +963,13 @@ fn is_finished<T>(worker: &Worker<T>) -> bool {
     }
 }
 
-fn join_until(join: JoinHandle<()>, deadline: Instant) {
-    while !join.is_finished() {
-        let now = Instant::now();
-        if now >= deadline {
-            // Detach: cancellation is already set, so the worker exits as soon
-            // as its bounded read returns.
-            return;
-        }
-        thread::sleep(Duration::from_millis(2).min(deadline - now));
+fn join_probe(join: JoinHandle<()>, clock: BoundedJoin) {
+    let outcome = clock.join_thread(join);
+    if outcome != DrainOutcome::Joined {
+        // Cancellation is already set; a stuck probe is detached by the
+        // bounded join so it cannot outlive shutdown.
+        log::warn!(target: "srt", "probe shutdown ended with {outcome:?}");
     }
-    let _ = join.join();
 }
 
 /// Observable probe counts so a test can prove the accept loop is probing on a
@@ -1206,9 +1216,9 @@ pub fn run_srt_listener_with_paths(
     for probe in &probes {
         probe.cancel.store(true, Ordering::Release);
     }
-    let deadline = Instant::now() + shutdown_timeout;
+    let clock = BoundedJoin::with_budget(shutdown_timeout);
     for probe in probes {
-        join_until(probe.join, deadline);
+        join_probe(probe.join, clock);
     }
 }
 

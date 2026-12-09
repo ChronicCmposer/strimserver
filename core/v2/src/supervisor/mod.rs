@@ -29,8 +29,9 @@ pub use backoff::{
     Backoff, BackoffOutcome, Jitter, BASE_DELAYS, HEALTHY_RESET, MAX_ATTEMPTS, MAX_DELAY, WINDOW,
 };
 pub use lifecycle::{
-    DrainCoordinator, DrainHooks, DrainReport, DrainStep, JoinOutcome, JoinRecord, JoinStage,
-    DEFAULT_DRAIN_TIMEOUT, LifecycleError, RegisteredTask, Supervisor, SupervisorAction,
+    BoundedJoin, DrainCoordinator, DrainHooks, DrainOutcome, DrainReport, DrainStep, JoinOutcome,
+    JoinRecord, JoinStage, DEFAULT_DRAIN_TIMEOUT, LifecycleError, RegisteredTask, Supervisor,
+    SupervisorAction,
 };
 pub use task::{
     ActualEgress, ActualState, DesiredCommand, FatalError, RestartClass, RestartableError,
@@ -153,6 +154,7 @@ mod tests {
         let channels = channels();
         let actual = ActualState {
             egress: ActualEgress::Running,
+            desired: true,
             supervisor: SupervisorState::Degraded,
             cause: None,
         };

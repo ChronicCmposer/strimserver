@@ -8,7 +8,9 @@
 //!
 //! All raw SRT calls stay here because `unsafe` is confined to `core/v2/ffi`.
 
+use core::cell::Cell;
 use core::ffi::c_int;
+use core::marker::PhantomData;
 use core::mem::size_of;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,6 +98,10 @@ pub enum SrtRead {
 pub struct SrtSession {
     socket: SRTSOCKET,
     epoll: c_int,
+    /// The libsrt handle is owned by one thread at a time. `Cell<()>` makes
+    /// the type structurally `!Sync` so a shared reference cannot be used to
+    /// call `recv` from two threads concurrently.
+    _not_sync: PhantomData<Cell<()>>,
 }
 
 impl SrtSession {
@@ -118,7 +124,11 @@ impl SrtSession {
             }
             return Err(SrtError::current("srt_epoll_add_usock"));
         }
-        Ok(Self { socket, epoll })
+        Ok(Self {
+            socket,
+            epoll,
+            _not_sync: PhantomData,
+        })
     }
 
     /// Receive one SRT message into `buf`, bounded by `SRTO_RCVTIMEO` and the
@@ -202,10 +212,6 @@ impl Drop for SrtSession {
     }
 }
 
-// SAFETY: the session owns its socket; moving it to the media thread transfers
-// the sole ownership (libsrt requires one owner thread at a time).
-unsafe impl Send for SrtSession {}
-
 /// Result of one listener poll.
 pub enum SrtAccept {
     /// A publisher passed the stream-ID gate.
@@ -217,9 +223,20 @@ pub enum SrtAccept {
 }
 
 /// A bound SRT listener.  Binding is the startup fail-fast step (CONTRACT §3).
+///
+/// The handle is deliberately `!Sync` (via `PhantomData<Cell<()>>`): libsrt
+/// requires one owning thread at a time, so sharing `&SrtListener` across
+/// threads must fail to compile.
+///
+/// ```compile_fail
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<strimserver_v2::ffi::srt::session::SrtListener>();
+/// ```
 pub struct SrtListener {
     socket: SRTSOCKET,
     epoll: c_int,
+    /// Same one-owner-thread rule as [`SrtSession`]: structurally `!Sync`.
+    _not_sync: PhantomData<Cell<()>>,
 }
 
 impl SrtListener {
@@ -291,7 +308,11 @@ impl SrtListener {
             return Err(error);
         }
 
-        Ok(Self { socket, epoll })
+        Ok(Self {
+            socket,
+            epoll,
+            _not_sync: PhantomData,
+        })
     }
 
     /// Poll up to one slice for a publisher.  A wrong/missing stream ID is

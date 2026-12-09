@@ -24,7 +24,6 @@ use crate::ffi::srt::consts::{
 };
 use crate::ffi::srt::SRT_SOCKOPT;
 
-use crate::media::demux::IngestMode;
 use crate::media::patpmt::ProbeError;
 
 /// Default SRT listen port (`STRIMSERVER_SRT_PORT`, §5.1).
@@ -444,33 +443,28 @@ impl IngressReadiness {
 /// State machine for one listener-owned `srt-ingest` session.
 ///
 /// The session is not a supervisor task: publisher loss returns it to the
-/// listener with no restart accounting (§4.2/§8.2). It starts in `Discard`
-/// when egress is stopped.
+/// listener with no restart accounting (§4.2/§8.2). Accepted packets are
+/// always validated and discarded by the owning drain thread.
 #[derive(Debug)]
 pub struct IngestSession {
-    mode: IngestMode,
     readiness: IngressReadiness,
     cancelled: bool,
     publisher: Option<PublisherId>,
 }
 
+impl Default for IngestSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl IngestSession {
-    pub fn new(mode: IngestMode) -> Self {
+    pub fn new() -> Self {
         Self {
-            mode,
             readiness: IngressReadiness::NotReady(NotReadyReason::NoPublisher),
             cancelled: false,
             publisher: None,
         }
-    }
-
-    pub fn mode(&self) -> IngestMode {
-        self.mode
-    }
-
-    /// Egress start/stop flips the mode without reconnecting (§4.2).
-    pub fn set_mode(&mut self, mode: IngestMode) {
-        self.mode = mode;
     }
 
     pub fn readiness(&self) -> IngressReadiness {

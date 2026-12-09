@@ -11,14 +11,14 @@
 //!   tagged `VideoFrame`/`AudioFrame`/`EncodedPacket` handles cross seams.
 //! * [`ingest_srt`] — SRT listener policy: socket options, the mandatory
 //!   stream-ID gate, override tracking, read classification, and session
-//!   readiness/mode state (§5.1, §4.2).
-//! * [`demux`] — HEVC codec gate, `-map 0:v:0`/`0:a:0` selection, packet
-//!   routing, and the `Discard`/`Pipeline` ingest modes (§5.2–§5.3).
+//!   readiness state (§5.1, §4.2).
+//! * [`demux`] — HEVC codec gate, `-map 0:v:0`/`0:a:0` selection, and
+//!   validate-and-discard packet counting (§5.2–§5.3).
 //! * [`patpmt`] — the PAT/PMT pre-parse and the 32 KiB AVIO tee/replay that
 //!   feeds the demuxer the same bytes libavformat will see (§5.2–§5.3).
 //! * [`rebase`] — monotonic 90 kHz output timestamps (§5.13).
-//! * [`decode`], [`filter`], [`encode_video`], [`encode_audio`], [`silence`],
-//!   [`mux_rtmp`], [`session_source`] — the remaining single-stage helpers.
+//! * [`decode`], [`filter`], [`encode_video`], [`silence`], [`mux_rtmp`],
+//!   [`session_source`] — the remaining single-stage helpers.
 //!
 //! `unsafe` is confined to `core/v2/ffi/**` and [`av`] per CONTRACT §1; every
 //! other module here is safe Rust over the safe wrappers.
@@ -29,7 +29,6 @@ pub mod rebase;
 pub mod decode;
 pub mod demux;
 pub mod dts_gen;
-pub mod encode_audio;
 pub mod encode_video;
 pub mod filter;
 pub mod ingest_srt;
@@ -43,8 +42,7 @@ pub mod video_ledger;
 
 pub use av::{AudioFrame, EncodedPacket, SourceId, StreamKind, VideoFrame};
 pub use demux::{
-    bounded_channels, select_streams, DemuxChannels, DemuxError, DemuxReceivers, DemuxRouter,
-    DemuxSource, DemuxStats, DemuxedPacket, IngestMode, PacketKind,
+    select_streams, DemuxError, DemuxRouter, DemuxSource, DemuxStats, DemuxedPacket, PacketKind,
 };
 pub use ingest_srt::{
     IngressReadiness, IngestSession, ListenerConfig, NotReadyReason, PublisherId,

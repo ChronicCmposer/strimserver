@@ -1,20 +1,15 @@
-//! MPEG-TS demux orchestration: stream selection, the codec gate, packet
-//! routing, and the `Discard`/`Pipeline` ingest modes (§5.2–§5.3, §4.2).
+//! MPEG-TS demux orchestration: stream selection, the codec gate, and
+//! validate-and-discard packet counting (§5.2–§5.3, §4.2).
 //!
 //! The concrete `AVFormatContext` lives in a safe `InputDemuxer` wrapper (the
 //! libav FFI owner). This module never touches a raw pointer: it receives
 //! already-owned [`Packet`] values from a [`DemuxSource`], applies the HEVC
-//! gate learned from `AVCodecParameters`, and either drops them (egress
-//! stopped) or pushes them onto the bounded demux queues (egress running).
-//!
-//! Bounded channels use `std::sync::mpsc::sync_channel(16)`: a full queue
-//! blocks the demuxer in `Pipeline` mode, which slows SRT reads and lets
-//! libsrt drop in its own latency buffer (§5.3/§5.14). In `Discard` mode the
-//! validated packet is dropped in-thread and never blocks.
+//! gate learned from `AVCodecParameters`, and drops every accepted packet
+//! in-thread. There is no per-stage queue and no `Pipeline` routing; the
+//! single media thread reads the demuxer directly.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 
 use core::ffi::c_int;
 
@@ -25,40 +20,8 @@ use crate::ffi::av::{
 use crate::media::av::Packet;
 use crate::media::patpmt::{ProbeError, ProgramInfo};
 
-/// Per-stream demux queue capacity (`thread_queue_size 16`, §4.4).
-pub const DEMUX_QUEUE_CAPACITY: usize = 16;
 /// Size of the custom AVIO read buffer (§5.2).
 pub const AVIO_BUFFER_BYTES: usize = 64 * 1024;
-
-/// How a live ingest session handles validated packets (§4.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IngestMode {
-    /// Egress is stopped: validate and drop, never enqueue, never block.
-    Discard,
-    /// Egress is running: push to the bounded demux queues (backpressure).
-    Pipeline,
-}
-
-impl IngestMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            IngestMode::Discard => "discard",
-            IngestMode::Pipeline => "pipeline",
-        }
-    }
-
-    /// True when packets should be forwarded to consumers.
-    pub fn emits(self) -> bool {
-        self == IngestMode::Pipeline
-    }
-}
-
-impl Default for IngestMode {
-    fn default() -> Self {
-        // Startup is always egress-stopped until the operator starts egress.
-        IngestMode::Discard
-    }
-}
 
 /// Which selected stream a packet belongs to. Packets from other elementary
 /// streams are classified as [`PacketKind::Other`] and dropped.
@@ -92,40 +55,10 @@ pub trait DemuxSource {
     fn next_packet(&mut self) -> Result<Option<DemuxedPacket>, DemuxError>;
 }
 
-/// Owning send half of the two demux queues.
-pub struct DemuxChannels {
-    pub video: SyncSender<Packet>,
-    pub audio: SyncSender<Packet>,
-}
-
-/// Receiving half handed to `live-decode` and the audio parser.
-pub struct DemuxReceivers {
-    pub video: Receiver<Packet>,
-    pub audio: Receiver<Packet>,
-}
-
-/// Create the bounded demux channels (§4.4: capacity 16 per stream).
-pub fn bounded_channels() -> (DemuxChannels, DemuxReceivers) {
-    let (video_tx, video_rx) = sync_channel(DEMUX_QUEUE_CAPACITY);
-    let (audio_tx, audio_rx) = sync_channel(DEMUX_QUEUE_CAPACITY);
-    (
-        DemuxChannels {
-            video: video_tx,
-            audio: audio_tx,
-        },
-        DemuxReceivers {
-            video: video_rx,
-            audio: audio_rx,
-        },
-    )
-}
-
 /// What happened to one packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DispatchOutcome {
-    /// Enqueued for a consumer (Pipeline mode).
-    Enqueued,
-    /// Validated then discarded (Discard mode, or an unselected stream).
+    /// Validated then discarded (or an unselected stream).
     Dropped,
 }
 
@@ -154,8 +87,6 @@ pub enum DemuxError {
     UnsupportedAudioCodec { codec_id: c_int },
     /// A libav read failed with this negative `AVERROR_*`/errno code.
     ReadFailed { code: c_int },
-    /// A consumer queue was closed (receiver dropped).
-    ConsumerGone,
 }
 
 impl DemuxError {
@@ -167,7 +98,7 @@ impl DemuxError {
             DemuxError::UnsupportedVideoCodec { .. }
             | DemuxError::UnsupportedAudioCodec { .. } => Some("codec"),
             DemuxError::NoVideoStream => Some("codec"),
-            DemuxError::ReadFailed { .. } | DemuxError::ConsumerGone => None,
+            DemuxError::ReadFailed { .. } => None,
         }
     }
 
@@ -185,7 +116,6 @@ impl DemuxError {
                 codec_name(*codec_id)
             ),
             DemuxError::ReadFailed { code } => format!("av_read_frame failed: {code}"),
-            DemuxError::ConsumerGone => "demux consumer queue closed".to_string(),
         }
     }
 }
@@ -322,70 +252,44 @@ pub fn codec_name(codec_id: c_int) -> String {
     }
 }
 
-/// Routes demuxed packets to the bounded consumer queues.
+/// Validates and counts demuxed packets; every packet is dropped in-thread.
 pub struct DemuxRouter {
-    mode: IngestMode,
-    channels: DemuxChannels,
     stats: DemuxStats,
 }
 
+impl Default for DemuxRouter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DemuxRouter {
-    pub fn new(mode: IngestMode, channels: DemuxChannels) -> Self {
+    pub fn new() -> Self {
         Self {
-            mode,
-            channels,
             stats: DemuxStats::default(),
         }
-    }
-
-    /// Flip between `Discard` and `Pipeline` without reconnecting the socket
-    /// (§4.2): egress start/stop calls this on the live session.
-    pub fn set_mode(&mut self, mode: IngestMode) {
-        self.mode = mode;
-    }
-
-    pub fn mode(&self) -> IngestMode {
-        self.mode
     }
 
     pub fn stats(&self) -> DemuxStats {
         self.stats
     }
 
-    /// Route one packet according to the current mode.
-    ///
-    /// In `Pipeline` mode this blocks when the consumer queue is full, applying
-    /// intentional backpressure. In `Discard` mode it never blocks.
+    /// Validate and count one packet. This never enqueues and never blocks.
     pub fn dispatch(&mut self, item: DemuxedPacket) -> Result<DispatchOutcome, DemuxError> {
         self.stats.packets = self.stats.packets.saturating_add(1);
-
-        if !self.mode.emits() {
-            self.stats.discarded_packets = self.stats.discarded_packets.saturating_add(1);
-            return Ok(DispatchOutcome::Dropped);
-        }
-
+        self.stats.discarded_packets = self.stats.discarded_packets.saturating_add(1);
         match item.kind {
             PacketKind::Video => {
-                self.channels
-                    .video
-                    .send(item.packet)
-                    .map_err(|_| DemuxError::ConsumerGone)?;
                 self.stats.video_packets = self.stats.video_packets.saturating_add(1);
-                Ok(DispatchOutcome::Enqueued)
             }
             PacketKind::Audio => {
-                self.channels
-                    .audio
-                    .send(item.packet)
-                    .map_err(|_| DemuxError::ConsumerGone)?;
                 self.stats.audio_packets = self.stats.audio_packets.saturating_add(1);
-                Ok(DispatchOutcome::Enqueued)
             }
             PacketKind::Other => {
                 self.stats.unselected_packets = self.stats.unselected_packets.saturating_add(1);
-                Ok(DispatchOutcome::Dropped)
             }
         }
+        Ok(DispatchOutcome::Dropped)
     }
 
     /// Drive `source` until cancellation or end of stream.

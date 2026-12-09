@@ -3,10 +3,9 @@
 //! This module owns the output side of the encoded pipeline:
 //!
 //! * build the ingest URL from the server, stream key and `BANDWIDTH_TEST`;
-//! * keep the two encoded mux queues and merge them by DTS;
-//! * own the reconnect/backoff state machine and the write-stall deadline;
-//! * never drop an encoded packet individually while a session is up, and
-//!   discard the whole backlog only when reconnecting (§5.10).
+//! * own the write-stall deadline that bounds every blocking write;
+//! * park a failed connection for the supervisor's restart policy instead of
+//!   dropping encoded packets individually (§5.10).
 //!
 //! The actual libav `AVFormatContext`/`AVIOContext` calls live behind the
 //! [`RtmpSession`] seam so this module contains no `unsafe` (CONTRACT §1).
@@ -22,12 +21,6 @@ use std::time::{Duration, Instant};
 
 use super::av::EncodedPacket;
 
-/// Initial reconnect delay (§5.10).
-pub const RECONNECT_INITIAL_MS: u64 = 1_000;
-/// Reconnect delay cap (§5.10).
-pub const RECONNECT_CAP_MS: u64 = 30_000;
-/// A connection held this long resets the backoff (§5.10).
-pub const RECONNECT_STABLE_MS: u64 = 30_000;
 /// Default `RTMP_WRITE_STALL_MS` (§5.10, §7).
 pub const DEFAULT_RTMP_WRITE_STALL_MS: u64 = 2_000;
 /// `BANDWIDTH_TEST` values accepted by the v1 shell (§5.9).
@@ -152,12 +145,11 @@ impl Default for FlvOptions {
     }
 }
 
-/// Runtime tuning for the mux/reconnect loop.
+/// Runtime tuning for the mux writer.
 #[derive(Clone, Copy, Debug)]
 pub struct MuxConfig {
     pub flv: FlvOptions,
     pub write_stall: Duration,
-    pub stable_after: Duration,
 }
 
 impl Default for MuxConfig {
@@ -165,7 +157,6 @@ impl Default for MuxConfig {
         Self {
             flv: FlvOptions::default(),
             write_stall: Duration::from_millis(DEFAULT_RTMP_WRITE_STALL_MS),
-            stable_after: Duration::from_millis(RECONNECT_STABLE_MS),
         }
     }
 }
@@ -279,48 +270,6 @@ impl WriteDeadline {
 }
 
 impl Default for WriteDeadline {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Jittered exponential reconnect backoff (§5.10).
-#[derive(Clone, Copy, Debug)]
-pub struct ReconnectBackoff {
-    next_ms: u64,
-    cap_ms: u64,
-}
-
-impl ReconnectBackoff {
-    pub fn new() -> Self {
-        Self {
-            next_ms: RECONNECT_INITIAL_MS,
-            cap_ms: RECONNECT_CAP_MS,
-        }
-    }
-
-    /// Return this attempt's delay and advance to the next doubling step.
-    /// `jitter` is a unit value in `[0.0, 1.0]`; the applied factor is
-    /// `0.5 + 0.5 * jitter`, i.e. `[0.5, 1.0]` (§5.10).
-    pub fn next_delay(&mut self, jitter: f64) -> Duration {
-        let base = self.next_ms;
-        self.next_ms = self.next_ms.saturating_mul(2).min(self.cap_ms);
-        let factor = 0.5 + 0.5 * jitter.clamp(0.0, 1.0);
-        let micros = (base as f64 * factor * 1_000.0).round() as u64;
-        Duration::from_micros(micros)
-    }
-
-    /// Reset after a connection has stayed up long enough (§5.10).
-    pub fn reset(&mut self) {
-        self.next_ms = RECONNECT_INITIAL_MS;
-    }
-
-    pub fn next_ms(&self) -> u64 {
-        self.next_ms
-    }
-}
-
-impl Default for ReconnectBackoff {
     fn default() -> Self {
         Self::new()
     }

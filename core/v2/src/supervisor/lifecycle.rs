@@ -2,9 +2,9 @@
 //! aggregate state, and the §4.7 shutdown/drain ordering.
 //!
 //! The registry and aggregate state are pure logic so they are exhaustively
-//! testable.  The shutdown drain is expressed over [`DrainHooks`]: a real
-//! implementation drives libav queues and thread joins, while a unit test
-//! implementation records the call order.  The ordering itself lives in
+//! testable.  The shutdown drain is expressed over [`DrainHooks`]: the real
+//! implementation drives the single media task's libav state and bounded
+//! thread joins, while a unit test implementation records the call order.  The ordering itself lives in
 //! [`DrainCoordinator::run`], not in the hooks, so no caller can reorder the
 //! EOS/drain/join sequence by accident.
 //!
@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::backoff::{Backoff, BackoffOutcome};
@@ -274,6 +275,10 @@ impl Supervisor {
                             Some(format!("restart window exhausted after {attempts} attempts"));
                         self.state = SupervisorState::Failed;
                         self.egress = ActualEgress::Stopped;
+                        // Exhaustion is terminal and there is no drain: the
+                        // supervisor no longer wants egress, so `/status` must
+                        // not keep showing `desired=running`.
+                        self.egress_desired = false;
                         self.convergence_suspended = true;
                         Ok(SupervisorAction::Exhausted {
                             name,
@@ -316,6 +321,17 @@ impl Supervisor {
     /// Record the actual egress stage observed after convergence.
     pub fn set_actual_egress(&mut self, egress: ActualEgress) {
         self.egress = egress;
+    }
+
+    /// Reconcile desired/actual after the media thread failed to spawn.
+    ///
+    /// A spawn failure is terminal for this attempt and there is no task to
+    /// drain, so desired must converge to stopped immediately.
+    pub fn note_spawn_failed(&mut self) {
+        self.egress_desired = false;
+        self.egress = ActualEgress::Stopped;
+        self.convergence_suspended = false;
+        self.desired_stopped_published = true;
     }
 
     /// Suspend normal desired-state convergence for the whole drain (§4.7.3).
@@ -397,8 +413,10 @@ pub enum JoinStage {
 }
 
 impl JoinStage {
-    /// The canonical join order: mux → encoder → filter → arbiter → decode →
-    /// srt-ingest → srt-listener.
+    /// The canonical join order for reporting. Production has one media
+    /// thread owning every stage; the labels keep the historical order stable
+    /// while the real join happens once (the mux slot) and the rest are
+    /// reported as already joined.
     pub const ORDER: [JoinStage; 8] = [
         JoinStage::Mux,
         JoinStage::EncodeVideo,
@@ -427,11 +445,109 @@ impl fmt::Display for JoinStage {
 }
 
 /// Result of one bounded join attempt.
+///
+/// `Joined` is the only outcome that certifies the thread terminated cleanly
+/// and was reaped. `Timeout` means the shared drain budget expired while the
+/// thread was still running (the handle is dropped, detaching it);
+/// `Detached` is an explicit abandonment after a forced unblock; `Panicked`
+/// and `Disconnected` distinguish a panic or a dead report channel from a
+/// clean drain; `NotRunning` means there was no thread to join.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum JoinOutcome {
+pub enum DrainOutcome {
     Joined,
-    TimedOut,
+    Timeout,
+    Disconnected,
+    Panicked,
+    Detached,
     NotRunning,
+}
+
+impl DrainOutcome {
+    /// True only for a clean, reaped join.
+    pub fn is_joined(self) -> bool {
+        matches!(self, Self::Joined)
+    }
+
+    /// True when the outcome proves the thread is no longer running.
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Joined | Self::Panicked | Self::Disconnected | Self::Detached | Self::NotRunning
+        )
+    }
+
+    /// Severity rank used to aggregate a drain report (higher wins).
+    fn severity(self) -> u8 {
+        match self {
+            Self::Joined => 0,
+            Self::NotRunning => 1,
+            Self::Timeout => 2,
+            Self::Detached => 3,
+            Self::Disconnected => 4,
+            Self::Panicked => 5,
+        }
+    }
+
+    fn merge(self, other: Self) -> Self {
+        // `NotRunning` is the report's empty sentinel, not a failure: a clean
+        // join must be able to replace it, and a later `NotRunning` stage must
+        // not downgrade an otherwise clean aggregate.
+        match (self, other) {
+            (Self::NotRunning, other) => other,
+            (this, Self::NotRunning) => this,
+            _ if other.severity() > self.severity() => other,
+            _ => self,
+        }
+    }
+}
+
+/// Compatibility alias: the old name is retained for call sites that describe
+/// the outcome of one join.
+pub type JoinOutcome = DrainOutcome;
+
+/// A deadline shared by every stage of one drain.
+///
+/// The budget is total, not per-stage: each stage receives only the time that
+/// remains, so a slow stage cannot multiply the configured bound across the
+/// eight canonical stages.
+#[derive(Debug, Clone, Copy)]
+pub struct BoundedJoin {
+    deadline: Instant,
+}
+
+impl BoundedJoin {
+    pub fn with_budget(budget: Duration) -> Self {
+        Self {
+            deadline: Instant::now() + budget,
+        }
+    }
+
+    /// Time left before the shared drain deadline.
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    pub fn expired(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    /// Join `handle` under this shared deadline, classifying the outcome.
+    ///
+    /// On expiry the handle is dropped (the thread is detached) and the
+    /// result is [`DrainOutcome::Timeout`]; it is never reported as joined.
+    pub fn join_thread(&self, handle: JoinHandle<()>) -> DrainOutcome {
+        while !handle.is_finished() {
+            let remaining = self.remaining();
+            if remaining.is_zero() {
+                return DrainOutcome::Timeout;
+            }
+            thread::sleep(Duration::from_millis(2).min(remaining));
+        }
+        match handle.join() {
+            Ok(()) => DrainOutcome::Joined,
+            Err(_) => DrainOutcome::Panicked,
+        }
+    }
 }
 
 /// One observable step of the drain, for ordering assertions.
@@ -451,19 +567,42 @@ pub enum DrainStep {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JoinRecord {
     pub stage: JoinStage,
-    pub outcome: JoinOutcome,
+    pub outcome: DrainOutcome,
     pub forced_retry: bool,
 }
 
 /// The drain's recorded outcome.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DrainReport {
     pub steps: Vec<DrainStep>,
     pub joins: Vec<JoinRecord>,
     /// Stages that timed out and were force-unblocked before the retry.
     pub timed_out: Vec<JoinStage>,
+    /// Stages explicitly detached after a forced unblock.
+    pub detached: Vec<JoinStage>,
+    /// Stages whose join reported a panic.
+    pub panicked: Vec<JoinStage>,
+    /// Stages whose report channel was disconnected.
+    pub disconnected: Vec<JoinStage>,
+    /// Aggregate outcome: never `Joined` unless every join was clean.
+    pub outcome: DrainOutcome,
     /// True only if `desired=stopped` was published after the drain.
     pub published_desired_stopped: bool,
+}
+
+impl Default for DrainReport {
+    fn default() -> Self {
+        Self {
+            steps: Vec::new(),
+            joins: Vec::new(),
+            timed_out: Vec::new(),
+            detached: Vec::new(),
+            panicked: Vec::new(),
+            disconnected: Vec::new(),
+            outcome: DrainOutcome::NotRunning,
+            published_desired_stopped: false,
+        }
+    }
 }
 
 impl DrainReport {
@@ -476,13 +615,14 @@ impl DrainReport {
 /// Operations the real supervisor performs during the §4.7 drain.
 ///
 /// Implementations must be non-blocking except for [`Self::join`], which is
-/// called with `timeout` and must return [`JoinOutcome::TimedOut`] at that
+/// called with `timeout` and must return [`DrainOutcome::Timeout`] at that
 /// bound rather than waiting forever (EF5).
 pub trait DrainHooks {
     /// Stop `live-decode` and `offline-source` so no new frames enter.
     fn stop_producers(&mut self);
-    /// Arbiter sends exactly one `PipelineCommand::Eos` to filter and each
-    /// encoder channel, then stops; it never calls libav on their contexts.
+    /// The owning producer sends exactly one end-of-stream to the filter and
+    /// each encoder, then stops; it never calls libav on another stage's
+    /// contexts.
     fn send_eos(&mut self);
     /// Filter drains its graphs and returns.
     fn drain_filter(&mut self);
@@ -493,22 +633,23 @@ pub trait DrainHooks {
     /// Publish `desired=stopped` only now, after the drain completed.
     fn publish_desired_stopped(&mut self);
     /// Bounded join of one stage.
-    fn join(&mut self, stage: JoinStage, timeout: Duration) -> JoinOutcome;
+    fn join(&mut self, stage: JoinStage, timeout: Duration) -> DrainOutcome;
     /// Close the stage's socket/fds to force a timed-out thread unblock.
     fn force_unblock(&mut self, stage: JoinStage);
 }
 
-/// Executes the fixed §4.7 ordering. The default timeout is
+/// Executes the fixed §4.7 ordering. The default budget is
 /// [`DEFAULT_DRAIN_TIMEOUT`].
 #[derive(Debug, Clone, Copy)]
 pub struct DrainCoordinator {
-    pub timeout: Duration,
+    /// Total budget shared by every stage of this drain.
+    pub budget: Duration,
 }
 
 impl Default for DrainCoordinator {
     fn default() -> Self {
         Self {
-            timeout: DEFAULT_DRAIN_TIMEOUT,
+            budget: DEFAULT_DRAIN_TIMEOUT,
         }
     }
 }
@@ -518,15 +659,17 @@ impl DrainCoordinator {
         Self::default()
     }
 
+    /// Construct with a **total** drain budget (not per join).
     pub fn with_timeout(timeout: Duration) -> Self {
-        Self { timeout }
+        Self { budget: timeout }
     }
 
     /// Run steps 4–7 of §4.7. `desired=stopped` is published after the drains
-    /// and before the joins; every join is bounded and retried once after a
-    /// forced unblock.
+    /// and before the joins; every join is bounded by the remaining total
+    /// budget and retried once after a forced unblock.
     pub fn run<H: DrainHooks + ?Sized>(&self, hooks: &mut H) -> DrainReport {
         let mut report = DrainReport::default();
+        let clock = BoundedJoin::with_budget(self.budget);
 
         report.steps.push(DrainStep::StopProducers);
         hooks.stop_producers();
@@ -550,8 +693,8 @@ impl DrainCoordinator {
 
         for stage in JoinStage::ORDER {
             report.steps.push(DrainStep::Join(stage));
-            let outcome = hooks.join(stage, self.timeout);
-            let forced_retry = outcome == JoinOutcome::TimedOut;
+            let outcome = hooks.join(stage, clock.remaining());
+            let forced_retry = outcome == DrainOutcome::Timeout;
             if forced_retry {
                 report.timed_out.push(stage);
                 report.steps.push(DrainStep::ForceUnblock(stage));
@@ -559,10 +702,17 @@ impl DrainCoordinator {
                 report.steps.push(DrainStep::Join(stage));
             }
             let final_outcome = if forced_retry {
-                hooks.join(stage, self.timeout)
+                hooks.join(stage, clock.remaining())
             } else {
                 outcome
             };
+            match final_outcome {
+                DrainOutcome::Panicked => report.panicked.push(stage),
+                DrainOutcome::Disconnected => report.disconnected.push(stage),
+                DrainOutcome::Detached => report.detached.push(stage),
+                _ => {}
+            }
+            report.outcome = report.outcome.merge(final_outcome);
             report.joins.push(JoinRecord {
                 stage,
                 outcome: final_outcome,
@@ -663,6 +813,23 @@ mod tests {
         assert_eq!(supervisor.state(), SupervisorState::Failed);
         assert!(!supervisor.is_shutting_down());
         assert_eq!(supervisor.actual_egress(), ActualEgress::Stopped);
+        assert!(
+            !supervisor.egress_desired(),
+            "exhaustion is terminal and must clear desired so /status cannot stay running"
+        );
+    }
+
+    #[test]
+    fn spawn_failure_reconciles_desired_to_stopped() {
+        let mut supervisor =
+            Supervisor::new(vec![spec("media", RestartClass::Restartable)]).unwrap();
+        supervisor.apply_desired(DesiredCommand::StartEgress);
+        assert!(supervisor.egress_desired());
+        supervisor.note_spawn_failed();
+        assert!(!supervisor.egress_desired());
+        assert_eq!(supervisor.actual_egress(), ActualEgress::Stopped);
+        assert!(supervisor.desired_stopped_published());
+        assert!(!supervisor.convergence_suspended());
     }
 
     #[test]
@@ -731,13 +898,13 @@ mod tests {
             self.steps.push(DrainStep::PublishDesiredStopped);
             self.published = true;
         }
-        fn join(&mut self, stage: JoinStage, _timeout: Duration) -> JoinOutcome {
+        fn join(&mut self, stage: JoinStage, _timeout: Duration) -> DrainOutcome {
             self.steps.push(DrainStep::Join(stage));
             self.joins.push(stage);
             if self.timeout_on == Some(stage) && !self.forced.contains(&stage) {
-                JoinOutcome::TimedOut
+                DrainOutcome::Timeout
             } else {
-                JoinOutcome::Joined
+                DrainOutcome::Joined
             }
         }
         fn force_unblock(&mut self, stage: JoinStage) {
@@ -791,7 +958,7 @@ mod tests {
             .find(|record| record.stage == JoinStage::Mux)
             .unwrap();
         assert!(mux_record.forced_retry);
-        assert_eq!(mux_record.outcome, JoinOutcome::Joined);
+        assert_eq!(mux_record.outcome, DrainOutcome::Joined);
         // Mux appears twice in the step log: initial timed-out join, then retry.
         let mux_joins = report
             .steps

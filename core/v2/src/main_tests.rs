@@ -63,6 +63,23 @@
     }
 
     #[test]
+    fn terminal_supervisor_failure_projects_failed_health_not_degraded() {
+        // Change 5: exhaustion must surface as Failed on /healthz and
+        // /status.health, not the generic Degraded used for backoff.
+        let health = RwLock::new(HealthSnapshot::starting());
+        publish_failed_health(&health, "supervisor exhausted");
+        let snapshot = health
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(
+            snapshot.status,
+            strimserver_v2::health::HealthStatus::Failed
+        );
+        assert_eq!(snapshot.supervisor, SupervisorHealth::Failed);
+    }
+
+    #[test]
     fn ef5_bounded_shutdown_reports_timeout_instead_of_blocking() {
         let (release_tx, release_rx) = crossbeam_channel::bounded::<()>(1);
         let (done_tx, done_rx) = crossbeam_channel::bounded::<()>(1);
@@ -93,16 +110,26 @@
 
     #[test]
     fn ef5_control_join_is_bounded_by_the_shutdown_deadline() {
-        // D18: the outer control-thread join now goes through `joins_within`,
-        // which must return at the deadline instead of blocking forever.
-        let (done_tx, done_rx) = crossbeam_channel::bounded::<()>(1);
+        // D18: the outer control-thread join goes through `BoundedJoin`, which
+        // must return at the deadline instead of blocking forever.
+        let handle = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(30)));
         let started = Instant::now();
-        assert!(!joins_within(&done_rx, Duration::from_millis(50)));
+        assert_eq!(
+            BoundedJoin::with_budget(Duration::from_millis(50)).join_thread(handle),
+            DrainOutcome::Timeout
+        );
         assert!(started.elapsed() >= Duration::from_millis(50));
         assert!(started.elapsed() < Duration::from_secs(2));
 
-        done_tx.send(()).expect("control completion receiver is live");
-        assert!(joins_within(&done_rx, Duration::from_secs(1)));
+        let (tx, rx) = crossbeam_channel::bounded::<()>(1);
+        let handle = std::thread::spawn(move || {
+            let _ = rx.recv();
+        });
+        tx.send(()).expect("control completion receiver is live");
+        assert_eq!(
+            BoundedJoin::with_budget(Duration::from_secs(1)).join_thread(handle),
+            DrainOutcome::Joined
+        );
     }
 
     fn stream_info(codec_id: i32, width: i32, height: i32, format: i32) -> StreamInfo {
@@ -466,6 +493,7 @@
         event_tx
             .send(SupervisorEvent::Actual(ActualState {
                 egress: ActualEgress::Running,
+                desired: true,
                 supervisor: SupervisorState::Healthy,
                 cause: None,
             }))

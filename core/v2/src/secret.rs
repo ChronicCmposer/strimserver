@@ -103,10 +103,31 @@ impl Drop for SecretString {
 /// backend, the libav log callback, and [`Redactor::redact_error`] all share
 /// one secret set. Individual secrets are inserted as bytes so the redactor
 /// never needs to copy a [`SecretString`] as a `String`.
-#[derive(Debug, Default)]
+///
+/// `Debug` is deliberately hand-written and reports only the number of
+/// installed secrets: deriving it would print the secret bytes.
+#[derive(Default)]
 pub struct Redactor {
     /// Longest-first so a secret that contains another is replaced whole.
     secrets: Vec<Vec<u8>>,
+}
+
+impl fmt::Debug for Redactor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Redactor")
+            .field("secrets", &format_args!("<{} redacted>", self.secrets.len()))
+            .finish()
+    }
+}
+
+impl Drop for Redactor {
+    fn drop(&mut self) {
+        // Erase every stored secret when the redactor is replaced (through
+        // `install_redactor`) or the process tears down.
+        for secret in &mut self.secrets {
+            secret.zeroize();
+        }
+    }
 }
 
 impl Redactor {

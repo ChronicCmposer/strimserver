@@ -10,7 +10,7 @@
 //! through `strimserver_v2` alone, plus the EF1 boundary check at the end.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,26 +33,12 @@ use strimserver_v2::health::{
 
 const IO_WAIT: Duration = Duration::from_secs(5);
 
-/// Write `raw` from a client, then run [`http::read_request`] on the server
-/// side. Both halves run on real loopback TCP sockets.
+/// Parse `raw` with the live incremental parser.
 fn read_over_tcp(raw: Vec<u8>) -> Result<http::ParsedRequest, RequestError> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind test listener");
-    let addr = listener.local_addr().expect("listener addr");
-
-    let writer = thread::spawn(move || {
-        if let Ok(mut stream) = TcpStream::connect(addr) {
-            let _ = stream.write_all(&raw);
-            let _ = stream.shutdown(Shutdown::Write);
-        }
-    });
-
-    let (mut stream, _) = listener.accept().expect("accept test client");
-    stream
-        .set_read_timeout(Some(IO_WAIT))
-        .expect("read timeout");
-    let parsed = http::read_request(&mut stream);
-    writer.join().expect("writer thread");
-    parsed
+    match http::parse_buffered(&raw)? {
+        Some(parsed) => Ok(parsed),
+        None => Err(RequestError::Malformed),
+    }
 }
 
 fn parsed(raw: Vec<u8>) -> http::ParsedRequest {
@@ -310,8 +296,41 @@ fn read_request_separates_414_uri_overflow_from_431_header_overflow() {
     assert_eq!(header_overflow.status(), 431);
     assert_eq!(header_overflow.body(), "request header fields too large\n");
 
-    let closed = request_error(Vec::new());
-    assert!(matches!(closed, RequestError::Malformed));
+    // An empty buffer is incomplete, not malformed: the live parser reports
+    // `Ok(None)` until a request arrives.
+    assert!(http::parse_buffered(&[]).expect("empty buffer parses").is_none());
+}
+
+#[test]
+fn parse_buffered_rejects_an_oversized_incomplete_header_as_414_431() {
+    // No CRLF at all: the request line itself has overrun the header budget.
+    let uri = http::parse_buffered(&vec![b'a'; MAX_HEADER_BYTES]).expect_err("must reject");
+    assert!(matches!(uri, RequestError::UriTooLong));
+    assert_eq!(uri.status(), 414);
+
+    // A complete request line followed by an unterminated header that fills
+    // the buffer: a header-field overflow, 431, not the body cap's 413.
+    let mut partial = b"GET /status HTTP/1.1\r\nX-Pad: ".to_vec();
+    partial.extend(std::iter::repeat(b'b').take(MAX_HEADER_BYTES));
+    let header = http::parse_buffered(&partial).expect_err("must reject");
+    assert!(matches!(header, RequestError::TooLargeHeaders));
+    assert_eq!(header.status(), 431);
+}
+
+#[test]
+fn auth_token_is_trimmed_at_the_boundary() {
+    // An env value with a trailing newline must not lock every client out.
+    let enabled = Auth::from_token(Some("sekret\n")).expect("non-blank token");
+    assert!(enabled.check_bearer(Some("Bearer sekret")).is_ok());
+    assert!(enabled.check_bearer(Some("Bearer sekret\n")).is_ok());
+}
+
+#[test]
+fn query_token_is_percent_decoded() {
+    assert_eq!(auth::query_token(Some("token=se%6bret")).as_deref(), Some("sekret"));
+    assert_eq!(auth::query_token(Some("token=a+b")).as_deref(), Some("a b"));
+    assert_eq!(auth::query_token(Some("other=1&token=x%2Fy")).as_deref(), Some("x/y"));
+    assert_eq!(auth::query_token(Some("token=100%")), Some("100%".to_owned()));
 }
 
 #[test]

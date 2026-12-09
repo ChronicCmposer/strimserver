@@ -496,6 +496,11 @@ impl Encoder {
     /// lifecycle; use [`Encoder::reset_video_dts`] for a deliberate true-clock
     /// restart.
     pub fn flush(&mut self) {
+        // A wrapper that was never opened has no codec state to flush; calling
+        // into libav here would be a use of an unopened context.
+        if !self.opened {
+            return;
+        }
         // SAFETY: `self.ctx` is live and owned by this wrapper.
         unsafe { avcodec_flush_buffers(self.ctx.as_ptr()) };
     }
@@ -575,6 +580,11 @@ impl Encoder {
     /// left untouched; the run-start ledger reset then drops any packet with a
     /// previous run's PTS as a second line of defense.
     pub fn discard_pending(&mut self) {
+        // Never drive an unopened codec: `avcodec_send_frame(NULL)` on a
+        // context that was not successfully opened is undefined.
+        if !self.opened {
+            return;
+        }
         if !self.advertises_encoder_flush() {
             return;
         }

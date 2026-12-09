@@ -5,7 +5,7 @@
 //! `MuxWriter` harness was retired with MAJ-06).
 
 use strimserver_v2::control::{
-    COMMAND_TIMEOUT, CONTROLLER_SHUTDOWN_TIMEOUT, HTTP_IO_TIMEOUT, WEBSOCKET_POLL_INTERVAL,
+    COMMAND_TIMEOUT, CONTROLLER_SHUTDOWN_TIMEOUT, HTTP_IO_TIMEOUT,
 };
 use strimserver_v2::media::ingest_srt::{RECV_TIMEOUT_MS, SEND_TIMEOUT_MS};
 use strimserver_v2::media::mux_rtmp::MuxConfig;
@@ -16,7 +16,6 @@ fn control_and_srt_waits_are_bounded() {
         ("COMMAND_TIMEOUT", COMMAND_TIMEOUT),
         ("HTTP_IO_TIMEOUT", HTTP_IO_TIMEOUT),
         ("CONTROLLER_SHUTDOWN_TIMEOUT", CONTROLLER_SHUTDOWN_TIMEOUT),
-        ("WEBSOCKET_POLL_INTERVAL", WEBSOCKET_POLL_INTERVAL),
     ] {
         assert!(!value.is_zero(), "{name} must be a named nonzero bound");
     }

@@ -9,7 +9,7 @@ use core::ffi::{c_char, c_int, c_void};
 use core::ptr::NonNull;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::ffi::srt::{SrtRead, SrtSession};
@@ -56,7 +56,7 @@ struct DemuxDeadline {
     /// Cancellation flag observed during a blocking open/probe (D122). The
     /// generic URL path leaves this `None`; the SRT probe shares the listener's
     /// per-session flag so shutdown aborts an in-flight probe promptly.
-    cancelled: Option<Arc<AtomicBool>>,
+    cancelled: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl DemuxDeadline {
@@ -64,7 +64,7 @@ impl DemuxDeadline {
         Self {
             deadline_us: AtomicI64::new(DISARMED_US),
             aborted: AtomicBool::new(false),
-            cancelled: None,
+            cancelled: Mutex::new(None),
         }
     }
 
@@ -72,8 +72,18 @@ impl DemuxDeadline {
         Self {
             deadline_us: AtomicI64::new(DISARMED_US),
             aborted: AtomicBool::new(false),
-            cancelled: Some(cancelled),
+            cancelled: Mutex::new(Some(cancelled)),
         }
+    }
+
+    /// Point the interrupt callback at the current cancellation flag.  The
+    /// slot is interior-mutable so `set_cancelled` can rebind it while the
+    /// callback holds only a shared reference (D120).
+    fn set_cancelled(&self, cancelled: Arc<AtomicBool>) {
+        *self
+            .cancelled
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cancelled);
     }
 
     fn arm(&self, timeout: Duration) {
@@ -88,7 +98,11 @@ impl DemuxDeadline {
     }
 
     fn expired(&self) -> bool {
-        if let Some(cancelled) = &self.cancelled {
+        let cancelled = self
+            .cancelled
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cancelled) = cancelled.as_ref() {
             if cancelled.load(Ordering::Acquire) {
                 self.aborted.store(true, Ordering::Release);
                 return true;
@@ -660,6 +674,7 @@ impl InputDemuxer {
     /// task's own cancellation flag (D120). This only rewrites the shared flag
     /// pointer; the SRT socket and libav demuxer state are untouched.
     pub fn set_cancelled(&mut self, cancelled: Arc<AtomicBool>) {
+        self.deadline.set_cancelled(cancelled.clone());
         if let Some(io) = self._srt_io.as_mut() {
             io.cancelled = cancelled;
         }
@@ -906,6 +921,17 @@ mod tests {
         assert!(deadline.expired());
         deadline.disarm();
         assert_eq!(deadline.interrupt(), 0, "disarmed deadline must continue");
+    }
+
+    #[test]
+    fn set_cancelled_rebinds_the_interrupt_callback_flag() {
+        use std::sync::Arc;
+        let deadline = DemuxDeadline::with_cancel(Arc::new(AtomicBool::new(false)));
+        assert_eq!(deadline.interrupt(), 0, "not cancelled yet");
+        // Rebinding the slot must be observed by the callback that holds only
+        // `&DemuxDeadline` (the interrupt path).
+        deadline.set_cancelled(Arc::new(AtomicBool::new(true)));
+        assert_eq!(deadline.interrupt(), 1, "rebound cancellation must abort");
     }
 
     #[test]

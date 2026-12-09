@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use strimserver_v2::supervisor::lifecycle::{
-    DrainCoordinator, DrainHooks, DrainStep, JoinOutcome, JoinStage, Supervisor,
+    BoundedJoin, DrainCoordinator, DrainHooks, DrainOutcome, DrainStep, JoinStage, Supervisor,
 };
 use strimserver_v2::supervisor::task::{
     ActualEgress, DesiredCommand, RestartClass, TaskSpec, ShutdownToken,
@@ -21,6 +21,7 @@ struct RecordingHooks {
     timeouts: Vec<Duration>,
     timeout_on: Option<JoinStage>,
     forced: Vec<JoinStage>,
+    detach_after_force: bool,
     published: bool,
 }
 
@@ -44,14 +45,16 @@ impl DrainHooks for RecordingHooks {
         self.steps.push(DrainStep::PublishDesiredStopped);
         self.published = true;
     }
-    fn join(&mut self, stage: JoinStage, timeout: Duration) -> JoinOutcome {
+    fn join(&mut self, stage: JoinStage, timeout: Duration) -> DrainOutcome {
         self.steps.push(DrainStep::Join(stage));
         self.joins.push(stage);
         self.timeouts.push(timeout);
         if self.timeout_on == Some(stage) && !self.forced.contains(&stage) {
-            JoinOutcome::TimedOut
+            DrainOutcome::Timeout
+        } else if self.detach_after_force && self.forced.contains(&stage) {
+            DrainOutcome::Detached
         } else {
-            JoinOutcome::Joined
+            DrainOutcome::Joined
         }
     }
     fn force_unblock(&mut self, stage: JoinStage) {
@@ -98,6 +101,11 @@ fn shutdown_orders_eos_drain_publish_and_canonical_joins() {
             .collect::<Vec<_>>(),
         JoinStage::ORDER.to_vec()
     );
+    assert_eq!(
+        report.outcome,
+        DrainOutcome::Joined,
+        "a drain whose every join reaped cleanly must aggregate as Joined"
+    );
 }
 
 #[test]
@@ -112,8 +120,17 @@ fn every_join_is_bounded_and_a_timeout_is_forced_then_retried_once() {
     assert_eq!(report.timed_out, vec![JoinStage::Mux]);
     assert_eq!(hooks.timeouts.len(), JoinStage::ORDER.len() + 1);
     assert!(
-        hooks.timeouts.iter().all(|timeout| *timeout == bound),
-        "a shutdown join was not bounded by the configured timeout"
+        hooks.timeouts.iter().all(|timeout| *timeout <= bound),
+        "a shutdown join exceeded the shared drain budget"
+    );
+    let first = hooks.timeouts.first().copied().expect("first join bound");
+    assert!(
+        first <= bound && first > bound - Duration::from_millis(5),
+        "the first join must receive (approximately) the full budget, got {first:?}"
+    );
+    assert!(
+        hooks.timeouts[1] < first,
+        "the retry must receive only the budget left, not a fresh per-stage timeout"
     );
 
     let mux = report
@@ -122,7 +139,7 @@ fn every_join_is_bounded_and_a_timeout_is_forced_then_retried_once() {
         .find(|record| record.stage == JoinStage::Mux)
         .expect("mux join recorded");
     assert!(mux.forced_retry);
-    assert_eq!(mux.outcome, JoinOutcome::Joined);
+    assert_eq!(mux.outcome, DrainOutcome::Joined);
     assert_eq!(
         report
             .steps
@@ -141,7 +158,52 @@ fn every_join_is_bounded_and_a_timeout_is_forced_then_retried_once() {
         1
     );
 
-    assert!(DrainCoordinator::default().timeout > Duration::ZERO);
+    assert!(DrainCoordinator::default().budget > Duration::ZERO);
+}
+
+#[test]
+fn force_detached_stage_is_never_reported_as_joined() {
+    let mut hooks = RecordingHooks {
+        timeout_on: Some(JoinStage::Mux),
+        detach_after_force: true,
+        ..RecordingHooks::default()
+    };
+    let report = DrainCoordinator::with_timeout(Duration::from_millis(25)).run(&mut hooks);
+
+    let mux = report
+        .joins
+        .iter()
+        .find(|record| record.stage == JoinStage::Mux)
+        .expect("mux join recorded");
+    assert!(mux.forced_retry);
+    assert_eq!(mux.outcome, DrainOutcome::Detached);
+    assert_eq!(report.detached, vec![JoinStage::Mux]);
+    assert_ne!(report.outcome, DrainOutcome::Joined);
+    assert_eq!(report.outcome, DrainOutcome::Detached);
+}
+
+#[test]
+fn bounded_join_classifies_joined_panic_and_timeout() {
+    let joined = std::thread::spawn(|| {});
+    assert_eq!(
+        BoundedJoin::with_budget(Duration::from_secs(1)).join_thread(joined),
+        DrainOutcome::Joined
+    );
+
+    let panicked = std::thread::spawn(|| panic!("boom"));
+    assert_eq!(
+        BoundedJoin::with_budget(Duration::from_secs(1)).join_thread(panicked),
+        DrainOutcome::Panicked
+    );
+
+    let stuck = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(30)));
+    let started = std::time::Instant::now();
+    assert_eq!(
+        BoundedJoin::with_budget(Duration::from_millis(30)).join_thread(stuck),
+        DrainOutcome::Timeout
+    );
+    assert!(started.elapsed() >= Duration::from_millis(30));
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 #[test]

@@ -116,6 +116,10 @@ pub enum StopCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ActualState {
     pub egress: ActualEgress,
+    /// The supervisor's own desired-egress bit. Control reconciles its
+    /// `desired` projection from this authoritative value so a terminal
+    /// failure can never leave `/status` showing `desired=running`.
+    pub desired: bool,
     pub supervisor: SupervisorState,
     /// The terminal cause when `egress` just became `Stopped`; `None` for a
     /// plain running/stopped transition.
@@ -126,6 +130,7 @@ impl Default for ActualState {
     fn default() -> Self {
         Self {
             egress: ActualEgress::Stopped,
+            desired: false,
             supervisor: SupervisorState::Starting,
             cause: None,
         }

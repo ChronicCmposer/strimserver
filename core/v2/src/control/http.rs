@@ -9,7 +9,7 @@
 //! cannot fit the 32 KiB header buffer is 414; any other header overflow is
 //! 431.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::TcpStream;
 
 use crate::control::auth;
@@ -172,79 +172,6 @@ fn parse_header(buffer: &[u8]) -> HeaderParse {
     }
 }
 
-/// Read exactly one request from `stream`, bounded by the caller's timeouts.
-pub fn read_request(stream: &mut TcpStream) -> Result<ParsedRequest, RequestError> {
-    let mut buffer = Vec::with_capacity(1024);
-    let mut scratch = [0u8; 8192];
-    let (method, target, headers, header_len) = loop {
-        match parse_header(&buffer) {
-            HeaderParse::Complete {
-                len,
-                method,
-                target,
-                headers,
-            } => {
-                if len > MAX_HEADER_BYTES {
-                    return Err(classify_header_overflow(&buffer[..len]));
-                }
-                break (method, target, headers, len);
-            }
-            HeaderParse::TooManyHeaders => return Err(RequestError::TooLargeHeaders),
-            HeaderParse::Malformed => return Err(RequestError::Malformed),
-            HeaderParse::Partial => {}
-        }
-        if buffer.len() >= MAX_HEADER_BYTES {
-            return Err(classify_header_overflow(&buffer));
-        }
-        let read = stream.read(&mut scratch)?;
-        if read == 0 {
-            return Err(RequestError::Malformed);
-        }
-        buffer.extend_from_slice(&scratch[..read]);
-    };
-
-    let mut leftover = buffer[header_len..].to_vec();
-    let mut replay = buffer[..header_len].to_vec();
-    let content_length = content_length(&headers)?;
-    if headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("transfer-encoding")
-            && value.to_ascii_lowercase().contains("chunked")
-    }) {
-        return Err(RequestError::ChunkedUnsupported);
-    }
-
-    let body = if content_length == 0 {
-        Vec::new()
-    } else if leftover.len() >= content_length {
-        let body = leftover[..content_length].to_vec();
-        leftover.drain(..content_length);
-        body
-    } else {
-        let mut body = std::mem::take(&mut leftover);
-        let missing = content_length - body.len();
-        let mut rest = Vec::with_capacity(missing);
-        let mut limited = std::io::Read::take(&mut *stream, missing as u64);
-        limited.read_to_end(&mut rest)?;
-        if rest.len() != missing {
-            return Err(RequestError::Malformed);
-        }
-        body.extend_from_slice(&rest);
-        body
-    };
-    replay.extend_from_slice(&body);
-
-    Ok(ParsedRequest {
-        request: Request {
-            method,
-            target,
-            headers,
-            body,
-        },
-        leftover,
-        replay,
-    })
-}
-
 /// Incrementally parse a buffered request without blocking.
 ///
 /// Returns `Ok(None)` when more bytes are needed, `Ok(Some(request))` once the
@@ -265,7 +192,15 @@ pub fn parse_buffered(buffer: &[u8]) -> Result<Option<ParsedRequest>, RequestErr
         }
         HeaderParse::TooManyHeaders => return Err(RequestError::TooLargeHeaders),
         HeaderParse::Malformed => return Err(RequestError::Malformed),
-        HeaderParse::Partial => return Ok(None),
+        HeaderParse::Partial => {
+            // A partial request that already fills the header buffer can never
+            // complete: classify it as 414/431 here instead of letting the
+            // caller's header+body cap turn it into a misleading 413.
+            if buffer.len() >= MAX_HEADER_BYTES {
+                return Err(classify_header_overflow(buffer));
+            }
+            return Ok(None);
+        }
     };
     let content_length = content_length(&headers)?;
     if headers.iter().any(|(name, value)| {
@@ -425,7 +360,7 @@ pub(crate) fn authorize(
         let authorization = request.header("authorization");
         return context
             .auth
-            .check_ws(query, &offered, authorization)
+            .check_ws(query.as_deref(), &offered, authorization)
             .map(|decision| AuthOutcome::Allowed {
                 selected_subprotocol: decision.selected_subprotocol,
             })

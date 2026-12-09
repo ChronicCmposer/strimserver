@@ -25,29 +25,30 @@ pub mod ws;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use crossbeam_channel::{
-    bounded, Receiver, RecvTimeoutError, SendTimeoutError, Sender, TrySendError,
-};
+use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 
 use crate::ffi::epoll::EventFd;
 use crate::health as runtime_health;
 
 use self::state::{ControllerState, StatusSnapshot};
-use self::timer::{TimerError, TimerState};
+use self::timer::TimerError;
 
 /// How long an HTTP connection thread waits for the control thread to accept
 /// and apply one command (design §4.4: producer blocks briefly).
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Bound on every blocking HTTP/WS read and write (EF5).
+///
+/// This is the single source of truth: the former `CONTROLLER_INFLIGHT_TIMEOUT`
+/// and `WEBSOCKET_WRITE_TIMEOUT` env knobs were removed rather than kept as
+/// fields that the server ignored.
 pub const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Bound on the whole control-server shutdown join (design §4.7).
+///
+/// The former `CONTROLLER_SHUTDOWN_TIMEOUT` env knob was removed; this constant
+/// is now the only shutdown budget.
 pub const CONTROLLER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// WebSocket read poll interval: a bounded wait so queued snapshots are
-/// flushed promptly while still answering client ping/close frames.
-pub const WEBSOCKET_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A command refused by the control core, carrying the HTTP mapping inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,37 +182,6 @@ impl ControlHandle {
         Self { commands, bus }
     }
 
-    /// Submit one action and wait for the control thread's reply, bounded by
-    /// [`COMMAND_TIMEOUT`].
-    pub fn execute(&self, action: ControlAction) -> CommandResult {
-        let (reply, answer) = bounded(1);
-        match self
-            .commands
-            .send_timeout(ControlCommand::Apply { action, reply }, COMMAND_TIMEOUT)
-        {
-            Ok(()) => {}
-            Err(SendTimeoutError::Timeout(_)) => {
-                return Err(CommandError::Internal(
-                    "control command timed out".to_owned(),
-                ))
-            }
-            Err(SendTimeoutError::Disconnected(_)) => {
-                return Err(CommandError::Internal(
-                    "control thread unavailable".to_owned(),
-                ))
-            }
-        }
-        match answer.recv_timeout(COMMAND_TIMEOUT) {
-            Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => Err(CommandError::Internal(
-                "control reply timed out".to_owned(),
-            )),
-            Err(RecvTimeoutError::Disconnected) => Err(CommandError::Internal(
-                "control reply channel closed".to_owned(),
-            )),
-        }
-    }
-
     /// The latest immutable snapshot for `/status` and WS connects.
     pub fn status_snapshot(&self) -> StatusSnapshot {
         self.bus.current()
@@ -320,13 +290,3 @@ impl ControlContext {
     }
 }
 
-/// Convenience for tests and wiring: map the current timer state to its stable
-/// name without exposing the wire serializer.
-pub fn timer_state_name(timer_state: TimerState) -> &'static str {
-    match timer_state {
-        TimerState::Idle => "idle",
-        TimerState::Armed => "armed",
-        TimerState::Running => "running",
-        TimerState::Expired => "expired",
-    }
-}
