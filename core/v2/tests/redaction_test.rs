@@ -176,3 +176,26 @@ fn supervisor_last_error_bridge_redacts_the_raw_task_error() {
     assert!(!stored.contains("hunter2"));
     assert!(stored.contains("rtmp://ingest.example.test/REDACTED"));
 }
+
+#[test]
+fn redactor_error_path_preserves_an_authority_only_rtmp_url() {
+    let redactor = Redactor::new();
+
+    // A URL followed by a message terminator has no path suffix: it must not
+    // gain a spurious `/REDACTED`.
+    let spaced = redactor.redact_error("connect to rtmp://host.test failed");
+    assert_eq!(spaced, "connect to rtmp://host.test failed");
+
+    let quoted = redactor.redact_error("bad \"rtmp://host.test\" value");
+    assert_eq!(quoted, "bad \"rtmp://host.test\" value");
+
+    // Userinfo is still stripped even when there is no path.
+    let credentials = redactor.redact_error("rtmp://user:pw@host.test refused");
+    assert_eq!(credentials, "rtmp://host.test refused");
+
+    // A real path/query/fragment is still replaced.
+    let with_path = redactor.redact_error("rtmp://host.test/live/key failed");
+    assert_eq!(with_path, "rtmp://host.test/REDACTED failed");
+    let with_query = redactor.redact_error("rtmp://host.test?key=secret failed");
+    assert_eq!(with_query, "rtmp://host.test/REDACTED failed");
+}

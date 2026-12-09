@@ -218,8 +218,9 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 ///
 /// The scan is byte-oriented and ASCII-case-insensitive on the scheme; the
 /// remainder of the message (spaces, quotes, punctuation after the URL) is
-/// preserved. A URL with only an authority becomes `rtmp://host`; one with any
-/// userinfo or path-like suffix becomes `rtmp://host/REDACTED`.
+/// preserved. A URL with only an authority (with or without userinfo) becomes
+/// `rtmp://host`; one with a path/query/fragment suffix becomes
+/// `rtmp://host/REDACTED`.
 fn scrub_rtmp_urls(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -244,12 +245,17 @@ fn scrub_rtmp_urls(input: &str) -> String {
 
         let mut end = authority_end;
         if authority_end < bytes.len() {
-            // Any delimiter means the URL continued past the authority: path,
-            // query, fragment, or the terminator after userinfo-only.
-            while end < bytes.len() && !is_url_terminator(bytes[end]) {
-                end += 1;
+            if is_path_delimiter(bytes[authority_end]) {
+                // A path/query/fragment delimiter means the URL continued past
+                // the authority: consume it and replace the suffix.
+                while end < bytes.len() && !is_url_terminator(bytes[end]) {
+                    end += 1;
+                }
+                out.push_str("/REDACTED");
             }
-            out.push_str("/REDACTED");
+            // Otherwise the byte after the authority is a message terminator
+            // (space/quote/newline): an authority-only URL stays
+            // `rtmp://host` and the terminator is preserved by the outer scan.
         }
         cursor = end;
         index = end;
@@ -271,7 +277,12 @@ fn rtmp_scheme_len(input: &[u8]) -> Option<usize> {
 }
 
 fn is_url_delimiter(byte: u8) -> bool {
-    matches!(byte, b'/' | b'?' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'')
+    is_path_delimiter(byte) || is_url_terminator(byte)
+}
+
+/// Bytes that continue a URL past its authority (path, query, fragment).
+fn is_path_delimiter(byte: u8) -> bool {
+    matches!(byte, b'/' | b'?' | b'#')
 }
 
 fn is_url_terminator(byte: u8) -> bool {
