@@ -506,6 +506,17 @@ impl Config {
             self.egress_audio_bitrate,
         );
 
+        // A zero-capacity actions channel is a rendezvous channel: `try_send`
+        // from `/control` then only succeeds when the control thread is already
+        // blocked in `recv`, turning ordinary requests into spurious 503s.
+        in_range(
+            &mut errors,
+            "CONTROLLER_ACTIONS_BUFFER_SIZE",
+            self.controller_actions_buffer_size,
+            1,
+            u8::MAX,
+        );
+
         // NVENC overrides (§5.6).
         require_choice(
             &mut errors,
@@ -922,9 +933,12 @@ fn parse_bitrate_value(
 }
 
 fn parse_string(environment: &HashMap<String, String>, key: &str, default: &str) -> String {
+    // Values are validated in trimmed form (`require_choice` trims), so the
+    // stored value must be trimmed too: otherwise `" p7 "` validates but is
+    // later handed to ffmpeg with embedded whitespace.
     environment
         .get(key)
-        .cloned()
+        .map(|raw| raw.trim().to_string())
         .unwrap_or_else(|| default.to_string())
 }
 
@@ -1031,7 +1045,7 @@ pub fn env_example() -> String {
         ),
         (
             "Controller",
-            Some("buffered capacity of the actions channel (0-255)"),
+            Some("buffered capacity of the actions channel (1-255)"),
             "CONTROLLER_ACTIONS_BUFFER_SIZE",
             "16",
         ),

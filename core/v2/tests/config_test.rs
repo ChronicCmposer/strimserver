@@ -288,3 +288,41 @@ fn derived_shutdown_bound_grows_with_the_gop_and_replaces_stage_stop_timeout() {
     // The removed operator knob must not reappear in the generated env docs.
     assert!(!env_example().contains("STAGE_STOP_TIMEOUT"));
 }
+
+#[test]
+fn zero_controller_actions_buffer_is_rejected() {
+    // A zero-capacity channel is a rendezvous channel: `/control`'s `try_send`
+    // would only succeed when the control thread is already blocked in recv.
+    let config = Config::from_map(&base_with(&[("CONTROLLER_ACTIONS_BUFFER_SIZE", "0")]))
+        .expect("parsing succeeds; validation is separate");
+    let errors = config
+        .validate()
+        .expect_err("zero capacity must be rejected");
+    assert!(
+        errors
+            .errors()
+            .iter()
+            .any(|error| error.variable.as_deref() == Some("CONTROLLER_ACTIONS_BUFFER_SIZE")),
+        "expected a CONTROLLER_ACTIONS_BUFFER_SIZE error, got {errors}"
+    );
+
+    let one = Config::from_map(&base_with(&[("CONTROLLER_ACTIONS_BUFFER_SIZE", "1")]))
+        .expect("capacity 1 parses");
+    one.validate().expect("capacity 1 is valid");
+}
+
+#[test]
+fn nvenc_string_fields_are_trimmed_before_validation_and_use() {
+    // Validation compares the trimmed value; storage must match so an
+    // operator's padded preset is not passed to ffmpeg with embedded spaces.
+    let config = Config::from_map(&base_with(&[
+        ("EGRESS_NVENC_PRESET", "  p7  "),
+        ("EGRESS_NVENC_TUNE", " hq "),
+        ("EGRESS_NVENC_MULTIPASS", " qres "),
+    ]))
+    .expect("padded values parse");
+    assert_eq!(config.egress_nvenc_preset, "p7");
+    assert_eq!(config.egress_nvenc_tune, "hq");
+    assert_eq!(config.egress_nvenc_multipass, "qres");
+    config.validate().expect("trimmed values validate");
+}
