@@ -64,6 +64,16 @@ impl HwDevice {
         self.buffer.as_ptr()
     }
 
+    /// Create and record a start event on the device's current CUDA stream.
+    pub fn record_gpu_event(&self) -> Option<u64> {
+        super::gpu::record_event(self.buffer.as_ptr())
+    }
+
+    /// Record an existing event again on the current stream.
+    pub fn record_gpu_event_again(&self, event: u64) -> bool {
+        super::gpu::record_existing(self.buffer.as_ptr(), event)
+    }
+
     /// Create an initialised CUDA `AVHWFramesContext` on this device.
     ///
     /// `format` is the hardware format (CUDA) and `sw_format` the software

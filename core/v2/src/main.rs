@@ -36,19 +36,14 @@ use strimserver_v2::supervisor::task::StopCause;
 use strimserver_v2::{config, logging};
 
 
-/// Build-time version shown in `--version` and the `X-Strimserver-Version`
-/// response header.
-const VERSION: &str = match option_env!("CARGO_PKG_VERSION") {
-    Some(version) => version,
-    None => "2.0.0",
-};
+// Build provenance generated from the same GIT_TAG / GIT_COMMIT inputs as the
+// C controller header. scripts/gen-build-info.sh owns the validation and
+// formatting; BUILD_INFO_RS names the generated file for this compile.
+mod build_info {
+    include!(env!("BUILD_INFO_RS"));
+}
 
-/// Build-time commit shown in `--version` and the `X-Strimserver-Commit`
-/// response header.  The bundle build injects the real revision.
-const COMMIT: &str = match option_env!("STRIMSERVER_COMMIT") {
-    Some(commit) => commit,
-    None => "unknown",
-};
+use build_info::{COMMIT, VERSION};
 
 const USAGE: &str = "\
 usage: strimserver [--check-env | --print-env-example | -print-ts-types | --version | --help]";
@@ -157,6 +152,26 @@ fn run_daemon() -> Result<(), String> {
     // listener, and reports real metrics/path readiness to the control plane.
     let health = Arc::new(RwLock::new(HealthSnapshot::starting()));
     let metrics = Arc::new(metrics::Metrics::new(VERSION, COMMIT));
+    let telemetry_bus = Arc::new(strimserver_v2::control::telemetry::TelemetryBus::new(
+        1024,
+        config.telemetry_sse_max_clients as usize,
+    ));
+    let telemetry_config = strimserver_v2::telemetry::TelemetryConfig {
+        dir: config.telemetry_dir.clone(),
+        rotate_seconds: config.telemetry_rotate_seconds,
+        file_max_bytes: config.telemetry_file_max_bytes,
+        compress: config.telemetry_compress,
+        summary_seconds: config.telemetry_summary_seconds,
+        buffer_seconds: config.telemetry_buffer_seconds,
+        sse_max_clients: config.telemetry_sse_max_clients as usize,
+    };
+    let mut telemetry = strimserver_v2::telemetry::TelemetryService::start(
+        telemetry_config,
+        telemetry_bus.clone(),
+        metrics.clone(),
+    )
+    .map_err(|error| format!("telemetry start: {error}"))?;
+    let telemetry_handle = telemetry.handle();
     let (path_tx, path_rx) = bounded(16);
     let supervisor_desired_tx = desired_tx.clone();
     // The media clock is created before the runtime: media publishes output
@@ -168,6 +183,7 @@ fn run_daemon() -> Result<(), String> {
         event_tx,
         supervisor_desired_tx,
         metrics.clone(),
+        telemetry_handle,
         path_tx,
         timer_clock.clone(),
     )?;
@@ -207,6 +223,7 @@ fn run_daemon() -> Result<(), String> {
         auth: Arc::new(auth),
         metrics: metrics.clone(),
         health: health.clone(),
+        telemetry: telemetry_bus,
         version: VERSION.to_owned(),
         commit: COMMIT.to_owned(),
     });
@@ -251,6 +268,8 @@ fn run_daemon() -> Result<(), String> {
 
     server.shutdown();
     drop(server);
+    telemetry.shutdown(shutdown_bound);
+    drop(telemetry);
 
     // D18/EF5: the outer control-thread join is bounded by the same shutdown
     // budget. A stuck control thread is classified and detached, never waited

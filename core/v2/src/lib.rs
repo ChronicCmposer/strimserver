@@ -17,6 +17,7 @@ pub mod logging;
 pub mod media;
 pub mod secret;
 pub mod supervisor;
+pub mod telemetry;
 
 /// Raw FFI bindings, confined to `core/v2/ffi/**`.
 ///

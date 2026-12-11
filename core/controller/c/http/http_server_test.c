@@ -51,7 +51,7 @@
 #include <yyjson.h>
 
 /* Build provenance the stub servers are started with (the real binary passes
- * the generated STRIMSERVER_VERSION / STRIMSERVER_COMMIT). */
+ * the generated BUILD_VERSION / BUILD_COMMIT). */
 #define TEST_BUILD_VERSION "1.2.3"
 #define TEST_BUILD_COMMIT "0123456789abcdef0123456789abcdef01234567"
 

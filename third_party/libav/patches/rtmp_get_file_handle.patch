@@ -1,0 +1,25 @@
+--- a/libavformat/rtmpproto.c
++++ b/libavformat/rtmpproto.c
+@@ -3228,6 +3228,14 @@
+     { NULL },
+ };
+ 
++static int rtmp_get_file_handle(URLContext *h)
++{
++    RTMPContext *rt = h->priv_data;
++    if (!rt || !rt->stream)
++        return -1;
++    return ffurl_get_file_handle(rt->stream);
++}
++
+ #define RTMP_PROTOCOL_0(flavor)
+ #define RTMP_PROTOCOL_1(flavor)                  \
+ static const AVClass flavor##_class = {          \
+@@ -3244,6 +3252,7 @@
+     .url_read_seek  = rtmp_seek,                 \
+     .url_read_pause = rtmp_pause,                \
+     .url_write      = rtmp_write,                \
++    .url_get_file_handle = rtmp_get_file_handle, \
+     .url_close      = rtmp_close,                \
+     .priv_data_size = sizeof(RTMPContext),       \
+     .flags          = URL_PROTOCOL_FLAG_NETWORK, \

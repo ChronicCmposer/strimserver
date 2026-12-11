@@ -256,6 +256,44 @@ pub trait VideoDecoder {
     fn flush(&mut self);
 }
 
+/// Split timing for one `decode_packet` call.
+///
+/// `send_*` covers `send_packet`; the receive fields cover every
+/// `receive_frame` call made by the drain.  The decode stage span is
+/// `send_enter_ns -> receive_exit_ns`, and [`Self::wait_ns`] is the total time
+/// spent blocked in `receive_frame`, kept separate from submit time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DecodeTiming {
+    pub send_enter_ns: u64,
+    pub send_exit_ns: u64,
+    pub receive_enter_ns: u64,
+    pub receive_exit_ns: u64,
+    pub receive_wait_ns: u64,
+    pub frames: u64,
+}
+
+impl DecodeTiming {
+    /// Stage enter: the first `send_packet` call.
+    pub fn decode_enter_ns(&self) -> u64 {
+        self.send_enter_ns
+    }
+
+    /// Stage exit: the last `receive_frame` exit, or the send exit when the
+    /// decoder produced no receive calls (error/EAGAIN-only path).
+    pub fn decode_exit_ns(&self) -> u64 {
+        if self.receive_exit_ns != 0 {
+            self.receive_exit_ns
+        } else {
+            self.send_exit_ns
+        }
+    }
+
+    /// Total time blocked inside `receive_frame`.
+    pub fn wait_ns(&self) -> u64 {
+        self.receive_wait_ns
+    }
+}
+
 /// Send one packet and drain every frame it produces into `out`.
 ///
 /// A per-packet error is tolerated and counted; when the error span exceeds
@@ -268,35 +306,98 @@ pub fn decode_packet<D: VideoDecoder + ?Sized>(
     tracker: &mut DecodeErrorTracker,
     out: &mut Vec<VideoFrame>,
 ) -> DecodeAction {
+    let mut timing = DecodeTiming::default();
+    decode_packet_timed(
+        decoder,
+        packet,
+        source,
+        generation,
+        tracker,
+        out,
+        &mut timing,
+        &mut crate::telemetry::monotonic_ns,
+    )
+}
+
+/// [`decode_packet`] with split send/receive timing and an injectable clock.
+pub fn decode_packet_timed<D: VideoDecoder + ?Sized, F: FnMut() -> u64 + ?Sized>(
+    decoder: &mut D,
+    packet: &Packet,
+    source: SourceId,
+    generation: u64,
+    tracker: &mut DecodeErrorTracker,
+    out: &mut Vec<VideoFrame>,
+    timing: &mut DecodeTiming,
+    now: &mut F,
+) -> DecodeAction {
+    *timing = DecodeTiming::default();
     let media_time_us = packet_media_time_us(packet);
-    if let Err(err) = decoder.send_packet(packet) {
+
+    timing.send_enter_ns = now();
+    let first = decoder.send_packet(packet);
+    timing.send_exit_ns = now();
+    if let Err(err) = first {
         if err.code != AVERROR_EAGAIN {
             return tracker.record_error(media_time_us);
         }
-        let drained = drain_frames(decoder, source, generation, tracker, out, media_time_us);
+        let drained = drain_frames(
+            decoder,
+            source,
+            generation,
+            tracker,
+            out,
+            media_time_us,
+            timing,
+            now,
+        );
         if drained == DecodeAction::Restart {
             return drained;
         }
-        if let Err(retry) = decoder.send_packet(packet) {
+        let retry = decoder.send_packet(packet);
+        timing.send_exit_ns = now();
+        if let Err(retry) = retry {
             if retry.code != AVERROR_EAGAIN {
                 return tracker.record_error(media_time_us);
             }
         }
     }
-    drain_frames(decoder, source, generation, tracker, out, media_time_us)
+    drain_frames(
+        decoder,
+        source,
+        generation,
+        tracker,
+        out,
+        media_time_us,
+        timing,
+        now,
+    )
 }
 
-fn drain_frames<D: VideoDecoder + ?Sized>(
+#[allow(clippy::too_many_arguments)]
+fn drain_frames<D: VideoDecoder + ?Sized, F: FnMut() -> u64 + ?Sized>(
     decoder: &mut D,
     source: SourceId,
     generation: u64,
     tracker: &mut DecodeErrorTracker,
     out: &mut Vec<VideoFrame>,
     media_time_us: i64,
+    timing: &mut DecodeTiming,
+    now: &mut F,
 ) -> DecodeAction {
     loop {
-        match decoder.receive_frame() {
+        let receive_enter = now();
+        let received = decoder.receive_frame();
+        let receive_exit = now();
+        if timing.receive_enter_ns == 0 {
+            timing.receive_enter_ns = receive_enter;
+        }
+        timing.receive_exit_ns = receive_exit;
+        timing.receive_wait_ns = timing
+            .receive_wait_ns
+            .saturating_add(receive_exit.saturating_sub(receive_enter));
+        match received {
             Ok(Some(frame)) => {
+                timing.frames += 1;
                 tracker.record_success();
                 let input_pts_us = frame_input_pts_us(&frame);
                 let key = frame.is_key();
@@ -320,6 +421,57 @@ fn drain_frames<D: VideoDecoder + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ScriptedDecoder {
+        receives: usize,
+    }
+
+    impl VideoDecoder for ScriptedDecoder {
+        fn send_packet(&mut self, _packet: &Packet) -> Result<(), AvError> {
+            Ok(())
+        }
+
+        fn receive_frame(&mut self) -> Result<Option<Frame>, AvError> {
+            self.receives += 1;
+            Ok(None)
+        }
+
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn decode_timing_splits_send_from_each_receive_block() {
+        use std::collections::VecDeque;
+
+        let mut clock = VecDeque::from([10u64, 20, 30, 40]);
+        let mut now = move || clock.pop_front().expect("scripted tick");
+        let mut decoder = ScriptedDecoder { receives: 0 };
+        let mut tracker = DecodeErrorTracker::new();
+        let mut out = Vec::new();
+        let packet = Packet::new_with_payload(16, 9000, 9000, true).expect("packet");
+        let mut timing = DecodeTiming::default();
+
+        let action = decode_packet_timed(
+            &mut decoder,
+            &packet,
+            SourceId::Live,
+            1,
+            &mut tracker,
+            &mut out,
+            &mut timing,
+            &mut now,
+        );
+
+        assert_eq!(action, DecodeAction::Continue);
+        assert_eq!(decoder.receives, 1);
+        assert_eq!(timing.send_enter_ns, 10);
+        assert_eq!(timing.send_exit_ns, 20);
+        assert_eq!(timing.receive_enter_ns, 30);
+        assert_eq!(timing.receive_exit_ns, 40);
+        assert_eq!(timing.receive_wait_ns, 10, "one 10 ns receive block");
+        assert_eq!(timing.decode_enter_ns(), 10);
+        assert_eq!(timing.decode_exit_ns(), 40);
+    }
 
     /// D-18: a new error burst resets the windowed `errors()` count but the
     /// lifetime total keeps counting, so drop metrics never lose the first

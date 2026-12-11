@@ -230,6 +230,15 @@ pub struct Config {
     // --- Pipeline timers ---
     pub rtmp_write_stall_ms: u64,
 
+    // --- Telemetry (always on) ---
+    pub telemetry_dir: PathBuf,
+    pub telemetry_rotate_seconds: u64,
+    pub telemetry_file_max_bytes: u64,
+    pub telemetry_compress: bool,
+    pub telemetry_summary_seconds: u64,
+    pub telemetry_buffer_seconds: u64,
+    pub telemetry_sse_max_clients: u32,
+
     // --- Twitch / egress ---
     pub twitch_ingest_server: String,
     pub twitch_stream_key: SecretString,
@@ -275,6 +284,13 @@ impl Default for Config {
             srt_publish_passphrase: SecretString::new(String::new()),
             srt_publish_passphrase_file: PathBuf::from(DEFAULT_SRT_PASSPHRASE_FILE),
             rtmp_write_stall_ms: 2000,
+            telemetry_dir: PathBuf::from("/mnt/nvme/logs"),
+            telemetry_rotate_seconds: 21_600,
+            telemetry_file_max_bytes: 1_073_741_824,
+            telemetry_compress: true,
+            telemetry_summary_seconds: 5,
+            telemetry_buffer_seconds: 60,
+            telemetry_sse_max_clients: 8,
             twitch_ingest_server: String::new(),
             twitch_stream_key: SecretString::new(String::new()),
             bandwidth_test: false,
@@ -335,6 +351,13 @@ impl fmt::Debug for Config {
                 &self.srt_publish_passphrase_file,
             )
             .field("rtmp_write_stall_ms", &self.rtmp_write_stall_ms)
+            .field("telemetry_dir", &self.telemetry_dir)
+            .field("telemetry_rotate_seconds", &self.telemetry_rotate_seconds)
+            .field("telemetry_file_max_bytes", &self.telemetry_file_max_bytes)
+            .field("telemetry_compress", &self.telemetry_compress)
+            .field("telemetry_summary_seconds", &self.telemetry_summary_seconds)
+            .field("telemetry_buffer_seconds", &self.telemetry_buffer_seconds)
+            .field("telemetry_sse_max_clients", &self.telemetry_sse_max_clients)
             .field("twitch_ingest_server", &self.twitch_ingest_server)
             .field("twitch_stream_key", &"<redacted>")
             .field("bandwidth_test", &self.bandwidth_test)
@@ -563,6 +586,47 @@ impl Config {
             60_000,
         );
 
+        // Telemetry (always on). The bounds keep a misconfiguration from
+        // filling the disk or starving the writer's summary cadence.
+        if self.telemetry_dir.as_os_str().is_empty() {
+            errors.push(ConfigError::new("TELEMETRY_DIR", "must not be empty"));
+        }
+        in_range(
+            &mut errors,
+            "TELEMETRY_ROTATE_SECONDS",
+            self.telemetry_rotate_seconds,
+            60,
+            604_800,
+        );
+        in_range(
+            &mut errors,
+            "TELEMETRY_FILE_MAX_BYTES",
+            self.telemetry_file_max_bytes,
+            1_048_576,
+            u64::MAX,
+        );
+        in_range(
+            &mut errors,
+            "TELEMETRY_SUMMARY_SECONDS",
+            self.telemetry_summary_seconds,
+            1,
+            60,
+        );
+        in_range(
+            &mut errors,
+            "TELEMETRY_BUFFER_SECONDS",
+            self.telemetry_buffer_seconds,
+            1,
+            600,
+        );
+        in_range(
+            &mut errors,
+            "TELEMETRY_SSE_MAX_CLIENTS",
+            self.telemetry_sse_max_clients,
+            1,
+            64,
+        );
+
         // Timer seed (§3.7): whole seconds, 0 disables, max seven days.
         in_range(
             &mut errors,
@@ -785,6 +849,51 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         environment,
         "RTMP_WRITE_STALL_MS",
         config.rtmp_write_stall_ms,
+        &mut errors,
+    );
+
+    // --- Telemetry (always on) ---
+    config.telemetry_dir = PathBuf::from(
+        environment
+            .get("TELEMETRY_DIR")
+            .map(|raw| raw.trim())
+            .filter(|raw| !raw.is_empty())
+            .unwrap_or("/mnt/nvme/logs"),
+    );
+    config.telemetry_rotate_seconds = parse_num(
+        environment,
+        "TELEMETRY_ROTATE_SECONDS",
+        config.telemetry_rotate_seconds,
+        &mut errors,
+    );
+    config.telemetry_file_max_bytes = parse_num(
+        environment,
+        "TELEMETRY_FILE_MAX_BYTES",
+        config.telemetry_file_max_bytes,
+        &mut errors,
+    );
+    config.telemetry_compress = parse_switch(
+        environment,
+        "TELEMETRY_COMPRESS",
+        config.telemetry_compress,
+        &mut errors,
+    );
+    config.telemetry_summary_seconds = parse_num(
+        environment,
+        "TELEMETRY_SUMMARY_SECONDS",
+        config.telemetry_summary_seconds,
+        &mut errors,
+    );
+    config.telemetry_buffer_seconds = parse_num(
+        environment,
+        "TELEMETRY_BUFFER_SECONDS",
+        config.telemetry_buffer_seconds,
+        &mut errors,
+    );
+    config.telemetry_sse_max_clients = parse_num(
+        environment,
+        "TELEMETRY_SSE_MAX_CLIENTS",
+        config.telemetry_sse_max_clients,
         &mut errors,
     );
 
@@ -1216,6 +1325,48 @@ pub fn env_example() -> String {
             Some("baked offline clip; must exist and be readable at startup"),
             "OFFLINE_FILE",
             DEFAULT_OFFLINE_FILE,
+        ),
+        (
+            "Telemetry",
+            Some("NVMe directory for telemetry.ndjson, rotated gz files, and the summary"),
+            "TELEMETRY_DIR",
+            "/mnt/nvme/logs",
+        ),
+        (
+            "Telemetry",
+            Some("rotate the current NDJSON file every N seconds"),
+            "TELEMETRY_ROTATE_SECONDS",
+            "21600",
+        ),
+        (
+            "Telemetry",
+            Some("per-file safety cap in bytes (1 GiB); rotation also triggers at this size"),
+            "TELEMETRY_FILE_MAX_BYTES",
+            "1073741824",
+        ),
+        (
+            "Telemetry",
+            Some("gzip rotated files on a dedicated thread"),
+            "TELEMETRY_COMPRESS",
+            "1",
+        ),
+        (
+            "Telemetry",
+            Some("summary cadence in seconds (0.2 Hz)"),
+            "TELEMETRY_SUMMARY_SECONDS",
+            "5",
+        ),
+        (
+            "Telemetry",
+            Some("media->writer bounded queue depth in seconds of events"),
+            "TELEMETRY_BUFFER_SECONDS",
+            "60",
+        ),
+        (
+            "Telemetry",
+            Some("maximum concurrent SSE subscribers"),
+            "TELEMETRY_SSE_MAX_CLIENTS",
+            "8",
         ),
         (
             "Control (v2)",

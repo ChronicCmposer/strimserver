@@ -127,7 +127,7 @@ typedef struct strim_http_server strim_http_server;
  * the callbacks. Returns 0 + *out, or a negative error.
  *
  * build_version / build_commit are the binary's build provenance (the C
- * controller passes the generated STRIMSERVER_VERSION / STRIMSERVER_COMMIT).
+ * controller passes the generated BUILD_VERSION / BUILD_COMMIT).
  * The HTTP lane stays generic: it formats the values as-is and attaches them
  * to every response as X-Strimserver-Version / X-Strimserver-Commit (including
  * the /subscribe 101). A NULL or empty value becomes the "unknown" sentinel,

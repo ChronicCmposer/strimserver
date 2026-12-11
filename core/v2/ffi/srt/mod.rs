@@ -108,7 +108,31 @@ pub struct SRT_MSGCTRL {
     pub grpdata_size: usize,
 }
 
+/// Compact receiver-valid SRT statistics (mirrors `stats_shim.h`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SrtStats {
+    pub ms_rtt: f64,
+    pub mbps_bandwidth: f64,
+    pub mbps_recv_rate: f64,
+    pub pkt_flight_size: i32,
+    pub byte_avail_rcv_buf: i32,
+    pub byte_rcv_buf: i32,
+    pub ms_rcv_buf: i32,
+    pub ms_rcv_tsbpd_delay: i32,
+    pub pkt_recv_total: i64,
+    pub pkt_rcv_loss_total: i32,
+    /// Sender-side `pktRetransTotal`; always zero on a receiver because the
+    /// pinned libsrt has no receiver-retransmit counter.
+    pub pkt_retrans_total: i32,
+    pub byte_recv_total: u64,
+    pub byte_rcv_loss_total: u64,
+}
+
 unsafe extern "C" {
+    /// Fill `out` from `srt_bistats`/`srt_bstats` with clear=0.
+    pub fn strim_srt_stats(socket: SRTSOCKET, out: *mut SrtStats) -> c_int;
+
     // Lifecycle.
     pub fn srt_startup() -> c_int;
     pub fn srt_cleanup() -> c_int;
@@ -174,4 +198,24 @@ unsafe extern "C" {
         lwnum: *mut c_int,
     ) -> c_int;
     pub fn srt_epoll_release(eid: c_int) -> c_int;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SrtStats;
+
+    #[test]
+    fn retransmit_field_is_named_sender_side() {
+        let stats = SrtStats {
+            pkt_retrans_total: 3,
+            ..SrtStats::default()
+        };
+        assert_eq!(stats.pkt_retrans_total, 3);
+        // The receiver-valid fields remain available and distinct.
+        let _ = (
+            stats.pkt_recv_total,
+            stats.pkt_rcv_loss_total,
+            stats.byte_rcv_loss_total,
+        );
+    }
 }

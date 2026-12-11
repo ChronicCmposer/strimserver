@@ -1,0 +1,16 @@
+# Build overlay for crc32fast. The crate's build.rs only emits a
+# stable_arm_crc32_intrinsics cfg; rust_library does not run build scripts, so
+# the portable table path is used on every arch (correct, slightly slower).
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "crc32fast",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["std"],
+    crate_name = "crc32fast",
+    edition = "2021",
+    version = "{{version}}",
+    deps = ["@cfg_if//:cfg_if"],
+)

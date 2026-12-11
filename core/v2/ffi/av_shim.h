@@ -112,6 +112,31 @@ AVFilterContext *strim_filterinout_filter(AVFilterInOut *io);
 int strim_filterinout_pad_idx(AVFilterInOut *io);
 AVFilterInOut *strim_filterinout_next(AVFilterInOut *io);
 
+/*
+ * Compact Linux TCP_INFO snapshot over the AVIO's underlying socket.
+ * `valid` is 1 when getsockopt(TCP_INFO) succeeded.  All values are bytes,
+ * packets, or microseconds as named.
+ */
+struct strim_tcp_info {
+    uint64_t rtt_us;
+    uint64_t rttvar_us;
+    uint64_t min_rtt_us;
+    uint64_t snd_cwnd;
+    uint64_t snd_ssthresh;
+    uint64_t unacked;
+    uint64_t retransmits;
+    uint64_t total_retrans;
+    uint64_t sndbuf;
+    uint64_t notsent_bytes;
+    uint64_t rcv_space;
+    uint64_t segs_out;
+    uint64_t bytes_acked;
+    uint64_t delivery_rate;
+    int32_t valid;
+};
+
+int strim_avformat_get_tcp_info(AVFormatContext *ctx, struct strim_tcp_info *out);
+
 #ifdef __cplusplus
 }
 #endif

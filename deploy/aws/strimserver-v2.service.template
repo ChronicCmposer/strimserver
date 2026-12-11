@@ -27,6 +27,7 @@ ExecStart=/usr/bin/ctr -n strimserver run --net-host --cap-add CAP_SYS_NICE \
    --device __GPU_CDI_DEVICE__ \
    --mount type=bind,src=/mnt/nvme/config/strimserver.env,dst=/strimserver.env,options=rbind:rw \
    --mount type=bind,src=/mnt/nvme/srt-passphrase,dst=/run/secrets/srt-passphrase,options=rbind:ro \
+   --mount type=bind,src=/mnt/nvme/logs,dst=/mnt/nvme/logs,options=rbind:rw \
    strimserver:latest __CONTAINER__
 
 # on stop, terminate task, then delete container

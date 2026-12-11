@@ -30,7 +30,7 @@ load("//tools/bazel:deb_file.bzl", "deb_file")
 
 package(default_visibility = ["//visibility:public"])
 
-# Build provenance (STRIMSERVER_VERSION + STRIMSERVER_COMMIT) injected as a
+# Build provenance (BUILD_VERSION + BUILD_COMMIT) injected as a
 # generated C header. main.c can `#include "build_info.h"` (same package dir).
 # The genrule reads GIT_TAG / GIT_COMMIT from the action env (--action_env in
 # the Makefile); unset -> 0.0.0 / unknown.

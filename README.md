@@ -148,6 +148,15 @@ the plugin-compatible wire contract:
   gates pass; otherwise `503` with a JSON
   `{"status","reason","detail"}` body.
 - `GET /metrics` — Prometheus text metrics.
+- `GET /telemetry` — always-on Server-Sent Events stream of per-frame
+  traces (`event: trace`) and 5 s summaries (`event: summary`). It is
+  unauthenticated on the same control port and is close-delimited (no
+  `Content-Length`). Every trace is also appended losslessly to
+  `TELEMETRY_DIR/telemetry.ndjson`; rotated files use literal UTC ISO-8601
+  start stamps (e.g. `telemetry-2026-12-11T18:00:00Z.ndjson.gz`) and are
+  gzipped in-process. Each 5 s summary is appended to
+  `TELEMETRY_DIR/telemetry-summary.log` (rotated at 64 MiB to
+  `telemetry-summary-<UTC>.log`). `/status` is unchanged.
 
 Every response carries `X-Strimserver-Version` and
 `X-Strimserver-Commit`.
@@ -894,33 +903,36 @@ and the Stream Deck wire types.
 
 ### Version provenance and mismatch troubleshooting
 
-The v2 binary's semver is the static `version` attribute on
-`//core/v2:strimserver` (`2.0.0`), surfaced as `CARGO_PKG_VERSION`; it is not
-derived from the git tag. The commit is injected at compile time from
-`STRIMSERVER_COMMIT` (which defaults to `GIT_COMMIT`, the full 40-hex SHA) via
-`--action_env` (see the top of the `Makefile`). `GIT_TAG` / `GIT_COMMIT` are
-still passed for the legacy Go/C controller build-info genrules and for release
-stamping.
+The v2 binary's semver and commit are generated from the same two inputs as
+the Go/C controller: `GIT_TAG` (a `vX.Y.Z` release tag) and `GIT_COMMIT` (the
+full 40-hex SHA). `scripts/gen-build-info.sh` is the single source of
+validation and formatting; it strips the leading `v` from a valid tag and
+emits identical values for the C header and the generated Rust
+`build_info.rs`. Both reach the genrules via `--action_env` (see the top of the
+`Makefile`).
+
+A valid `GIT_TAG=v1.2.3` yields version `1.2.3`; an empty tag or a tag that is
+not exactly `vX.Y.Z` yields the dev fallback `0.0.0`. An empty `GIT_COMMIT`
+yields commit `unknown`.
 
 Ordinary `make` targets supply the provenance automatically; `make release` and
 every `make publish-*` **require both `GIT_TAG` and `GIT_COMMIT`** and fail if
-either is empty. A v2 build with no injected commit reports version `2.0.0` and
-commit `unknown`.
+either is empty.
 
 `strimserver` stamps this provenance onto **all** HTTP
 responses, including `404`/`405` and the WebSocket `101` upgrade:
 
 ```text
-X-Strimserver-Version: 2.0.0
-X-Strimserver-Commit: <full 40-hex sha>
+X-Strimserver-Version: <vX.Y.Z without the v, or 0.0.0>
+X-Strimserver-Commit: <full 40-hex sha, or unknown>
 ```
 
 The headers are always present (dev builds included). The binary also
 logs `control listening addr=<addr> version=<v> commit=<sha>` at
 startup and supports `--version`, which prints
 `strimserver <semver> (<commit>)` — for example
-`strimserver 2.0.0 (<full 40-hex sha>)`, or `strimserver 2.0.0 (unknown)` for a
-build with no injected commit.
+`strimserver 1.2.3 (<full 40-hex sha>)`, or `strimserver 0.0.0 (unknown)` for a
+build with no injected provenance.
 
 The Stream Deck plugin logs its own version+commit at init. On each
 WebSocket connect it probes the server (`GET /healthz`, falling back

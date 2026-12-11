@@ -23,7 +23,8 @@ use super::{
     avcodec_parameters_from_context, avformat_alloc_output_context2, avformat_free_context,
     avformat_new_stream, avformat_write_header, avio_closep, avio_open2,
     strim_avformat_get_avio_flags, strim_avformat_get_flags, strim_avformat_get_flush_packets,
-    strim_avformat_get_flv_flags, strim_avformat_get_pb_direct, AVFormatContext, AVRational,
+    strim_avformat_get_flv_flags, strim_avformat_get_pb_direct,
+    strim_avformat_get_tcp_info, AVFormatContext, AVRational,
     AVIO_FLAG_WRITE, AV_OPT_SEARCH_CHILDREN,
 };
 
@@ -229,6 +230,14 @@ impl RtmpMuxer {
     pub fn applied_format_flags(&self) -> i32 {
         // SAFETY: `ctx` is live and owned by this muxer.
         unsafe { strim_avformat_get_flags(self.ctx.as_ptr()) }
+    }
+
+    /// Poll the RTMP socket's Linux `TCP_INFO` (non-blocking, 1 Hz).
+    pub fn tcp_info(&self) -> Option<super::avformat::TcpInfo> {
+        let mut info = super::avformat::TcpInfo::default();
+        // SAFETY: `ctx` is live; `info` is the exact shim layout.
+        let rc = unsafe { strim_avformat_get_tcp_info(self.ctx.as_ptr(), &mut info) };
+        (rc == 0 && info.valid == 1).then_some(info)
     }
 
     /// Override the per-packet write-stall bound (`RTMP_WRITE_STALL_MS`).
@@ -460,6 +469,10 @@ impl RtmpSession for RtmpMuxer {
 
     fn write_trailer(&mut self) -> Result<(), MuxError> {
         RtmpMuxer::write_trailer(self)
+    }
+
+    fn tcp_info(&self) -> Option<super::avformat::TcpInfo> {
+        RtmpMuxer::tcp_info(self)
     }
 }
 

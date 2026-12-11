@@ -5,12 +5,23 @@
 #include "av_shim.h"
 
 #include <errno.h>
+#include <string.h>
+
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
+#include <libavformat/avio_internal.h>
+#include <libavformat/url.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/opt.h>
+
+#if defined(__linux__)
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 /*
  * Replace a buffer reference field with a new reference to ref.  The old
@@ -557,4 +568,100 @@ int strim_filterinout_pad_idx(AVFilterInOut *io)
 AVFilterInOut *strim_filterinout_next(AVFilterInOut *io)
 {
     return io ? io->next : NULL;
+}
+
+int strim_avformat_get_tcp_info(AVFormatContext *ctx, struct strim_tcp_info *out)
+{
+    if (!out)
+        return AVERROR(EINVAL);
+    memset(out, 0, sizeof(*out));
+#if defined(__linux__)
+    if (!ctx || !ctx->pb)
+        return AVERROR(EINVAL);
+    URLContext *url = ffio_geturlcontext(ctx->pb);
+    if (!url)
+        return AVERROR(EINVAL);
+    int fd = ffurl_get_file_handle(url);
+    if (fd < 0)
+        return AVERROR(EINVAL);
+
+    /* The pinned glibc netinet/tcp.h stops at tcpi_total_retrans, but the
+     * kernel writes the full current layout.  Mirror the Linux prefix with a
+     * distinct tag so getsockopt fills only the bytes this kernel knows; the
+     * zeroed tail keeps newer fields at 0 on older kernels. */
+    struct strim_linux_tcp_info {
+        uint8_t tcpi_state;
+        uint8_t tcpi_ca_state;
+        uint8_t tcpi_retransmits;
+        uint8_t tcpi_probes;
+        uint8_t tcpi_backoff;
+        uint8_t tcpi_options;
+        uint8_t tcpi_snd_rcv_wscale;
+        uint8_t tcpi_delivery_flags;
+        uint32_t tcpi_rto;
+        uint32_t tcpi_ato;
+        uint32_t tcpi_snd_mss;
+        uint32_t tcpi_rcv_mss;
+        uint32_t tcpi_unacked;
+        uint32_t tcpi_sacked;
+        uint32_t tcpi_lost;
+        uint32_t tcpi_retrans;
+        uint32_t tcpi_fackets;
+        uint32_t tcpi_last_data_sent;
+        uint32_t tcpi_last_ack_sent;
+        uint32_t tcpi_last_data_recv;
+        uint32_t tcpi_last_ack_recv;
+        uint32_t tcpi_pmtu;
+        uint32_t tcpi_rcv_ssthresh;
+        uint32_t tcpi_rtt;
+        uint32_t tcpi_rttvar;
+        uint32_t tcpi_snd_ssthresh;
+        uint32_t tcpi_snd_cwnd;
+        uint32_t tcpi_advmss;
+        uint32_t tcpi_reordering;
+        uint32_t tcpi_rcv_rtt;
+        uint32_t tcpi_rcv_space;
+        uint32_t tcpi_total_retrans;
+        uint64_t tcpi_pacing_rate;
+        uint64_t tcpi_max_pacing_rate;
+        uint64_t tcpi_bytes_acked;
+        uint64_t tcpi_bytes_received;
+        uint32_t tcpi_segs_out;
+        uint32_t tcpi_segs_in;
+        uint32_t tcpi_notsent_bytes;
+        uint32_t tcpi_min_rtt;
+        uint32_t tcpi_data_segs_in;
+        uint32_t tcpi_data_segs_out;
+        uint64_t tcpi_delivery_rate;
+    } info;
+    socklen_t len = sizeof(info);
+    memset(&info, 0, sizeof(info));
+    if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &len) != 0)
+        return AVERROR(errno);
+    out->rtt_us = info.tcpi_rtt;
+    out->rttvar_us = info.tcpi_rttvar;
+    out->min_rtt_us = info.tcpi_min_rtt;
+    out->snd_cwnd = info.tcpi_snd_cwnd;
+    out->snd_ssthresh = info.tcpi_snd_ssthresh;
+    out->unacked = info.tcpi_unacked;
+    out->retransmits = info.tcpi_retransmits;
+    out->total_retrans = info.tcpi_total_retrans;
+    {
+        int sndbuf = 0;
+        socklen_t sndlen = sizeof(sndbuf);
+        if (getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, &sndlen) == 0 &&
+            sndbuf > 0)
+            out->sndbuf = (uint64_t)sndbuf;
+    }
+    out->rcv_space = info.tcpi_rcv_space;
+    out->notsent_bytes = info.tcpi_notsent_bytes;
+    out->segs_out = info.tcpi_segs_out;
+    out->bytes_acked = info.tcpi_bytes_acked;
+    out->delivery_rate = info.tcpi_delivery_rate;
+    out->valid = 1;
+    return 0;
+#else
+    (void)ctx;
+    return AVERROR(ENOSYS);
+#endif
 }

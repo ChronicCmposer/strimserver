@@ -131,6 +131,15 @@ impl SrtSession {
         })
     }
 
+    /// Poll the compact receiver statistics (clear=0).  Never blocks.
+    pub fn stats(&self) -> Option<super::SrtStats> {
+        let mut stats = super::SrtStats::default();
+        // SAFETY: `socket` is live and owned by this session; `stats` is a
+        // valid writable out-struct with the exact shim layout.
+        let rc = unsafe { super::strim_srt_stats(self.socket, &mut stats) };
+        (rc == 0).then_some(stats)
+    }
+
     /// Receive one SRT message into `buf`, bounded by `SRTO_RCVTIMEO` and the
     /// cancellation flag.  The wait is sliced so cancellation is observed
     /// without waiting for the full timeout.

@@ -1,0 +1,14 @@
+# Build overlay for miniz_oxide (with-alloc only; no SIMD-adler32 dependency).
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "miniz_oxide",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["with-alloc"],
+    crate_name = "miniz_oxide",
+    edition = "2021",
+    version = "{{version}}",
+    deps = ["@adler2//:adler2"],
+)

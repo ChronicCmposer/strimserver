@@ -8,7 +8,7 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::NonNull;
 use std::ffi::CString;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -172,6 +172,30 @@ pub struct StreamInfo {
 struct SrtIo {
     session: SrtSession,
     cancelled: Arc<AtomicBool>,
+    wait_ns: AtomicU64,
+    bytes: AtomicU64,
+    enter_ns: AtomicU64,
+    exit_ns: AtomicU64,
+}
+
+impl SrtIo {
+    fn reset_timing(&self) {
+        self.wait_ns.store(0, Ordering::Relaxed);
+        self.bytes.store(0, Ordering::Relaxed);
+        self.enter_ns.store(0, Ordering::Relaxed);
+        self.exit_ns.store(0, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self, read_enter_ns: u64, read_exit_ns: u64) -> crate::media::demux::PacketTiming {
+        crate::media::demux::PacketTiming {
+            srt_enter_ns: self.enter_ns.load(Ordering::Relaxed),
+            srt_exit_ns: self.exit_ns.load(Ordering::Relaxed),
+            srt_wait_ns: self.wait_ns.load(Ordering::Relaxed),
+            srt_bytes: self.bytes.load(Ordering::Relaxed),
+            read_enter_ns,
+            read_exit_ns,
+        }
+    }
 }
 
 unsafe extern "C" fn srt_read_packet(opaque: *mut c_void, buf: *mut u8, size: c_int) -> c_int {
@@ -183,8 +207,17 @@ unsafe extern "C" fn srt_read_packet(opaque: *mut c_void, buf: *mut u8, size: c_
     let io = unsafe { &mut *(opaque as *mut SrtIo) };
     // SAFETY: libav provides a writable buffer of `size` bytes.
     let slice = unsafe { core::slice::from_raw_parts_mut(buf, size as usize) };
-    match io.session.recv(slice, &io.cancelled) {
-        SrtRead::Bytes(n) => n as c_int,
+    let enter = now_ns();
+    let read = io.session.recv(slice, &io.cancelled);
+    let exit = now_ns();
+    io.wait_ns.fetch_add(exit.saturating_sub(enter), Ordering::Relaxed);
+    let _ = io.enter_ns.compare_exchange(0, enter, Ordering::Relaxed, Ordering::Relaxed);
+    io.exit_ns.store(exit, Ordering::Relaxed);
+    match read {
+        SrtRead::Bytes(n) => {
+            io.bytes.fetch_add(n.max(0) as u64, Ordering::Relaxed);
+            n as c_int
+        }
         // A timeout/cancel/loss ends this demux session; the media loop drops
         // the live input and falls back to the offline source.
         SrtRead::TimedOut | SrtRead::Closed | SrtRead::Cancelled => AVERROR_EIO,
@@ -241,6 +274,10 @@ impl InputDemuxer {
         let mut srt_io = Box::new(SrtIo {
             session,
             cancelled,
+            wait_ns: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            enter_ns: AtomicU64::new(0),
+            exit_ns: AtomicU64::new(0),
         });
         let opaque = (&mut *srt_io) as *mut SrtIo as *mut c_void;
 
@@ -692,17 +729,28 @@ impl InputDemuxer {
         }
     }
 
+    /// Poll compact receiver statistics from the SRT session, if this input is
+    /// an SRT custom-IO demuxer.  Non-blocking; call at most ~1 Hz.
+    pub fn srt_stats(&self) -> Option<crate::ffi::srt::SrtStats> {
+        self._srt_io.as_ref().and_then(|io| io.session.stats())
+    }
+
     /// Read the next packet, tagging its selected stream.
     pub fn next_packet(&mut self) -> Result<Option<DemuxedPacket>, DemuxError> {
         let mut packet = Packet::new().map_err(|error| DemuxError::ReadFailed {
             code: error.code,
         })?;
+        if let Some(io) = self._srt_io.as_ref() {
+            io.reset_timing();
+        }
+        let read_enter_ns = now_ns();
         // Bound this individual read so a stalled publisher wakes the router
         // instead of blocking ingest forever.
         self.deadline.arm(self.timeout);
         // SAFETY: `ctx` is live and `packet` owns a live AVPacket.
         let rc = unsafe { av_read_frame(self.ctx.as_ptr(), packet.as_mut_ptr()) };
         self.deadline.disarm();
+        let read_exit_ns = now_ns();
         if rc == AVERROR_EOF {
             return Ok(None);
         }
@@ -719,7 +767,16 @@ impl InputDemuxer {
         } else {
             PacketKind::Other
         };
-        Ok(Some(DemuxedPacket::new(kind, packet)))
+        let timing = self
+            ._srt_io
+            .as_ref()
+            .map(|io| io.snapshot(read_enter_ns, read_exit_ns))
+            .unwrap_or(crate::media::demux::PacketTiming {
+                read_enter_ns,
+                read_exit_ns,
+                ..Default::default()
+            });
+        Ok(Some(DemuxedPacket::with_timing(kind, packet, timing)))
     }
 
     fn stream(&self, stream_index: c_int) -> Option<*mut AVStream> {
@@ -781,6 +838,23 @@ fn add_input_fflags(options: &mut *mut AVDictionary) -> c_int {
     // SAFETY: `options` is a writable out-pointer and both strings outlive the
     // call; libav copies them into its own dictionary.
     unsafe { av_dict_set(options, key.as_ptr(), value.as_ptr(), 0) }
+}
+
+fn now_ns() -> u64 {
+    // Absolute CLOCK_MONOTONIC nanoseconds: the same timebase telemetry uses
+    // for every span, so SRT/demux enter/exit values are directly comparable.
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid writable timespec and CLOCK_MONOTONIC always
+    // exists on Linux.
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+    }
+    (ts.tv_sec as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(ts.tv_nsec as u64)
 }
 
 fn now_us() -> i64 {

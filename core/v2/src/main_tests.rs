@@ -375,7 +375,7 @@
         use strimserver_v2::supervisor::task::{ActualState, SupervisorState};
 
         let health = Arc::new(RwLock::new(HealthSnapshot::starting()));
-        let metrics = Arc::new(metrics::Metrics::new("2.0.0", "d118"));
+        let metrics = Arc::new(metrics::Metrics::new(VERSION, "d118"));
         let state = seeded_state(Duration::from_secs(3_600));
         let bus = Arc::new(StatusBus::new(state.snapshot()));
         let (command_tx, command_rx) = bounded(8);
@@ -413,7 +413,10 @@
             auth: Arc::new(auth::Auth::from_token(None).expect("auth disabled")),
             metrics: metrics.clone(),
             health: health.clone(),
-            version: "2.0.0".to_owned(),
+            telemetry: Arc::new(
+                strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
+            ),
+            version: VERSION.to_owned(),
             commit: "d118".to_owned(),
         });
         let mut server = ControlServer::start(

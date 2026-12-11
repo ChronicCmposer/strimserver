@@ -37,19 +37,12 @@ REPO_ENV := $(if $(STRIMSERVER_S3_BUCKET), \
 
 .DEFAULT_GOAL := package
 
-# Build provenance stamped into the controller binaries: the full commit SHA
-# (GIT_TAG, the release tag, is resolved next to `release` below). Both reach
-# the Bazel actions via --action_env.
+# Build provenance inputs shared by the Go/C controller and the Rust v2 binary:
+# GIT_COMMIT is the full commit SHA, GIT_TAG (the release tag) is resolved next
+# to `release` below. Both reach the build-info genrules (and the rustc action
+# that includes the generated Rust file) via --action_env. GIT_TAG and
+# GIT_COMMIT are the only provenance inputs.
 GIT_COMMIT ?= $(shell git rev-parse HEAD)
-
-# v2 provenance. `core/v2/src/main.rs` reads the commit at compile time via
-# option_env!("STRIMSERVER_COMMIT"), so it must reach the rustc action (an
-# --action_env value, not a genrule input). GIT_TAG is still passed for the
-# Go/C build-info genrules. The v2 semver comes from the rust_binary `version`
-# attribute in core/v2/BUILD.bazel (CARGO_PKG_VERSION), so `strimserver
-# --version` is no longer 0.0.0.
-STRIMSERVER_COMMIT ?= $(GIT_COMMIT)
-V2_STAMP = --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) --action_env=STRIMSERVER_COMMIT=$(STRIMSERVER_COMMIT)
 
 .PHONY: prepare generate check-generated controller test-v2 strimserver package package-rust package-arm64 package-all release \
 	bump-version require-build-info check-no-twitch-key check-deps check-deps-json \
@@ -70,13 +63,13 @@ check-generated:
 controller:
 	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //core/controller:strimserver-controller
 
-# The v2 Rust binary alone, with the commit stamped in (see V2_STAMP above).
+# The v2 Rust binary alone, with GIT_TAG / GIT_COMMIT stamped in.
 strimserver:
-	bazel build $(REPO_ENV) $(V2_STAMP) //core/v2:strimserver
+	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //core/v2:strimserver
 
 # The whole v2 crate test suite (unit + native).
 test-v2:
-	bazel test $(REPO_ENV) $(V2_STAMP) //core/v2:all
+	bazel test $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //core/v2:all
 
 test-controller:
 	bazel test $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //core/controller:all
@@ -107,24 +100,24 @@ check-deps-json:
 	@AWS_PROFILE=strimserver bazel run $(REPO_ENV) //tools/check-deps:check-deps -- --json --ignore
 
 package:
-	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) --action_env=STRIMSERVER_COMMIT=$(STRIMSERVER_COMMIT) //:package
+	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:package
 
 # The Rust v2 deployment bundle (+ checksum): strimserver-container.tar plus
 # the shared unit/deploy members. `//:package` is the Rust amd64 variant of the
 # deployment matrix; this alias makes the intent explicit.
 package-rust:
-	bazel build $(REPO_ENV) $(V2_STAMP) //:package
+	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:package
 
 # The arm64 bundle alone (the same tar graph rebuilt under
 # //tools/bazel:linux_arm64 via a platform transition).
 package-arm64:
-	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) --action_env=STRIMSERVER_COMMIT=$(STRIMSERVER_COMMIT) //:package_arm64
+	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:package_arm64
 
 # ALL FOUR deployment bundle names (+ checksums): the retained Go/C labels for
 # amd64 + arm64, all carrying the single v2 image. Equivalent to
 # `bazel build //:package_all` (a single analysis pass produces all four).
 package-all:
-	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) --action_env=STRIMSERVER_COMMIT=$(STRIMSERVER_COMMIT) //:package_all
+	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:package_all
 
 # Attach the bundles + checksums to an existing tag's GitHub Release.
 # Requires the GitHub CLI (`gh auth login`).
@@ -154,7 +147,7 @@ GIT_TAG ?= $(shell git describe --tags --exact-match 2>/dev/null)
 # key must never be published. check-no-twitch-key fails the build if the key
 # reaches any packaged output.
 release: require-build-info check-no-twitch-key
-	GIT_TAG=$(GIT_TAG) GIT_COMMIT=$(GIT_COMMIT) STRIMSERVER_COMMIT=$(STRIMSERVER_COMMIT) bazel run $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) --action_env=STRIMSERVER_COMMIT=$(STRIMSERVER_COMMIT) //:release
+	GIT_TAG=$(GIT_TAG) GIT_COMMIT=$(GIT_COMMIT) bazel run $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:release
 
 # Bump the latest vX.Y.Z git tag and push it (tag-based versioning; git tags
 # are the source of truth). Guards: clean tree, on `dev`, synced with
@@ -171,7 +164,7 @@ bump-version:
 # S3_BUCKET. Runs a single bazel target rather than the individual publish-*
 # targets (one server/analysis pass).
 publish-all: require-build-info
-	GIT_TAG=$(GIT_TAG) GIT_COMMIT=$(GIT_COMMIT) STRIMSERVER_COMMIT=$(STRIMSERVER_COMMIT) S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) --action_env=STRIMSERVER_COMMIT=$(STRIMSERVER_COMMIT) //:publish_all
+	GIT_TAG=$(GIT_TAG) GIT_COMMIT=$(GIT_COMMIT) S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:publish_all
 
 publish-strimserver: require-build-info
 # The offline fallback clip is bundled directly from MODULE.bazel's
@@ -180,7 +173,7 @@ publish-strimserver: require-build-info
 # Also uploads ALL FOUR deployment tars (strimserver-deployment-{go,c}-{amd64,arm64}.tar
 # + .sha256) and the Stream Deck plugin bundle (strimserver-streamdeck-plugin.zip
 # and .tar.gz).
-	GIT_TAG=$(GIT_TAG) GIT_COMMIT=$(GIT_COMMIT) STRIMSERVER_COMMIT=$(STRIMSERVER_COMMIT) S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) --action_env=STRIMSERVER_COMMIT=$(STRIMSERVER_COMMIT) //:publish_strimserver
+	GIT_TAG=$(GIT_TAG) GIT_COMMIT=$(GIT_COMMIT) S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:publish_strimserver
 
 publish-iperf3:
 	S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) //tools/bandwidth-test:publish_iperf3

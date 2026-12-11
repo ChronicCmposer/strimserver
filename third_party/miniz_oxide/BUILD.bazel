@@ -1,0 +1,9 @@
+# In-repo alias for the vendored miniz_oxide crate.
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUILD.miniz_oxide"])
+
+alias(
+    name = "miniz_oxide",
+    actual = "@miniz_oxide//:miniz_oxide",
+)

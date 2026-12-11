@@ -1,3 +1,4 @@
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
     use std::thread::{self, JoinHandle};
@@ -21,11 +22,11 @@
         InputDemuxer, Packet, RtmpMuxer, SourceId, StreamKind, VideoSourceParams,
     };
     use strimserver_v2::media::decode::{
-        decode_packet, packet_media_time_us, DecodeAction, DecodeErrorTracker, DecoderConfig,
-        SOFTWARE_DECODER_NAME,
+        decode_packet_timed, packet_media_time_us, DecodeAction, DecodeErrorTracker,
+        DecodeTiming, DecoderConfig, SOFTWARE_DECODER_NAME,
     };
     use strimserver_v2::ffi::av::demuxer::StreamInfo;
-    use strimserver_v2::media::demux::{self, DemuxedPacket, PacketKind};
+    use strimserver_v2::media::demux::{self, DemuxedPacket, PacketKind, PacketTiming};
     use strimserver_v2::media::dts_gen::resolve_reorder_delay;
     use strimserver_v2::media::encode_video::{
         NvencMultipass, NvencPreset, NvencTune, VideoEncoderConfig,
@@ -44,6 +45,12 @@
         VideoSource,
     };
     use strimserver_v2::media::rebase::{AudioPacketClock, OutputRebaser, OUTPUT_TIME_BASE};
+    use strimserver_v2::telemetry::{
+        self as trace, FrameTrace,
+        MEDIA_AUDIO, MEDIA_VIDEO, SOURCE_LIVE, SOURCE_OFFLINE,
+        STAGE_DECODE, STAGE_DEMUX, STAGE_ENCODE, STAGE_FILTER, STAGE_MUX, STAGE_RTMP, STAGE_SRT,
+        DROP_BOUNDARY, DROP_DECODE_ERROR, DROP_FILTER_ERROR,
+    };
     use strimserver_v2::media::timer_clock::{
         AnchorPolicy, MediaTimerClock, TimerProgramSnapshot, TIMER_TICKS_PER_SECOND,
     };
@@ -67,6 +74,10 @@
     /// headroom while keeping shutdown bounded even against a misbehaving
     /// codec.
     const MAX_TAIL_PACKETS: usize = 64;
+    /// Pending input frames kept for encoder-PTS matching.  The configured
+    /// B-frame reorder depth is 4; this margin covers encoder lookahead so a
+    /// stalled frame is evicted as submit-only instead of growing memory.
+    const MAX_PENDING_ENCODE_TRACES: usize = 32;
     /// Audio packet duration used as the floor after the last real frame.
     const AUDIO_TAIL_FRAME_SAMPLES: i64 = 1_024;
     const MEDIA_TASK_NAME: &str = "media";
@@ -409,12 +420,20 @@
         scaled_height: u32,
         offline: InputDemuxer,
         metrics: Arc<strimserver_v2::control::metrics::Metrics>,
+        telemetry: strimserver_v2::telemetry::TelemetryHandle,
+        /// Video traces waiting for the encoded packet that carries their PTS.
+        pending_encode: BTreeMap<i64, FrameTrace>,
+        /// Audio traces waiting for the encoded packet that carries their PTS.
+        /// Kept separate from video so equal PTS values can never steal each
+        /// other's trace.
+        pending_audio_encode: BTreeMap<i64, FrameTrace>,
     }
 
     impl StartupResources {
         fn probe(
             config: &RuntimeConfig,
             metrics: Arc<strimserver_v2::control::metrics::Metrics>,
+            telemetry: strimserver_v2::telemetry::TelemetryHandle,
         ) -> Result<Self, String> {
             let hw = if SOFTWARE_BUILD {
                 None
@@ -563,6 +582,9 @@
                 scaled_height: config.scaled_height,
                 offline,
                 metrics,
+                telemetry,
+                pending_encode: BTreeMap::new(),
+                pending_audio_encode: BTreeMap::new(),
             })
         }
 
@@ -585,11 +607,33 @@
         /// run-start reset (fresh clock, new mux session) is
         /// [`begin_media_run`], never here.
         fn reset_epoch(&mut self) -> Result<(), String> {
+            self.flush_pending_encode_traces();
             self.source.video_decoder.flush();
             if let Some(decoder) = self.source.audio_decoder.as_mut() {
                 decoder.flush();
             }
             self.rebuild_filters()
+        }
+
+        /// Hold one video trace until its encoded packet arrives.  Evicting the
+        /// oldest pending trace as submit-only keeps the map bounded.
+        fn stash_pending_encode(&mut self, pts: i64, trace: FrameTrace) {
+            if self.pending_encode.len() >= MAX_PENDING_ENCODE_TRACES {
+                if let Some((_, oldest)) = self.pending_encode.pop_first() {
+                    self.telemetry.record(oldest);
+                }
+            }
+            self.pending_encode.insert(pts, trace);
+        }
+
+        /// Emit every video and audio frame still waiting for a packet
+        /// (encode submit only).
+        fn flush_pending_encode_traces(&mut self) {
+            let telemetry = self.telemetry.clone();
+            flush_pending_map(&mut self.pending_encode, |trace| telemetry.record(trace));
+            flush_pending_map(&mut self.pending_audio_encode, |trace| {
+                telemetry.record(trace)
+            });
         }
 
         /// Replace the source-dependent pipeline for an accepted live
@@ -872,6 +916,7 @@
             event_tx: Sender<SupervisorEvent>,
             desired_tx: Sender<DesiredCommand>,
             metrics: Arc<strimserver_v2::control::metrics::Metrics>,
+            telemetry: strimserver_v2::telemetry::TelemetryHandle,
             path_events: Sender<strimserver_v2::control::state::PathEvent>,
             timer_clock: MediaTimerClock,
         ) -> Result<Self, String> {
@@ -881,6 +926,7 @@
             let resources = Arc::new(Mutex::new(Some(StartupResources::probe(
                 &runtime_config,
                 metrics.clone(),
+                telemetry,
             )?)));
             install(runtime_config)?;
 
@@ -1622,6 +1668,7 @@
         if let Some(decoder) = resources.source.audio_decoder.as_mut() {
             decoder.flush();
         }
+        resources.flush_pending_encode_traces();
         resources.video_encoder.discard_pending();
         resources.audio_encoder.discard_pending();
         resources
@@ -1643,7 +1690,8 @@
     /// re-anchor the pacer, which is the one behaviour that legitimately
     /// differs between the offline loop (no re-anchor, D105) and the live
     /// transitions.
-    fn begin_source_epoch(resources: &StartupResources, state: &mut EpochState<'_>) {
+    fn begin_source_epoch(resources: &mut StartupResources, state: &mut EpochState<'_>) {
+        resources.flush_pending_encode_traces();
         *state.video_sink_tb = resources.source.video_filter.sink_time_base();
         state.rebaser.on_discontinuity();
         resources.metrics.inc_pipeline_discontinuities();
@@ -1805,7 +1853,55 @@
             .saturating_mul(TIMER_TICKS_PER_SECOND / i64::from(VIDEO_FPS));
         let mut timer = MediaTimerRun::new(timer_clock.clone(), media_time_offset, gop_ticks);
 
+        let mut stats_last = Instant::now() - Duration::from_secs(2);
+        let stats_interval = Duration::from_secs(1);
+        let mut last_trace_source = SOURCE_OFFLINE;
         let result = loop {
+            if stats_last.elapsed() >= stats_interval {
+                if let Some(session) = live.session_mut() {
+                    if let Some(stats) = session.srt_stats() {
+                        resources.metrics.set_srt_snapshot(&[
+                            stats.ms_rtt.round() as u64,
+                            (stats.mbps_bandwidth * 1000.0).round() as u64,
+                            (stats.mbps_recv_rate * 1000.0).round() as u64,
+                            stats.pkt_flight_size.max(0) as u64,
+                            stats.byte_avail_rcv_buf.max(0) as u64,
+                            stats.byte_rcv_buf.max(0) as u64,
+                            stats.ms_rcv_buf.max(0) as u64,
+                            stats.ms_rcv_tsbpd_delay.max(0) as u64,
+                            stats.pkt_recv_total.max(0) as u64,
+                            stats.pkt_rcv_loss_total.max(0) as u64,
+                            stats.pkt_retrans_total.max(0) as u64,
+                            stats.byte_recv_total,
+                            stats.byte_rcv_loss_total,
+                        ]);
+                    }
+                }
+                if let Some(info) = mux.tcp_info() {
+                    resources.metrics.set_rtmp_tcp(&[
+                        info.rtt_us,
+                        info.rttvar_us,
+                        info.min_rtt_us,
+                        info.snd_cwnd,
+                        info.snd_ssthresh,
+                        info.unacked,
+                        info.retransmits,
+                        info.total_retrans,
+                        info.sndbuf,
+                        info.notsent_bytes,
+                        info.rcv_space,
+                        info.segs_out,
+                        info.bytes_acked,
+                        info.delivery_rate,
+                    ]);
+                    if info.delivery_rate != 0 {
+                        resources
+                            .metrics
+                            .set_telemetry_egress_bitrate_bps(info.delivery_rate.saturating_mul(8));
+                    }
+                }
+                stats_last = Instant::now();
+            }
             if context.shutdown.is_cancelled() {
                 break Ok(());
             }
@@ -2055,7 +2151,15 @@
                     pacing: &mut pacing,
                     cancelled: cancelled.as_ref(),
                     timer: &mut timer,
+                    packet_spans: Vec::new(),
                 };
+                if item.kind == PacketKind::Video {
+                    last_trace_source = if item_from_live {
+                        SOURCE_LIVE
+                    } else {
+                        SOURCE_OFFLINE
+                    };
+                }
                 if let Err(error) = run.process_item(&item, item_from_live) {
                     break Err(error);
                 }
@@ -2101,6 +2205,10 @@
                 video_encoder: &mut resources.video_encoder,
                 audio_encoder: &mut resources.audio_encoder,
                 mux: &mut mux,
+                telemetry: &resources.telemetry,
+                pending_encode: Some(&mut resources.pending_encode),
+                pending_audio_encode: Some(&mut resources.pending_audio_encode),
+                trace_source: last_trace_source,
             },
             &mut EpochState {
                 rebaser: &mut rebaser,
@@ -2170,6 +2278,10 @@
             video_encoder: &mut resources.video_encoder,
             audio_encoder: &mut resources.audio_encoder,
             mux,
+            telemetry: &resources.telemetry,
+            pending_encode: Some(&mut resources.pending_encode),
+            pending_audio_encode: Some(&mut resources.pending_audio_encode),
+            trace_source: SOURCE_OFFLINE,
         };
         finish_epoch_pipeline(&mut targets, state, cut_output_pts, media_time_offset)
     }
@@ -2189,6 +2301,7 @@
             .video_filter
             .finish()
             .map_err(|error| restartable(RestartableError::DecodeDied(error.description())))?;
+        let mut spans = Vec::new();
         loop {
             match targets.video_filter.pull_frame() {
                 Ok(Some(mut filtered)) => {
@@ -2208,11 +2321,15 @@
                     targets.video_encoder.send_frame(Some(&filtered)).map_err(|error| {
                         restartable(RestartableError::EncodeDied(error.description()))
                     })?;
-                    let outcome = drain_encoded(
+                    let outcome = drain_encoded_limited(
                         targets.video_encoder,
                         targets.mux,
                         PacketClock::video(),
+                        usize::MAX,
+                        DrainBoundary::None,
+                        &mut spans,
                     )?;
+                    trace_drained_spans(targets, &spans, *state.generation);
                     if outcome.request_idr {
                         *state.force_idr = true;
                     }
@@ -2240,10 +2357,19 @@
         drain_filtered_video_epoch(targets, state, cut_output_pts, media_time_offset)?;
 
         // A video-only source has no audio graph to drain (D74/Q8a).
-        if let Some(audio_filter) = targets.audio_filter.as_mut() {
+        if targets.audio_filter.is_some() {
+            // Take the filter out of the target view so its pull loop can also
+            // borrow the encoder, mux, telemetry, and pending map.
+            let audio_filter = targets
+                .audio_filter
+                .take()
+                .expect("audio filter checked present");
             audio_filter
                 .finish()
                 .map_err(|error| restartable(RestartableError::DecodeDied(error.description())))?;
+            let generation = *state.generation;
+            // Reused across the epoch-tail frames; the drain clears it.
+            let mut spans = Vec::new();
             loop {
                 match audio_filter.pull_frame() {
                     Ok(Some(mut filtered)) => {
@@ -2258,14 +2384,49 @@
                         let pts = rescale(output, OUTPUT_90K, AUDIO_ENCODER_TIME_BASE)
                             .unwrap_or(output);
                         filtered.set_pts(pts);
+                        let mut audio_trace =
+                            FrameTrace::new(MEDIA_AUDIO, targets.trace_source, generation);
+                        // Same anchor as `process_audio`: the trace is created
+                        // before the submit and keyed by the PTS the packet
+                        // will actually carry.
+                        let encode_enter_ns = trace::monotonic_ns();
                         targets.audio_encoder.send_frame(Some(&filtered)).map_err(|error| {
                             restartable(RestartableError::EncodeDied(error.description()))
                         })?;
-                        drain_encoded(
+                        let encode_submit_exit_ns = trace::monotonic_ns();
+                        audio_trace.stage_mut(STAGE_ENCODE).mark(
+                            encode_enter_ns,
+                            encode_submit_exit_ns,
+                        );
+                        let packet_pts = state.audio_packet_clock.next_out().max(pts);
+                        let mut submit_only_trace = Some(audio_trace);
+                        if let Some(pending) = targets.pending_audio_encode.as_deref_mut() {
+                            if let Some(trace) = submit_only_trace.take() {
+                                stash_pending_audio(
+                                    pending,
+                                    targets.telemetry,
+                                    packet_pts,
+                                    trace,
+                                );
+                            }
+                        }
+                        let outcome = drain_encoded_limited(
                             targets.audio_encoder,
                             targets.mux,
                             PacketClock::audio(state.audio_packet_clock, pts, samples),
+                            usize::MAX,
+                            DrainBoundary::None,
+                            &mut spans,
                         )?;
+                        // Without a pending map, a zero-packet submit has no
+                        // other way to be reported; a written packet is
+                        // emitted standalone from its span below.
+                        if let Some(trace) = submit_only_trace.take() {
+                            if outcome.packets_written == 0 {
+                                targets.telemetry.record(trace);
+                            }
+                        }
+                        trace_drained_spans(targets, &spans, generation);
                     }
                     Ok(None) => break,
                     Err(error) => {
@@ -2275,7 +2436,12 @@
                     }
                 }
             }
+            targets.audio_filter = Some(audio_filter);
         }
+
+        // Frames whose packets were never emitted before the boundary are
+        // still reported (encode-submit only) rather than silently lost.
+        flush_target_pending(targets);
 
         // No encoder EOS and no `avcodec_flush_buffers` here: in-run epoch
         // boundaries keep the source-independent encoders and their reordered
@@ -2314,17 +2480,21 @@
         } else {
             DrainBoundary::None
         };
+        let mut spans = Vec::new();
         drain_encoder_tail(
             targets.video_encoder,
             targets.mux,
             PacketClock::video(),
             "video",
             video_boundary,
+            &mut spans,
         )?;
+        trace_drained_spans(targets, &spans, *state.generation);
 
         // An audio encoder's flushed packet timestamps are not authoritative;
         // the AudioPacketClock continues from the last written packet.
         let audio_tail_pts = state.audio_packet_clock.next_out();
+        let mut spans = Vec::new();
         drain_encoder_tail(
             targets.audio_encoder,
             targets.mux,
@@ -2335,7 +2505,11 @@
             ),
             "audio",
             DrainBoundary::None,
-        )
+            &mut spans,
+        )?;
+        trace_drained_spans(targets, &spans, *state.generation);
+        flush_target_pending(targets);
+        Ok(())
     }
 
     /// Send EOS to a flush-capable encoder and drain its delayed tail through
@@ -2347,6 +2521,7 @@
         clock: PacketClock<'_>,
         stream: &'static str,
         boundary: DrainBoundary,
+        spans: &mut Vec<PacketSpan>,
     ) -> Result<(), TaskError> {
         if !encoder.advertises_encoder_flush() {
             log::info!(
@@ -2358,9 +2533,180 @@
         encoder.send_frame(None).map_err(|error| {
             restartable(RestartableError::EncodeDied(error.description()))
         })?;
-        drain_encoded_limited(encoder, mux, clock, MAX_TAIL_PACKETS, boundary)?;
+        drain_encoded_limited(encoder, mux, clock, MAX_TAIL_PACKETS, boundary, spans)?;
         log::info!(target: "media", "graceful stop: {stream} encoder tail drained");
         Ok(())
+    }
+
+    /// Emit every pending trace as encode-submit only.
+    fn flush_pending_map<F: FnMut(FrameTrace)>(
+        pending: &mut BTreeMap<i64, FrameTrace>,
+        mut emit: F,
+    ) {
+        for (_, trace) in std::mem::take(pending) {
+            emit(trace);
+        }
+    }
+
+    /// Hold one audio trace until the encoded packet carrying `packet_pts`
+    /// arrives.  Evicting the oldest pending trace as submit-only keeps the map
+    /// bounded across a stuck drain.
+    fn stash_pending_audio(
+        pending: &mut BTreeMap<i64, FrameTrace>,
+        telemetry: &strimserver_v2::telemetry::TelemetryHandle,
+        packet_pts: i64,
+        trace: FrameTrace,
+    ) {
+        if pending.len() >= MAX_PENDING_ENCODE_TRACES {
+            if let Some((_, oldest)) = pending.pop_first() {
+                telemetry.record(oldest);
+            }
+        }
+        pending.insert(packet_pts, trace);
+    }
+
+    /// One encoded packet's receive and write timestamps, captured by
+    /// [`drain_encoded_limited`].  `packet` values are the final encoder
+    /// timestamps handed to the muxer.
+    #[derive(Clone, Copy, Debug, Default)]
+    struct PacketSpan {
+        receive_enter_ns: u64,
+        receive_exit_ns: u64,
+        write_enter_ns: u64,
+        write_exit_ns: u64,
+        pts: i64,
+        dts: i64,
+        size: u64,
+        keyframe: bool,
+        /// 0 = video, 1 = audio (the trace media discriminants).
+        stream: u8,
+    }
+
+    /// Attach one written packet's mux/RTMP spans and output metadata.
+    fn apply_packet_output(trace: &mut FrameTrace, span: &PacketSpan) {
+        trace.stage_mut(STAGE_MUX).mark(span.write_enter_ns, span.write_exit_ns);
+        trace.stages[STAGE_MUX].bytes = span.size;
+        trace.stage_mut(STAGE_RTMP).mark(span.write_enter_ns, span.write_exit_ns);
+        trace.stages[STAGE_RTMP].bytes = span.size;
+        trace.out_bytes = span.size;
+        trace.out_stream_index = if span.stream == MEDIA_AUDIO { 1 } else { 0 };
+        trace.media = span.stream;
+        trace.keyframe = u8::from(span.keyframe);
+        trace.pts_us = span.pts;
+        trace.dts_us = span.dts;
+    }
+
+    /// A packet with no matching submitted frame (flush/epoch tail) gets its
+    /// own trace id and packet PTS.  The receive span stands in for encode
+    /// completion because there is no send_frame to anchor it.
+    fn standalone_packet_trace(span: &PacketSpan, source: u8, generation: u64) -> FrameTrace {
+        let mut trace = FrameTrace::new(span.stream, source, generation);
+        trace
+            .stage_mut(STAGE_ENCODE)
+            .mark(span.receive_enter_ns, span.receive_exit_ns);
+        trace.stages[STAGE_ENCODE].wait_ns = span
+            .receive_exit_ns
+            .saturating_sub(span.receive_enter_ns);
+        trace
+    }
+
+    /// Match each written packet to the pending frame of the same media stream
+    /// keyed by encoder PTS.  Video and audio maps are separate so equal PTS
+    /// values can never consume each other's trace.  The first packet for a
+    /// frame owns its trace; extra or unmatched packets are emitted standalone.
+    fn attribute_packet_spans_split<F: FnMut(FrameTrace)>(
+        spans: &[PacketSpan],
+        pending_video: &mut BTreeMap<i64, FrameTrace>,
+        pending_audio: &mut BTreeMap<i64, FrameTrace>,
+        source: u8,
+        generation: u64,
+        mut emit: F,
+    ) {
+        for span in spans {
+            let pending = if span.stream == MEDIA_AUDIO {
+                &mut *pending_audio
+            } else {
+                &mut *pending_video
+            };
+            let matched = pending.remove(&span.pts);
+            let mut trace = match matched {
+                Some(mut trace) => {
+                    let encode_enter = trace.stages[STAGE_ENCODE].enter_ns;
+                    trace
+                        .stage_mut(STAGE_ENCODE)
+                        .mark(encode_enter, span.receive_exit_ns);
+                    trace.stages[STAGE_ENCODE].wait_ns = span
+                        .receive_exit_ns
+                        .saturating_sub(span.receive_enter_ns);
+                    trace
+                }
+                None => standalone_packet_trace(span, source, generation),
+            };
+            apply_packet_output(&mut trace, span);
+            emit(trace);
+        }
+    }
+
+    /// Video-only convenience wrapper retained for the video-path tests: an
+    /// audio packet never consumes the video pending map.
+    #[cfg(test)]
+    fn attribute_packet_spans<F: FnMut(FrameTrace)>(
+        spans: &[PacketSpan],
+        pending_video: &mut BTreeMap<i64, FrameTrace>,
+        source: u8,
+        generation: u64,
+        emit: F,
+    ) {
+        let mut pending_audio = BTreeMap::new();
+        attribute_packet_spans_split(
+            spans,
+            pending_video,
+            &mut pending_audio,
+            source,
+            generation,
+            emit,
+        );
+    }
+
+    /// Attribute spans from an epoch/tail drain using the targets' telemetry
+    /// and pending-frame maps.  A target without a map still emits standalone
+    /// packet traces.
+    fn trace_drained_spans<S>(
+        targets: &mut DrainTargets<'_, S>,
+        spans: &[PacketSpan],
+        generation: u64,
+    ) {
+        let telemetry = targets.telemetry.clone();
+        let source = targets.trace_source;
+        let mut fallback_video = BTreeMap::new();
+        let mut fallback_audio = BTreeMap::new();
+        let pending_video = match targets.pending_encode.as_deref_mut() {
+            Some(pending) => pending,
+            None => &mut fallback_video,
+        };
+        let pending_audio = match targets.pending_audio_encode.as_deref_mut() {
+            Some(pending) => pending,
+            None => &mut fallback_audio,
+        };
+        attribute_packet_spans_split(
+            spans,
+            pending_video,
+            pending_audio,
+            source,
+            generation,
+            |trace| telemetry.record(trace),
+        );
+    }
+
+    /// Emit frames still waiting for a packet at an epoch boundary.
+    fn flush_target_pending<S>(targets: &mut DrainTargets<'_, S>) {
+        let telemetry = targets.telemetry.clone();
+        if let Some(pending) = targets.pending_encode.as_deref_mut() {
+            flush_pending_map(pending, |trace| telemetry.record(trace));
+        }
+        if let Some(pending) = targets.pending_audio_encode.as_deref_mut() {
+            flush_pending_map(pending, |trace| telemetry.record(trace));
+        }
     }
 
     /// The narrow production seam between the run loop and the processing
@@ -2375,6 +2721,7 @@
     fn process_video<S: RtmpSession, C: MonotonicClock, P: PacerSleeper>(
         resources: &mut StartupResources,
         packet: &strimserver_v2::media::av::Packet,
+        timing: PacketTiming,
         mux: &mut S,
         tracker: &mut DecodeErrorTracker,
         generation: u64,
@@ -2386,6 +2733,7 @@
         pacing: &mut PacingController<C, P>,
         cancelled: &std::sync::atomic::AtomicBool,
         timer: &mut MediaTimerRun,
+        packet_spans: &mut Vec<PacketSpan>,
     ) -> Result<(), TaskError> {
         let mut frames = Vec::new();
         // Tag decoded frames with their real provenance so the ledger/arbiter
@@ -2399,14 +2747,20 @@
             SourceId::Offline => "offline",
         };
         let decode_errors_before = tracker.total_errors();
-        let action = decode_packet(
+        let mut decode_timing = DecodeTiming::default();
+        let action = decode_packet_timed(
             &mut resources.source.video_decoder,
             packet,
             source_id,
             generation,
             tracker,
             &mut frames,
+            &mut decode_timing,
+            &mut trace::monotonic_ns,
         );
+        let decode_enter_ns = decode_timing.decode_enter_ns();
+        let decode_exit_ns = decode_timing.decode_exit_ns();
+        let decode_wait_ns = decode_timing.wait_ns();
         // A tolerated decode error consumed the unit without producing a
         // frame; count it at the real drop point (MAJ-01/D-06). The tracker's
         // total is monotonic, so a burst reset cannot hide the first error of
@@ -2416,6 +2770,17 @@
             resources
                 .metrics
                 .inc_video_frames_dropped("decode", "decode-error");
+            let mut failed = trace_base(
+                timing,
+                MEDIA_VIDEO,
+                trace_source(video_source),
+                generation,
+                packet,
+            );
+            failed.stage_mut(STAGE_DECODE).mark(decode_enter_ns, decode_exit_ns);
+            failed.stages[STAGE_DECODE].wait_ns = decode_wait_ns;
+            failed.mark_drop(STAGE_DECODE, DROP_DECODE_ERROR);
+            resources.telemetry.record(failed);
         }
         if action == DecodeAction::Restart {
             resources.metrics.inc_video_decode_errors(source_label);
@@ -2427,7 +2792,13 @@
             resources.metrics.inc_video_frames_decoded(source_label);
         }
 
+        let mut unused_audio_pending = BTreeMap::new();
         for mut frame in frames {
+            let filter_enter_ns = trace::monotonic_ns();
+            let mut filter_gpu_start = resources
+                .hw
+                .as_ref()
+                .and_then(|hw| hw.record_gpu_event());
             resources
                 .source
                 .video_filter
@@ -2436,6 +2807,20 @@
                     resources
                         .metrics
                         .inc_video_frames_dropped("filter", "filter-error");
+                    let mut failed = trace_base(
+                        timing,
+                        MEDIA_VIDEO,
+                        trace_source(video_source),
+                        generation,
+                        packet,
+                    );
+                    failed.stage_mut(STAGE_DECODE).mark(decode_enter_ns, decode_exit_ns);
+                    failed.stages[STAGE_DECODE].wait_ns = decode_wait_ns;
+                    failed.stage_mut(STAGE_FILTER).mark(filter_enter_ns, trace::monotonic_ns());
+                    failed.stages[STAGE_FILTER].gpu_start_event =
+                        filter_gpu_start.take().unwrap_or(0);
+                    failed.mark_drop(STAGE_FILTER, DROP_FILTER_ERROR);
+                    resources.telemetry.record(failed);
                     restartable(RestartableError::DecodeDied(error.description()))
                 })?;
             loop {
@@ -2450,6 +2835,24 @@
                         let frame_is_key = filtered.is_key() || *force_idr;
                         let gate = timer.before_submit(timer.media_pts(output), frame_is_key);
                         if gate == VideoGate::StopBeforeSubmit {
+                            let mut failed = trace_base(
+                                timing,
+                                MEDIA_VIDEO,
+                                trace_source(video_source),
+                                generation,
+                                packet,
+                            );
+                            failed
+                                .stage_mut(STAGE_DECODE)
+                                .mark(decode_enter_ns, decode_exit_ns);
+                            failed.stages[STAGE_DECODE].wait_ns = decode_wait_ns;
+                            failed
+                                .stage_mut(STAGE_FILTER)
+                                .mark(filter_enter_ns, trace::monotonic_ns());
+                            failed.stages[STAGE_FILTER].gpu_start_event =
+                                filter_gpu_start.take().unwrap_or(0);
+                            failed.mark_drop(STAGE_ENCODE, DROP_BOUNDARY);
+                            resources.telemetry.record(failed);
                             return Ok(());
                         }
                         let boundary = if gate == VideoGate::SubmitBoundary {
@@ -2457,6 +2860,27 @@
                         } else {
                             DrainBoundary::None
                         };
+                        let mut frame_trace = trace_base(
+                            timing,
+                            MEDIA_VIDEO,
+                            trace_source(video_source),
+                            generation,
+                            packet,
+                        );
+                        frame_trace
+                            .stage_mut(STAGE_DECODE)
+                            .mark(decode_enter_ns, decode_exit_ns);
+                        frame_trace.stages[STAGE_DECODE].wait_ns = decode_wait_ns;
+                        frame_trace
+                            .stage_mut(STAGE_FILTER)
+                            .mark(filter_enter_ns, trace::monotonic_ns());
+                        frame_trace.stages[STAGE_FILTER].gpu_start_event =
+                            filter_gpu_start.take().unwrap_or(0);
+                        frame_trace.stages[STAGE_FILTER].gpu_end_event = resources
+                            .hw
+                            .as_ref()
+                            .and_then(|hw| hw.record_gpu_event())
+                            .unwrap_or(0);
                         // Pace the rebased output timeline before submitting
                         // the frame.  Audio packets are interleaved in file
                         // order, so this wait cannot let audio run ahead by
@@ -2486,13 +2910,32 @@
                             resources.metrics.inc_force_idr("reconnect");
                         }
                         apply_forced_idr(&mut filtered, force_idr);
+                        let encode_enter_ns = trace::monotonic_ns();
+                        let encode_gpu_start = resources
+                            .hw
+                            .as_ref()
+                            .and_then(|hw| hw.record_gpu_event());
                         resources
                             .video_encoder
                             .send_frame(Some(&filtered))
                             .map_err(|error| {
                                 restartable(RestartableError::EncodeDied(error.description()))
                             })?;
+                        let encode_submit_exit_ns = trace::monotonic_ns();
                         resources.metrics.inc_video_frames_encoded();
+                        // Hold the trace until the packet carrying this PTS is
+                        // written; B-frames reorder completion across sends.
+                        frame_trace
+                            .stage_mut(STAGE_ENCODE)
+                            .mark(encode_enter_ns, encode_submit_exit_ns);
+                        frame_trace.stages[STAGE_ENCODE].gpu_start_event =
+                            encode_gpu_start.unwrap_or(0);
+                        frame_trace.stages[STAGE_ENCODE].gpu_end_event = resources
+                            .hw
+                            .as_ref()
+                            .and_then(|hw| hw.record_gpu_event())
+                            .unwrap_or(0);
+                        resources.stash_pending_encode(pts, frame_trace);
                         let before = resources.video_encoder.video_ledger_counters();
                         let outcome = drain_encoded_limited(
                             &mut resources.video_encoder,
@@ -2500,7 +2943,17 @@
                             PacketClock::video(),
                             usize::MAX,
                             boundary,
+                            packet_spans,
                         )?;
+                        let telemetry = resources.telemetry.clone();
+                        attribute_packet_spans_split(
+                            packet_spans,
+                            &mut resources.pending_encode,
+                            &mut unused_audio_pending,
+                            trace_source(video_source),
+                            generation,
+                            |trace| telemetry.record(trace),
+                        );
                         let after = resources.video_encoder.video_ledger_counters();
                         let ledger_dropped = (after.dropped_empty
                             .saturating_sub(before.dropped_empty)
@@ -2554,6 +3007,9 @@
         audio_samples: &mut i64,
         silence: &mut SilenceGenerator,
         target_output_90k: i64,
+        source: u8,
+        generation: u64,
+        packet_spans: &mut Vec<PacketSpan>,
     ) -> Result<(), TaskError> {
         if target_output_90k <= 0 {
             return Ok(());
@@ -2572,19 +3028,45 @@
             let pts = rescale(output_pts, OUTPUT_90K, AUDIO_ENCODER_TIME_BASE)
                 .unwrap_or(output_pts);
             frame.set_pts(pts);
+            let mut audio_trace = FrameTrace::new(MEDIA_AUDIO, source, generation);
+            let encode_enter_ns = trace::monotonic_ns();
             resources
                 .audio_encoder
                 .send_frame(Some(&frame))
                 .map_err(|error| {
                     restartable(RestartableError::EncodeDied(error.description()))
                 })?;
+            let encode_submit_exit_ns = trace::monotonic_ns();
+            audio_trace
+                .stage_mut(STAGE_ENCODE)
+                .mark(encode_enter_ns, encode_submit_exit_ns);
             resources.metrics.inc_audio_frames_encoded();
             *audio_samples = audio_samples.saturating_add(i64::from(nb_samples));
-            drain_encoded(
+            let packet_pts = clock.next_out().max(pts);
+            stash_pending_audio(
+                &mut resources.pending_audio_encode,
+                &resources.telemetry,
+                packet_pts,
+                audio_trace,
+            );
+            drain_encoded_limited(
                 &mut resources.audio_encoder,
                 mux,
                 PacketClock::audio(clock, pts, i64::from(nb_samples)),
+                usize::MAX,
+                DrainBoundary::None,
+                packet_spans,
             )?;
+            let telemetry = resources.telemetry.clone();
+            let mut unused_video_pending = BTreeMap::new();
+            attribute_packet_spans_split(
+                packet_spans,
+                &mut unused_video_pending,
+                &mut resources.pending_audio_encode,
+                source,
+                generation,
+                |trace| telemetry.record(trace),
+            );
         }
         Ok(())
     }
@@ -2607,6 +3089,37 @@
         true
     }
 
+    /// Build the ingress half of a trace (SRT + demux) from the demux timing.
+    fn trace_base(
+        timing: PacketTiming,
+        media: u8,
+        source: u8,
+        generation: u64,
+        packet: &Packet,
+    ) -> FrameTrace {
+        let mut trace = FrameTrace::new(media, source, generation);
+        trace.pts_us = packet.pts();
+        trace.dts_us = packet.dts();
+        trace.keyframe = u8::from(packet.is_key());
+        if timing.read_exit_ns != 0 {
+            let srt = trace.stage_mut(STAGE_SRT);
+            srt.mark(timing.srt_enter_ns, timing.srt_exit_ns);
+            srt.bytes = timing.srt_bytes;
+            srt.wait_ns = timing.srt_wait_ns;
+            let demux = trace.stage_mut(STAGE_DEMUX);
+            demux.mark(timing.read_enter_ns, timing.read_exit_ns);
+            demux.bytes = packet.size() as u64;
+        }
+        trace
+    }
+
+    fn trace_source(source: VideoSource) -> u8 {
+        match source {
+            VideoSource::Live => SOURCE_LIVE,
+            VideoSource::Offline => SOURCE_OFFLINE,
+        }
+    }
+
     /// Mark exactly the next frame as an IDR after a (re)connect (D70).
     pub(crate) fn apply_forced_idr(frame: &mut Frame, force_idr: &mut bool) {
         if *force_idr {
@@ -2619,6 +3132,9 @@
     fn process_audio<S: RtmpSession>(
         resources: &mut StartupResources,
         packet: &strimserver_v2::media::av::Packet,
+        timing: PacketTiming,
+        source: u8,
+        generation: u64,
         mux: &mut S,
         rebaser: &mut OutputRebaser,
         audio_packet_clock: &mut AudioPacketClock,
@@ -2626,6 +3142,7 @@
         tracker: &mut DecodeErrorTracker,
         boundary_pts: Option<i64>,
         media_time_offset: i64,
+        packet_spans: &mut Vec<PacketSpan>,
     ) -> Result<(), TaskError> {
         // A video-only source has no audio decoder to feed (D74/Q8a).
         let Some(audio_decoder) = resources.source.audio_decoder.as_mut() else {
@@ -2642,11 +3159,24 @@
         // filter error) must not abort egress. Mirrors v1's
         // `-err_detect ignore_err`: count it against media time, drop the bad
         // unit, and only restart after the sustained-error window (D127).
-        if let Err(error) = audio_decoder.send_packet(packet) {
+        let decode_enter_ns = trace::monotonic_ns();
+        let send_result = audio_decoder.send_packet(packet);
+        let decode_exit_ns = trace::monotonic_ns();
+        if let Err(error) = send_result {
             if error.code != AVERROR_EAGAIN {
                 resources
                     .metrics
                     .inc_audio_frames_dropped("decode");
+                let mut failed = trace_base(
+                    timing,
+                    MEDIA_AUDIO,
+                    source,
+                    generation,
+                    packet,
+                );
+                failed.stage_mut(STAGE_DECODE).mark(decode_enter_ns, decode_exit_ns);
+                failed.mark_drop(STAGE_DECODE, DROP_DECODE_ERROR);
+                resources.telemetry.record(failed);
                 tolerate_audio_decode_error(
                     tracker,
                     media_time_us,
@@ -2656,10 +3186,12 @@
             }
         }
 
+        let mut unused_video_pending = BTreeMap::new();
         loop {
             match audio_decoder.receive_frame() {
                 Ok(Some(mut frame)) => {
                     tracker.record_success();
+                    let filter_enter_ns = trace::monotonic_ns();
                     if let Err(error) = audio_filter.push_frame(&mut frame) {
                         resources
                             .metrics
@@ -2688,6 +3220,23 @@
                                 let pts = rescale(output, OUTPUT_90K, AUDIO_ENCODER_TIME_BASE)
                                     .unwrap_or(output);
                                 filtered.set_pts(pts);
+                                let mut audio_trace = trace_base(
+                                    timing,
+                                    MEDIA_AUDIO,
+                                    source,
+                                    generation,
+                                    packet,
+                                );
+                                audio_trace
+                                    .stage_mut(STAGE_DECODE)
+                                    .mark(decode_enter_ns, decode_exit_ns);
+                                audio_trace
+                                    .stage_mut(STAGE_FILTER)
+                                    .mark(filter_enter_ns, trace::monotonic_ns());
+                                // Hold the trace until the packet carrying this
+                                // encoder PTS is written; a zero-packet submit
+                                // is later flushed as encode-submit only.
+                                let encode_enter_ns = trace::monotonic_ns();
                                 resources
                                     .audio_encoder
                                     .send_frame(Some(&filtered))
@@ -2696,12 +3245,41 @@
                                             error.description(),
                                         ))
                                     })?;
+                                let encode_submit_exit_ns = trace::monotonic_ns();
                                 resources.metrics.inc_audio_frames_encoded();
-                                drain_encoded(
+                                audio_trace.stage_mut(STAGE_ENCODE).mark(
+                                    encode_enter_ns,
+                                    encode_submit_exit_ns,
+                                );
+                                // Key by the PTS the packet will actually carry:
+                                // `AudioPacketClock` clamps to its monotonic
+                                // next-out value, which can differ from the
+                                // frame PTS by a tick after a discontinuity.
+                                // Reading it here only observes the clock.
+                                let packet_pts = audio_packet_clock.next_out().max(pts);
+                                stash_pending_audio(
+                                    &mut resources.pending_audio_encode,
+                                    &resources.telemetry,
+                                    packet_pts,
+                                    audio_trace,
+                                );
+                                drain_encoded_limited(
                                     &mut resources.audio_encoder,
                                     mux,
                                     PacketClock::audio(audio_packet_clock, pts, samples),
+                                    usize::MAX,
+                                    DrainBoundary::None,
+                                    packet_spans,
                                 )?;
+                                let telemetry = resources.telemetry.clone();
+                                attribute_packet_spans_split(
+                                    packet_spans,
+                                    &mut unused_video_pending,
+                                    &mut resources.pending_audio_encode,
+                                    source,
+                                    generation,
+                                    |trace| telemetry.record(trace),
+                                );
                             }
                             Ok(None) => break,
                             Err(error) => {
@@ -2820,6 +3398,9 @@
         request_idr: bool,
         /// A graceful-finish drain saw and dropped the next GOP's keyframe.
         boundary_keyframe: bool,
+        /// Packets accepted and written by this drain, and their payload bytes.
+        packets_written: u64,
+        bytes_written: u64,
     }
 
     /// Whether a drain must stop at the first encoded keyframe of the next GOP.
@@ -2863,12 +3444,25 @@
     /// Video packets are classified against the app-authoritative ledger
     /// **before** DTS generation; only accepted packets reach
     /// `fill_video_dts` and the muxer.  Audio is unchanged (D88).
+    ///
+    /// Retained as the unbounded convenience form for the drain tests; every
+    /// production path now uses [`drain_encoded_limited`] so it can trace the
+    /// written packets.
+    #[allow(dead_code)]
     fn drain_encoded<S: RtmpSession, P: EncodedPacketSource>(
         source: &mut P,
         mux: &mut S,
         clock: PacketClock<'_>,
     ) -> Result<EncodedDrainOutcome, TaskError> {
-        drain_encoded_limited(source, mux, clock, usize::MAX, DrainBoundary::None)
+        let mut spans = Vec::new();
+        drain_encoded_limited(
+            source,
+            mux,
+            clock,
+            usize::MAX,
+            DrainBoundary::None,
+            &mut spans,
+        )
     }
 
     /// Bounded form of [`drain_encoded`] used by the graceful-stop tail drain.
@@ -2880,14 +3474,17 @@
         mut clock: PacketClock<'_>,
         max_packets: usize,
         boundary: DrainBoundary,
+        spans: &mut Vec<PacketSpan>,
     ) -> Result<EncodedDrainOutcome, TaskError> {
         let kind = clock.stream();
         let mut outcome = EncodedDrainOutcome::default();
         let mut processed = 0usize;
+        spans.clear();
         loop {
             if processed >= max_packets {
                 return Ok(outcome);
             }
+            let receive_enter_ns = trace::monotonic_ns();
             let packet = match source.receive_encoded() {
                 Ok(Some(packet)) => packet,
                 Ok(None) => return Ok(outcome),
@@ -2897,6 +3494,7 @@
                     )));
                 }
             };
+            let receive_exit_ns = trace::monotonic_ns();
             processed += 1;
             let dts = packet.dts();
             let pts = packet.pts();
@@ -2978,9 +3576,28 @@
                     }
                 }
             }
+            let write_enter_ns = trace::monotonic_ns();
             mux.write_packet(&mut encoded).map_err(|error| {
                 restartable(RestartableError::RtmpDisconnect(error.to_string()))
             })?;
+            let write_exit_ns = trace::monotonic_ns();
+            outcome.packets_written += 1;
+            outcome.bytes_written = outcome.bytes_written.saturating_add(size as u64);
+            spans.push(PacketSpan {
+                receive_enter_ns,
+                receive_exit_ns,
+                write_enter_ns,
+                write_exit_ns,
+                pts: encoded.pts(),
+                dts: encoded.dts(),
+                size: size.max(0) as u64,
+                keyframe: is_key,
+                stream: if kind == StreamKind::Audio {
+                    MEDIA_AUDIO
+                } else {
+                    MEDIA_VIDEO
+                },
+            });
         }
     }
 
@@ -3174,6 +3791,10 @@
                     video_encoder: &mut video_encoder,
                     audio_encoder: &mut audio_encoder,
                     mux: &mut mux,
+                    telemetry: &strimserver_v2::telemetry::TelemetryHandle::disabled(),
+                    pending_encode: None,
+                    pending_audio_encode: None,
+                    trace_source: SOURCE_OFFLINE,
                 },
                 &mut EpochState {
                     rebaser: &mut rebaser,
@@ -3299,6 +3920,9 @@
                 metrics: Arc::new(
                     strimserver_v2::control::metrics::Metrics::new("test", "test"),
                 ),
+                telemetry: strimserver_v2::telemetry::TelemetryHandle::disabled(),
+                pending_encode: BTreeMap::new(),
+                pending_audio_encode: BTreeMap::new(),
             }
         }
 
@@ -3370,6 +3994,7 @@
                         pacing,
                         cancelled: &state.cancelled,
                         timer: &mut timer,
+                        packet_spans: Vec::new(),
                     };
                     run.process_item(&item, item_from_live)
                         .expect("production media dispatch succeeds");
@@ -3495,6 +4120,9 @@
                 metrics: Arc::new(
                     strimserver_v2::control::metrics::Metrics::new("test", "test"),
                 ),
+                telemetry: strimserver_v2::telemetry::TelemetryHandle::disabled(),
+                pending_encode: BTreeMap::new(),
+                pending_audio_encode: BTreeMap::new(),
             }
         }
 
@@ -4902,6 +5530,10 @@
                         video_encoder: &mut video_encoder,
                         audio_encoder: &mut audio_encoder,
                         mux: &mut mux,
+                        telemetry: &strimserver_v2::telemetry::TelemetryHandle::disabled(),
+                        pending_encode: None,
+                        pending_audio_encode: None,
+                        trace_source: SOURCE_OFFLINE,
                     },
                     &mut EpochState {
                         rebaser: &mut rebaser,
@@ -5095,6 +5727,10 @@
                     video_encoder: &mut resources.video_encoder,
                     audio_encoder: &mut resources.audio_encoder,
                     mux: &mut mux,
+                    telemetry: &resources.telemetry,
+                    pending_encode: Some(&mut resources.pending_encode),
+                    pending_audio_encode: Some(&mut resources.pending_audio_encode),
+                    trace_source: SOURCE_OFFLINE,
                 },
                 &mut EpochState {
                     rebaser: &mut rebaser,
@@ -5214,6 +5850,10 @@
                     video_encoder: &mut resources.video_encoder,
                     audio_encoder: &mut resources.audio_encoder,
                     mux: &mut mux,
+                    telemetry: &resources.telemetry,
+                    pending_encode: Some(&mut resources.pending_encode),
+                    pending_audio_encode: Some(&mut resources.pending_audio_encode),
+                    trace_source: SOURCE_OFFLINE,
                 },
                 &mut EpochState {
                     rebaser: &mut rebaser,
@@ -5302,6 +5942,10 @@
                     video_encoder: &mut resources.video_encoder,
                     audio_encoder: &mut resources.audio_encoder,
                     mux: &mut mux,
+                    telemetry: &resources.telemetry,
+                    pending_encode: Some(&mut resources.pending_encode),
+                    pending_audio_encode: Some(&mut resources.pending_audio_encode),
+                    trace_source: SOURCE_OFFLINE,
                 },
                 &mut EpochState {
                     rebaser: &mut rebaser,
@@ -5363,6 +6007,7 @@
             let mut audio_packet_clock = AudioPacketClock::new();
             let mut audio_samples = 0i64;
             let mut tracker = DecodeErrorTracker::new();
+            let mut packet_spans = Vec::new();
 
             let mut audio_items = Vec::new();
             while audio_items.len() < 8 {
@@ -5381,6 +6026,9 @@
                 process_audio(
                     &mut resources,
                     &item.packet,
+                    item.timing,
+                    SOURCE_OFFLINE,
+                    1,
                     &mut mux,
                     &mut rebaser,
                     &mut audio_packet_clock,
@@ -5388,6 +6036,7 @@
                     &mut tracker,
                     None,
                     0,
+                    &mut packet_spans,
                 )
                 .expect("healthy AAC decodes");
             }
@@ -5404,6 +6053,9 @@
             process_audio(
                 &mut resources,
                 &corrupt,
+                audio_items[3].timing,
+                SOURCE_OFFLINE,
+                1,
                 &mut mux,
                 &mut rebaser,
                 &mut audio_packet_clock,
@@ -5411,6 +6063,7 @@
                 &mut tracker,
                 None,
                 0,
+                &mut packet_spans,
             )
             .expect("a recoverable AAC fault must not abort egress");
             assert!(
@@ -5422,6 +6075,9 @@
                 process_audio(
                     &mut resources,
                     &item.packet,
+                    item.timing,
+                    SOURCE_OFFLINE,
+                    1,
                     &mut mux,
                     &mut rebaser,
                     &mut audio_packet_clock,
@@ -5429,6 +6085,7 @@
                     &mut tracker,
                     None,
                     0,
+                    &mut packet_spans,
                 )
                 .expect("audio continues after a corrupt packet");
             }
@@ -5459,6 +6116,7 @@
             let mut audio_packet_clock = AudioPacketClock::new();
             let mut audio_samples = 0i64;
             let mut tracker = DecodeErrorTracker::new();
+            let mut packet_spans = Vec::new();
 
             let mut audio_items = Vec::new();
             while audio_items.len() < 16 {
@@ -5486,6 +6144,9 @@
                 process_audio(
                     &mut resources,
                     &audio_items[fed].packet,
+                    audio_items[fed].timing,
+                    SOURCE_OFFLINE,
+                    1,
                     &mut mux,
                     &mut rebaser,
                     &mut audio_packet_clock,
@@ -5493,6 +6154,7 @@
                     &mut tracker,
                     None,
                     0,
+                    &mut packet_spans,
                 )
                 .expect("healthy AAC decodes");
                 fed += 1;
@@ -5508,6 +6170,9 @@
                 process_audio(
                     &mut resources,
                     &item.packet,
+                    item.timing,
+                    SOURCE_OFFLINE,
+                    1,
                     &mut mux,
                     &mut rebaser,
                     &mut audio_packet_clock,
@@ -5515,6 +6180,7 @@
                     &mut tracker,
                     Some(boundary),
                     0,
+                    &mut packet_spans,
                 )
                 .expect("a boundary cut is not an error");
             }
@@ -5588,6 +6254,7 @@
                     pacing: &mut pacing,
                     cancelled: &cancelled,
                     timer: &mut timer,
+                    packet_spans: Vec::new(),
                 };
                 run.process_item(item, false)
             };
@@ -5894,6 +6561,273 @@
             );
             assert_ne!(flags & AVFMT_FLAG_GENPTS, 0, "genpts missing: {flags:#x}");
         }
+
+        #[test]
+        fn epoch_audio_filter_drain_traces_every_written_packet_once() {
+            let mut resources =
+                software_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let (telemetry, traces) =
+                strimserver_v2::telemetry::TelemetryHandle::recording();
+            resources.telemetry = telemetry;
+            let (mut mux, peer, _captured) =
+                tcp_recording_av_mux(&resources.video_encoder, &resources.audio_encoder);
+
+            // `asetnsamples=n=1024` buffers this 512-sample frame until the
+            // graph EOF, so the production epoch drain is what emits it.
+            let mut audio_filter = FilterGraph::audio(
+                audio_filter_chain(),
+                "time_base=1/48000:sample_rate=48000:sample_fmt=s16:channel_layout=stereo",
+            )
+            .expect("test audio graph builds");
+            let mut buffered =
+                Frame::new_audio(48_000, AV_SAMPLE_FMT_S16, 512, 2, 0).expect("audio frame");
+            buffered.fill_silence();
+            audio_filter
+                .push_frame(&mut buffered)
+                .expect("the audio graph accepts the buffered frame");
+            resources.source.audio_filter = Some(audio_filter);
+
+            let mut rebaser = OutputRebaser::new();
+            let mut clock = AudioPacketClock::new();
+            let mut samples = 0i64;
+            let mut sink_tb = resources.source.video_filter.sink_time_base();
+            let mut force_idr = true;
+            let mut video_tracker = DecodeErrorTracker::new();
+            let mut audio_tracker = DecodeErrorTracker::new();
+            let mut generation = 7u64;
+            finish_epoch_pipeline(
+                &mut DrainTargets {
+                    video_filter: &mut resources.source.video_filter,
+                    audio_filter: resources.source.audio_filter.as_mut(),
+                    video_encoder: &mut resources.video_encoder,
+                    audio_encoder: &mut resources.audio_encoder,
+                    mux: &mut mux,
+                    telemetry: &resources.telemetry,
+                    pending_encode: Some(&mut resources.pending_encode),
+                    pending_audio_encode: Some(&mut resources.pending_audio_encode),
+                    trace_source: SOURCE_OFFLINE,
+                },
+                &mut EpochState {
+                    rebaser: &mut rebaser,
+                    audio_packet_clock: &mut clock,
+                    audio_samples: &mut samples,
+                    video_sink_tb: &mut sink_tb,
+                    force_idr: &mut force_idr,
+                    video_tracker: &mut video_tracker,
+                    audio_tracker: &mut audio_tracker,
+                    generation: &mut generation,
+                },
+                None,
+                0,
+            )
+            .expect("the epoch audio filter drain succeeds");
+
+            let written = mux
+                .timestamps
+                .iter()
+                .filter(|(stream, _, _)| *stream == StreamKind::Audio)
+                .count();
+            let emitted: Vec<_> = traces.try_iter().collect();
+            assert_eq!(written, 1, "the padded filter tail writes one AAC packet");
+            assert_eq!(
+                emitted.len(),
+                written,
+                "each written epoch packet must produce exactly one trace"
+            );
+            assert!(
+                resources.pending_audio_encode.is_empty(),
+                "the matching packet consumes the pending audio trace"
+            );
+            for trace in &emitted {
+                assert_eq!(trace.media, MEDIA_AUDIO);
+                assert_eq!(trace.generation, 7);
+                assert!(trace.stages[STAGE_ENCODE].present > 0);
+                assert!(trace.stages[STAGE_MUX].present > 0);
+                assert!(trace.stages[STAGE_RTMP].present > 0);
+                assert!(trace.stages[STAGE_MUX].bytes > 0);
+            }
+
+            mux.write_trailer().expect("FLV trailer writes");
+            drop(mux);
+            peer.join().expect("peer thread exits");
+        }
+
+        #[test]
+        fn synthetic_silence_packets_are_traced_once() {
+            let mut resources =
+                software_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let (telemetry, traces) =
+                strimserver_v2::telemetry::TelemetryHandle::recording();
+            resources.telemetry = telemetry;
+            let (mut mux, peer, _captured) =
+                tcp_recording_av_mux(&resources.video_encoder, &resources.audio_encoder);
+            let mut rebaser = OutputRebaser::new();
+            let mut clock = AudioPacketClock::new();
+            let mut samples = 0i64;
+            let mut silence = SilenceGenerator::new();
+            let mut spans = Vec::new();
+
+            // 3840 output ticks => 2048 samples => two AAC frames.
+            emit_silence_until(
+                &mut resources,
+                &mut mux,
+                &mut rebaser,
+                &mut clock,
+                &mut samples,
+                &mut silence,
+                3_840,
+                SOURCE_OFFLINE,
+                7,
+                &mut spans,
+            )
+            .expect("synthetic silence encodes and drains");
+
+            let written = mux
+                .timestamps
+                .iter()
+                .filter(|(stream, _, _)| *stream == StreamKind::Audio)
+                .count();
+            let mut emitted: Vec<_> = traces.try_iter().collect();
+            assert!(written > 0, "two silence frames must write AAC packets");
+            assert_eq!(
+                emitted.len(),
+                written,
+                "each written silence packet must produce exactly one trace"
+            );
+            // A codec that buffers the first submit leaves its trace pending
+            // with zero packets; the boundary flush reports it submit-only.
+            let submit_only = resources.pending_audio_encode.len();
+            resources.flush_pending_encode_traces();
+            emitted.extend(traces.try_iter());
+            assert_eq!(emitted.len(), written + submit_only);
+            let mut with_output = 0usize;
+            let mut without_output = 0usize;
+            for trace in &emitted {
+                assert_eq!(trace.media, MEDIA_AUDIO);
+                assert_eq!(trace.generation, 7);
+                assert!(trace.stages[STAGE_ENCODE].present > 0);
+                if trace.stages[STAGE_MUX].present > 0 {
+                    with_output += 1;
+                    assert!(trace.stages[STAGE_RTMP].present > 0);
+                    assert!(trace.stages[STAGE_MUX].bytes > 0);
+                } else {
+                    without_output += 1;
+                    assert_eq!(trace.stages[STAGE_RTMP].present, 0);
+                }
+            }
+            assert_eq!(with_output, written);
+            assert_eq!(without_output, submit_only);
+
+            mux.write_trailer().expect("FLV trailer writes");
+            drop(mux);
+            peer.join().expect("peer thread exits");
+        }
+
+        #[test]
+        fn epoch_audio_submit_without_a_packet_is_flushed_submit_only_once() {
+            let mut resources =
+                software_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let (telemetry, traces) =
+                strimserver_v2::telemetry::TelemetryHandle::recording();
+            resources.telemetry = telemetry;
+            let (mut mux, peer, _captured) =
+                tcp_recording_av_mux(&resources.video_encoder, &resources.audio_encoder);
+            let mut submit = FrameTrace::new(MEDIA_AUDIO, SOURCE_OFFLINE, 7);
+            submit.stage_mut(STAGE_ENCODE).mark(100, 150);
+            stash_pending_audio(
+                &mut resources.pending_audio_encode,
+                &resources.telemetry,
+                7,
+                submit,
+            );
+
+            let mut targets = DrainTargets {
+                video_filter: &mut resources.source.video_filter,
+                audio_filter: None,
+                video_encoder: &mut resources.video_encoder,
+                audio_encoder: &mut resources.audio_encoder,
+                mux: &mut mux,
+                telemetry: &resources.telemetry,
+                pending_encode: None,
+                pending_audio_encode: Some(&mut resources.pending_audio_encode),
+                trace_source: SOURCE_OFFLINE,
+            };
+            flush_target_pending(&mut targets);
+            drop(targets);
+
+            let emitted: Vec<_> = traces.try_iter().collect();
+            assert_eq!(emitted.len(), 1);
+            assert_eq!(emitted[0].stages[STAGE_ENCODE].enter_ns, 100);
+            assert_eq!(emitted[0].stages[STAGE_ENCODE].exit_ns, 150);
+            assert_eq!(emitted[0].stages[STAGE_MUX].present, 0);
+            assert_eq!(emitted[0].stages[STAGE_RTMP].present, 0);
+            assert!(resources.pending_audio_encode.is_empty());
+            assert!(mux.timestamps.is_empty());
+
+            mux.write_trailer().expect("FLV trailer writes");
+            drop(mux);
+            peer.join().expect("peer thread exits");
+        }
+
+        #[test]
+        fn epoch_audio_unmatched_packet_is_standalone_and_keeps_pending() {
+            let mut resources =
+                software_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let (telemetry, traces) =
+                strimserver_v2::telemetry::TelemetryHandle::recording();
+            resources.telemetry = telemetry;
+            let (mut mux, peer, _captured) =
+                tcp_recording_av_mux(&resources.video_encoder, &resources.audio_encoder);
+            let mut pending = FrameTrace::new(MEDIA_AUDIO, SOURCE_OFFLINE, 7);
+            pending.stage_mut(STAGE_ENCODE).mark(100, 150);
+            let pending_id = pending.trace_id;
+            stash_pending_audio(
+                &mut resources.pending_audio_encode,
+                &resources.telemetry,
+                999,
+                pending,
+            );
+
+            let mut targets = DrainTargets {
+                video_filter: &mut resources.source.video_filter,
+                audio_filter: None,
+                video_encoder: &mut resources.video_encoder,
+                audio_encoder: &mut resources.audio_encoder,
+                mux: &mut mux,
+                telemetry: &resources.telemetry,
+                pending_encode: None,
+                pending_audio_encode: Some(&mut resources.pending_audio_encode),
+                trace_source: SOURCE_OFFLINE,
+            };
+            let unmatched = PacketSpan {
+                receive_enter_ns: 160,
+                receive_exit_ns: 210,
+                write_enter_ns: 220,
+                write_exit_ns: 230,
+                pts: 42,
+                dts: 42,
+                size: 10,
+                keyframe: false,
+                stream: MEDIA_AUDIO,
+            };
+            trace_drained_spans(&mut targets, &[unmatched], 7);
+            drop(targets);
+
+            let emitted: Vec<_> = traces.try_iter().collect();
+            assert_eq!(emitted.len(), 1);
+            assert_ne!(emitted[0].trace_id, pending_id);
+            assert_eq!(emitted[0].media, MEDIA_AUDIO);
+            assert_eq!(emitted[0].pts_us, 42);
+            assert_eq!(emitted[0].stages[STAGE_MUX].bytes, 10);
+            assert!(
+                resources.pending_audio_encode.contains_key(&999),
+                "an unmatched packet must not consume the pending frame"
+            );
+
+            mux.write_trailer().expect("FLV trailer writes");
+            drop(mux);
+            peer.join().expect("peer thread exits");
+        }
     }
 
     /// Timer-expiry desired-state projection (non-software build).
@@ -6118,12 +7052,14 @@
                 ]),
             };
             let mut mux = FakeMux::default();
+            let mut spans = Vec::new();
             let outcome = drain_encoded_limited(
                 &mut source,
                 &mut mux,
                 PacketClock::video(),
                 usize::MAX,
                 DrainBoundary::StopAtNextKeyframe,
+                &mut spans,
             )
             .expect("boundary drain succeeds");
 
@@ -6149,16 +7085,287 @@
                 ]),
             };
             let mut mux = FakeMux::default();
+            let mut spans = Vec::new();
             let outcome = drain_encoded_limited(
                 &mut source,
                 &mut mux,
                 PacketClock::video(),
                 usize::MAX,
                 DrainBoundary::None,
+                &mut spans,
             )
             .expect("plain drain succeeds");
             assert!(!outcome.boundary_keyframe);
             assert_eq!(mux.written_keys, vec![false, true, false]);
+            assert_eq!(spans.len(), 3);
+            for span in &spans {
+                assert!(span.receive_exit_ns >= span.receive_enter_ns);
+                assert!(span.write_enter_ns >= span.receive_exit_ns);
+                assert!(span.write_exit_ns >= span.write_enter_ns);
+                assert_eq!(span.stream, MEDIA_VIDEO);
+            }
+        }
+
+        fn span(pts: i64, size: u64) -> PacketSpan {
+            PacketSpan {
+                receive_enter_ns: 160,
+                receive_exit_ns: 210,
+                write_enter_ns: 220,
+                write_exit_ns: 230,
+                pts,
+                dts: pts - 2,
+                size,
+                keyframe: true,
+                stream: MEDIA_VIDEO,
+            }
+        }
+
+        #[test]
+        fn pending_frame_attaches_encode_and_mux_spans_by_encoder_pts() {
+            let mut submit = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 3);
+            submit.stage_mut(STAGE_ENCODE).mark(100, 150);
+            let mut pending = BTreeMap::from([(42, submit)]);
+            let spans = [span(42, 777)];
+            let mut emitted = Vec::new();
+            attribute_packet_spans(&spans, &mut pending, SOURCE_LIVE, 3, |trace| {
+                emitted.push(trace)
+            });
+
+            assert!(pending.is_empty());
+            assert_eq!(emitted.len(), 1);
+            let trace = &emitted[0];
+            assert_eq!(trace.stages[STAGE_ENCODE].enter_ns, 100);
+            assert_eq!(trace.stages[STAGE_ENCODE].exit_ns, 210);
+            assert_eq!(trace.stages[STAGE_ENCODE].wait_ns, 50);
+            assert_eq!(trace.stages[STAGE_MUX].enter_ns, 220);
+            assert_eq!(trace.stages[STAGE_MUX].exit_ns, 230);
+            assert_eq!(trace.stages[STAGE_MUX].bytes, 777);
+            assert_eq!(trace.stages[STAGE_RTMP].bytes, 777);
+            assert_eq!(trace.out_bytes, 777);
+            assert_eq!(trace.pts_us, 42);
+        }
+
+        #[test]
+        fn unmatched_packet_gets_its_own_trace_and_keeps_pending_frames() {
+            let mut pending_trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 3);
+            pending_trace.stage_mut(STAGE_ENCODE).mark(100, 150);
+            let pending_id = pending_trace.trace_id;
+            let mut pending = BTreeMap::from([(999, pending_trace)]);
+            let spans = [span(42, 10)];
+            let mut emitted = Vec::new();
+            attribute_packet_spans(&spans, &mut pending, SOURCE_LIVE, 3, |trace| {
+                emitted.push(trace)
+            });
+
+            assert_eq!(emitted.len(), 1);
+            assert_ne!(emitted[0].trace_id, pending_id);
+            assert_eq!(emitted[0].pts_us, 42);
+            assert_eq!(emitted[0].stages[STAGE_MUX].bytes, 10);
+            assert_eq!(emitted[0].stages[STAGE_ENCODE].enter_ns, 160);
+            assert!(pending.contains_key(&999));
+        }
+
+        #[test]
+        fn audio_packet_never_consumes_video_pending() {
+            let mut pending_trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 3);
+            pending_trace.stage_mut(STAGE_ENCODE).mark(100, 150);
+            let mut pending = BTreeMap::from([(42, pending_trace)]);
+            let mut audio = span(42, 10);
+            audio.stream = MEDIA_AUDIO;
+            let mut emitted = Vec::new();
+            attribute_packet_spans(&[audio], &mut pending, SOURCE_LIVE, 3, |trace| {
+                emitted.push(trace)
+            });
+
+            assert_eq!(emitted.len(), 1);
+            assert_eq!(emitted[0].media, MEDIA_AUDIO);
+            assert!(pending.contains_key(&42), "video pending frame survives");
+        }
+
+        #[test]
+        fn zero_packet_frame_is_flushed_with_submit_only() {
+            let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 3);
+            trace.stage_mut(STAGE_ENCODE).mark(100, 150);
+            let mut pending = BTreeMap::from([(7, trace)]);
+            let mut emitted = Vec::new();
+            flush_pending_map(&mut pending, |trace| emitted.push(trace));
+
+            assert!(pending.is_empty());
+            assert_eq!(emitted.len(), 1);
+            assert_eq!(emitted[0].stages[STAGE_ENCODE].enter_ns, 100);
+            assert_eq!(emitted[0].stages[STAGE_ENCODE].exit_ns, 150);
+            assert_eq!(emitted[0].stages[STAGE_MUX].present, 0);
+            assert_eq!(emitted[0].stages[STAGE_RTMP].present, 0);
+        }
+
+        fn audio_span(pts: i64, size: u64) -> PacketSpan {
+            let mut span = span(pts, size);
+            span.dts = pts;
+            span.keyframe = false;
+            span.stream = MEDIA_AUDIO;
+            span
+        }
+
+        #[test]
+        fn audio_packet_attaches_encode_and_mux_spans_by_encoder_pts() {
+            let mut submit = FrameTrace::new(MEDIA_AUDIO, SOURCE_LIVE, 3);
+            submit.stage_mut(STAGE_ENCODE).mark(100, 150);
+            let pending_id = submit.trace_id;
+            let mut video = BTreeMap::new();
+            let mut audio = BTreeMap::from([(42, submit)]);
+            let spans = [audio_span(42, 500)];
+            let mut emitted = Vec::new();
+            attribute_packet_spans_split(
+                &spans,
+                &mut video,
+                &mut audio,
+                SOURCE_LIVE,
+                3,
+                |trace| emitted.push(trace),
+            );
+
+            assert!(audio.is_empty());
+            assert_eq!(emitted.len(), 1);
+            let trace = &emitted[0];
+            assert_eq!(trace.trace_id, pending_id);
+            assert_eq!(trace.media, MEDIA_AUDIO);
+            assert_eq!(trace.stages[STAGE_ENCODE].enter_ns, 100);
+            assert_eq!(trace.stages[STAGE_ENCODE].exit_ns, 210);
+            assert_eq!(trace.stages[STAGE_ENCODE].wait_ns, 50);
+            assert_eq!(trace.stages[STAGE_MUX].enter_ns, 220);
+            assert_eq!(trace.stages[STAGE_MUX].exit_ns, 230);
+            assert_eq!(trace.stages[STAGE_MUX].bytes, 500);
+            assert_eq!(trace.stages[STAGE_RTMP].bytes, 500);
+            assert_eq!(trace.out_bytes, 500);
+            assert_eq!(trace.out_stream_index, 1);
+            assert_eq!(trace.pts_us, 42);
+            assert_eq!(trace.dts_us, 42);
+        }
+
+        #[test]
+        fn audio_zero_packet_frame_is_flushed_with_submit_only() {
+            let mut trace = FrameTrace::new(MEDIA_AUDIO, SOURCE_LIVE, 3);
+            trace.stage_mut(STAGE_ENCODE).mark(100, 150);
+            let mut pending = BTreeMap::from([(7, trace)]);
+            let mut emitted = Vec::new();
+            flush_pending_map(&mut pending, |trace| emitted.push(trace));
+
+            assert!(pending.is_empty());
+            assert_eq!(emitted.len(), 1);
+            assert_eq!(emitted[0].media, MEDIA_AUDIO);
+            assert_eq!(emitted[0].stages[STAGE_ENCODE].enter_ns, 100);
+            assert_eq!(emitted[0].stages[STAGE_ENCODE].exit_ns, 150);
+            assert_eq!(emitted[0].stages[STAGE_MUX].present, 0);
+            assert_eq!(emitted[0].stages[STAGE_RTMP].present, 0);
+        }
+
+        #[test]
+        fn audio_multiple_packets_first_attaches_extras_standalone() {
+            let mut submit = FrameTrace::new(MEDIA_AUDIO, SOURCE_LIVE, 3);
+            submit.stage_mut(STAGE_ENCODE).mark(100, 150);
+            let pending_id = submit.trace_id;
+            let mut video = BTreeMap::new();
+            let mut audio = BTreeMap::from([(42, submit)]);
+            let spans = [
+                audio_span(42, 10),
+                audio_span(42, 11),
+                audio_span(43, 12),
+            ];
+            let mut emitted = Vec::new();
+            attribute_packet_spans_split(
+                &spans,
+                &mut video,
+                &mut audio,
+                SOURCE_LIVE,
+                3,
+                |trace| emitted.push(trace),
+            );
+
+            assert!(audio.is_empty());
+            assert_eq!(emitted.len(), 3);
+            assert_eq!(emitted[0].trace_id, pending_id);
+            assert_eq!(emitted[0].stages[STAGE_MUX].bytes, 10);
+            assert_ne!(emitted[1].trace_id, pending_id);
+            assert_eq!(emitted[1].stages[STAGE_MUX].bytes, 11);
+            assert_eq!(emitted[1].stages[STAGE_ENCODE].enter_ns, 160);
+            assert_ne!(emitted[2].trace_id, pending_id);
+            assert_eq!(emitted[2].stages[STAGE_MUX].bytes, 12);
+        }
+
+        #[test]
+        fn audio_unmatched_packet_gets_standalone_trace() {
+            let mut pending_trace = FrameTrace::new(MEDIA_AUDIO, SOURCE_LIVE, 3);
+            pending_trace.stage_mut(STAGE_ENCODE).mark(100, 150);
+            let pending_id = pending_trace.trace_id;
+            let mut video = BTreeMap::new();
+            let mut audio = BTreeMap::from([(999, pending_trace)]);
+            let mut emitted = Vec::new();
+            attribute_packet_spans_split(
+                &[audio_span(42, 10)],
+                &mut video,
+                &mut audio,
+                SOURCE_LIVE,
+                3,
+                |trace| emitted.push(trace),
+            );
+
+            assert_eq!(emitted.len(), 1);
+            assert_ne!(emitted[0].trace_id, pending_id);
+            assert_eq!(emitted[0].media, MEDIA_AUDIO);
+            assert_eq!(emitted[0].pts_us, 42);
+            assert_eq!(emitted[0].stages[STAGE_MUX].bytes, 10);
+            assert!(audio.contains_key(&999), "pending audio frame survives");
+        }
+
+        #[test]
+        fn audio_and_video_pending_never_consume_each_other() {
+            let mut video_trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 3);
+            video_trace.stage_mut(STAGE_ENCODE).mark(100, 150);
+            let video_id = video_trace.trace_id;
+            let mut audio_trace = FrameTrace::new(MEDIA_AUDIO, SOURCE_LIVE, 3);
+            audio_trace.stage_mut(STAGE_ENCODE).mark(200, 250);
+            let audio_id = audio_trace.trace_id;
+            let mut video = BTreeMap::from([(42, video_trace)]);
+            let mut audio = BTreeMap::from([(42, audio_trace)]);
+            let spans = [span(42, 10), audio_span(42, 11)];
+            let mut emitted = Vec::new();
+            attribute_packet_spans_split(
+                &spans,
+                &mut video,
+                &mut audio,
+                SOURCE_LIVE,
+                3,
+                |trace| emitted.push(trace),
+            );
+
+            assert!(video.is_empty());
+            assert!(audio.is_empty());
+            assert_eq!(emitted.len(), 2);
+            assert_eq!(emitted[0].trace_id, video_id);
+            assert_eq!(emitted[0].media, MEDIA_VIDEO);
+            assert_eq!(emitted[1].trace_id, audio_id);
+            assert_eq!(emitted[1].media, MEDIA_AUDIO);
+        }
+
+        #[test]
+        fn audio_epoch_flush_emits_pending_audio_traces() {
+            let mut first = FrameTrace::new(MEDIA_AUDIO, SOURCE_LIVE, 3);
+            first.stage_mut(STAGE_ENCODE).mark(100, 150);
+            let mut second = FrameTrace::new(MEDIA_AUDIO, SOURCE_LIVE, 3);
+            second.stage_mut(STAGE_ENCODE).mark(200, 250);
+            let mut pending = BTreeMap::from([(7, first), (8, second)]);
+            let mut emitted = Vec::new();
+            flush_pending_map(&mut pending, |trace| emitted.push(trace));
+
+            assert!(pending.is_empty());
+            assert_eq!(emitted.len(), 2);
+            assert!(emitted.iter().all(|trace| trace.media == MEDIA_AUDIO));
+            assert!(emitted
+                .iter()
+                .all(|trace| trace.stages[STAGE_MUX].present == 0));
+            assert!(emitted
+                .iter()
+                .all(|trace| trace.stages[STAGE_RTMP].present == 0));
         }
     }
 

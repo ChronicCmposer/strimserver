@@ -92,4 +92,29 @@ unsafe extern "C" {
     pub fn strim_avformat_get_flags(ctx: *mut AVFormatContext) -> c_int;
     pub fn strim_avformat_get_pb_direct(ctx: *mut AVFormatContext) -> c_int;
     pub fn strim_avformat_get_flv_flags(ctx: *mut AVFormatContext) -> c_int;
+    pub fn strim_avformat_get_tcp_info(
+        ctx: *mut AVFormatContext,
+        out: *mut TcpInfo,
+    ) -> c_int;
+}
+
+/// Mirrors `struct strim_tcp_info` in `ffi/av_shim.h`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TcpInfo {
+    pub rtt_us: u64,
+    pub rttvar_us: u64,
+    pub min_rtt_us: u64,
+    pub snd_cwnd: u64,
+    pub snd_ssthresh: u64,
+    pub unacked: u64,
+    pub retransmits: u64,
+    pub total_retrans: u64,
+    pub sndbuf: u64,
+    pub notsent_bytes: u64,
+    pub rcv_space: u64,
+    pub segs_out: u64,
+    pub bytes_acked: u64,
+    pub delivery_rate: u64,
+    pub valid: i32,
 }

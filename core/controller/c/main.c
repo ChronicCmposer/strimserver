@@ -2088,7 +2088,7 @@ static int run(void) {
     snprintf(addr, sizeof addr, ":%s", cfg.controller_http_port);
 
     rc = strim_http_server_start(&server, addr, &cbs, &hctx,
-                                 STRIMSERVER_VERSION, STRIMSERVER_COMMIT);
+                                 BUILD_VERSION, BUILD_COMMIT);
     if (rc != 0) {
         logmsg("could not start http server on %s: %d", addr, rc);
         strim_controller_destroy(controller);
@@ -2099,7 +2099,7 @@ static int run(void) {
     }
 
     /* -- spawn the threads (main.go:313-342) */
-    logmsg("strimserver %s (commit %.12s)", STRIMSERVER_VERSION, STRIMSERVER_COMMIT);
+    logmsg("strimserver %s (commit %.12s)", BUILD_VERSION, BUILD_COMMIT);
     logmsg("starting control plane...");
 
     {

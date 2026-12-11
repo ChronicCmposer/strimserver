@@ -18,6 +18,7 @@ pub mod decoder;
 pub mod demuxer;
 pub mod encoder;
 pub mod filter_graph;
+pub mod gpu;
 pub mod hw;
 pub mod hwcontext;
 pub mod log_bridge;

@@ -19,6 +19,7 @@ pub mod metrics;
 pub mod routes;
 pub mod server;
 pub mod state;
+pub mod telemetry;
 pub mod timer;
 pub mod ws;
 
@@ -274,6 +275,8 @@ pub struct ControlContext {
     /// Runtime readiness; `/healthz` reads it and the control thread projects it
     /// into `/status.health` by cloning the same health snapshot (D4).
     pub health: Arc<RwLock<runtime_health::HealthSnapshot>>,
+    /// Best-effort telemetry SSE fan-out; the epoll loop drains it.
+    pub telemetry: Arc<telemetry::TelemetryBus>,
     pub version: String,
     pub commit: String,
 }

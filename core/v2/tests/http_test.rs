@@ -33,6 +33,10 @@ use strimserver_v2::health::{
 
 const IO_WAIT: Duration = Duration::from_secs(5);
 
+/// Untagged/unknown-tag fallback from scripts/gen-build-info.sh. These tests
+/// exercise the header plumbing with explicit context values, not a release.
+const TEST_BUILD_VERSION: &str = "0.0.0";
+
 /// Parse `raw` with the live incremental parser.
 fn read_over_tcp(raw: Vec<u8>) -> Result<http::ParsedRequest, RequestError> {
     match http::parse_buffered(&raw)? {
@@ -541,7 +545,7 @@ fn post(addr: std::net::SocketAddr, path: &str, body: &str) -> (String, String) 
 
 fn assert_build_headers(headers: &str) {
     assert!(
-        headers.contains("X-Strimserver-Version: 2.0.0"),
+        headers.contains(&format!("X-Strimserver-Version: {TEST_BUILD_VERSION}")),
         "missing version header: {headers}"
     );
     assert!(
@@ -568,9 +572,12 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
     let context = Arc::new(ControlContext {
         control: handle,
         auth: Arc::new(Auth::from_token(None).expect("auth disabled")),
-        metrics: Arc::new(Metrics::new("2.0.0", "e2e")),
+        metrics: Arc::new(Metrics::new(TEST_BUILD_VERSION, "e2e")),
         health: Arc::new(RwLock::new(HealthSnapshot::starting())),
-        version: "2.0.0".to_owned(),
+        telemetry: Arc::new(
+            strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
+        ),
+        version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
     let mut server = ControlServer::start(
@@ -642,7 +649,7 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
     assert!(headers.starts_with("HTTP/1.1 101"), "headers: {headers}");
     let lower_headers = headers.to_ascii_lowercase();
     assert!(
-        lower_headers.contains("x-strimserver-version: 2.0.0"),
+        lower_headers.contains(&format!("x-strimserver-version: {TEST_BUILD_VERSION}")),
         "missing version header: {headers}"
     );
     assert!(
@@ -681,9 +688,12 @@ fn ws_oversized_text_frame_is_closed() {
     let context = Arc::new(ControlContext {
         control: handle,
         auth: Arc::new(Auth::from_token(None).expect("auth disabled")),
-        metrics: Arc::new(Metrics::new("2.0.0", "e2e")),
+        metrics: Arc::new(Metrics::new(TEST_BUILD_VERSION, "e2e")),
         health: Arc::new(RwLock::new(HealthSnapshot::starting())),
-        version: "2.0.0".to_owned(),
+        telemetry: Arc::new(
+            strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
+        ),
+        version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
     let mut server = ControlServer::start(
@@ -777,9 +787,12 @@ fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
     let context = Arc::new(ControlContext {
         control: handle,
         auth: Arc::new(Auth::from_token(None).expect("auth disabled")),
-        metrics: Arc::new(Metrics::new("2.0.0", "e2e")),
+        metrics: Arc::new(Metrics::new(TEST_BUILD_VERSION, "e2e")),
         health: Arc::new(RwLock::new(HealthSnapshot::starting())),
-        version: "2.0.0".to_owned(),
+        telemetry: Arc::new(
+            strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
+        ),
+        version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
     // A small send buffer makes the server's first large write block while the
@@ -889,9 +902,12 @@ fn concurrent_ws_close_and_accept_does_not_poison_new_connections() {
     let context = Arc::new(ControlContext {
         control: handle,
         auth: Arc::new(Auth::from_token(None).expect("auth disabled")),
-        metrics: Arc::new(Metrics::new("2.0.0", "e2e")),
+        metrics: Arc::new(Metrics::new(TEST_BUILD_VERSION, "e2e")),
         health: Arc::new(RwLock::new(HealthSnapshot::starting())),
-        version: "2.0.0".to_owned(),
+        telemetry: Arc::new(
+            strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
+        ),
+        version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
     let mut server = ControlServer::start(
@@ -927,4 +943,74 @@ fn concurrent_ws_close_and_accept_does_not_poison_new_connections() {
     server.shutdown();
     drop(server);
     let _ = responder.join();
+}
+
+#[test]
+fn telemetry_sse_streams_a_framed_event_over_loopback() {
+    let bus = Arc::new(StatusBus::new(
+        ControllerState::new(Duration::ZERO).snapshot(),
+    ));
+    let (commands, _command_rx) = bounded(8);
+    let handle = ControlHandle::new(commands, bus.clone());
+    let telemetry = Arc::new(strimserver_v2::control::telemetry::TelemetryBus::new(
+        16, 8,
+    ));
+    let context = Arc::new(ControlContext {
+        control: handle,
+        auth: Arc::new(Auth::from_token(None).expect("auth disabled")),
+        metrics: Arc::new(Metrics::new(TEST_BUILD_VERSION, "e2e")),
+        health: Arc::new(RwLock::new(HealthSnapshot::starting())),
+        telemetry: telemetry.clone(),
+        version: TEST_BUILD_VERSION.to_owned(),
+        commit: "e2e".to_owned(),
+    });
+    let mut server = ControlServer::start(
+        "127.0.0.1:0".parse().expect("loopback address"),
+        context.clone(),
+    )
+    .expect("start control server");
+    let addr = server.local_addr();
+
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream
+        .set_read_timeout(Some(IO_WAIT))
+        .expect("read timeout");
+    stream
+        .write_all(b"GET /telemetry HTTP/1.1\r\nHost: test\r\n\r\n")
+        .expect("write request");
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        let read = stream.read(&mut byte).expect("read head");
+        assert_ne!(read, 0, "connection closed before head");
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).expect("utf8 head");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains("Content-Type: text/event-stream"));
+    assert!(head.contains("Cache-Control: no-cache"));
+    assert!(head.contains("X-Accel-Buffering: no"));
+    assert!(!head.to_ascii_lowercase().contains("content-length"));
+
+    telemetry.publish(b"event: trace\ndata: {\"x\":1}\n\n".to_vec());
+    let mut event = Vec::new();
+    let deadline = Instant::now() + IO_WAIT;
+    while !event.ends_with(b"\n\n") && Instant::now() < deadline {
+        match stream.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => event.push(byte[0]),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    let event = String::from_utf8_lossy(&event);
+    assert!(event.contains("event: trace"), "event: {event}");
+    assert!(event.contains("data: {\"x\":1}"), "event: {event}");
+
+    server.shutdown();
 }

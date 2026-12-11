@@ -62,7 +62,51 @@ pub struct Metrics {
     task_restarts: Mutex<BTreeMap<String, u64>>,
     task_state: Mutex<BTreeMap<String, u8>>,
     last_error_timestamp: Mutex<BTreeMap<String, u64>>,
+
+    // --- telemetry (additive; existing series names are unchanged) ---
+    telemetry_disk_queue_depth: AtomicU64,
+    telemetry_disk_overflow_blocks: AtomicU64,
+    telemetry_sse_events_dropped: AtomicU64,
+    telemetry_egress_bitrate_bps: AtomicU64,
+    telemetry_stage_events: Mutex<BTreeMap<String, u64>>,
+    srt_snapshot: [AtomicU64; SRT_SNAPSHOT_FIELDS.len()],
+    rtmp_tcp: [AtomicU64; RTMP_TCP_FIELDS.len()],
 }
+
+/// Receiver-valid SRT `bistats` fields published as gauges/counters.
+pub const SRT_SNAPSHOT_FIELDS: &[(&str, &str, &str)] = &[
+    ("ms_rtt", "gauge", "SRT smoothed round-trip time (ms)"),
+    ("mbps_bandwidth", "gauge", "SRT estimated bandwidth (milli-Mbps)"),
+    ("mbps_recv_rate", "gauge", "SRT receive rate (milli-Mbps)"),
+    ("pkt_flight_size", "gauge", "SRT packets in flight"),
+    ("byte_avail_rcv_buf", "gauge", "SRT receiver available buffer bytes"),
+    ("byte_rcv_buf", "gauge", "SRT receiver buffer bytes"),
+    ("ms_rcv_buf", "gauge", "SRT receiver buffer time (ms)"),
+    ("ms_rcv_tsbpd_delay", "gauge", "SRT receiver TSBPD delay (ms)"),
+    ("pkt_recv_total", "counter", "SRT packets received"),
+    ("pkt_rcv_loss_total", "counter", "SRT packets lost"),
+    ("pkt_retrans_total", "counter", "SRT sender-side retransmissions (zero on a receiver)"),
+    ("byte_recv_total", "counter", "SRT bytes received on the session"),
+    ("byte_rcv_loss_total", "counter", "SRT bytes lost"),
+];
+
+/// RTMP TCP_INFO fields split into gauges and cumulative counters.
+pub const RTMP_TCP_FIELDS: &[(&str, &str, &str)] = &[
+    ("rtt_us", "gauge", "RTMP TCP smoothed RTT (us)"),
+    ("rttvar_us", "gauge", "RTMP TCP RTT variance (us)"),
+    ("min_rtt_us", "gauge", "RTMP TCP minimum RTT (us)"),
+    ("snd_cwnd", "gauge", "RTMP TCP congestion window"),
+    ("snd_ssthresh", "gauge", "RTMP TCP slow-start threshold"),
+    ("unacked", "gauge", "RTMP TCP unacknowledged packets"),
+    ("retransmits", "gauge", "RTMP TCP current retransmits"),
+    ("total_retrans", "counter", "RTMP TCP total retransmissions"),
+    ("sndbuf", "gauge", "RTMP TCP send buffer bytes"),
+    ("notsent_bytes", "gauge", "RTMP TCP not-sent bytes"),
+    ("rcv_space", "gauge", "RTMP TCP receive space bytes"),
+    ("segs_out", "counter", "RTMP TCP segments sent"),
+    ("bytes_acked", "counter", "RTMP TCP bytes acknowledged"),
+    ("delivery_rate", "gauge", "RTMP TCP delivery rate bytes/s"),
+];
 
 impl Metrics {
     /// Construct with `process_start_time_seconds = now`.
@@ -112,6 +156,13 @@ impl Metrics {
             task_restarts: Mutex::new(BTreeMap::new()),
             task_state: Mutex::new(BTreeMap::new()),
             last_error_timestamp: Mutex::new(BTreeMap::new()),
+            telemetry_disk_queue_depth: AtomicU64::new(0),
+            telemetry_disk_overflow_blocks: AtomicU64::new(0),
+            telemetry_sse_events_dropped: AtomicU64::new(0),
+            telemetry_egress_bitrate_bps: AtomicU64::new(0),
+            telemetry_stage_events: Mutex::new(BTreeMap::new()),
+            srt_snapshot: std::array::from_fn(|_| AtomicU64::new(0)),
+            rtmp_tcp: std::array::from_fn(|_| AtomicU64::new(0)),
         }
     }
 
@@ -317,6 +368,62 @@ impl Metrics {
 
     pub fn set_timer_remaining_seconds(&self, remaining: u64) {
         Self::set(&self.timer_remaining_seconds, remaining);
+    }
+
+    // ---- telemetry ----
+
+    pub fn set_telemetry_disk_queue_depth(&self, depth: u64) {
+        Self::set(&self.telemetry_disk_queue_depth, depth);
+    }
+
+    pub fn set_telemetry_disk_overflow_blocks(&self, blocks: u64) {
+        Self::set(&self.telemetry_disk_overflow_blocks, blocks);
+    }
+
+    pub fn set_telemetry_sse_events_dropped(&self, dropped: u64) {
+        Self::set(&self.telemetry_sse_events_dropped, dropped);
+    }
+
+    pub fn set_telemetry_egress_bitrate_bps(&self, bitrate: u64) {
+        Self::set(&self.telemetry_egress_bitrate_bps, bitrate);
+    }
+
+    pub fn inc_telemetry_stage_event(&self, stage: &str) {
+        let mut map = self
+            .telemetry_stage_events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *map.entry(stage.to_owned()).or_insert(0) += 1;
+    }
+
+    /// Store the compact SRT snapshot, in [`SRT_SNAPSHOT_FIELDS`] order.
+    pub fn set_srt_snapshot(&self, values: &[u64]) {
+        for (slot, value) in self.srt_snapshot.iter().zip(values) {
+            slot.store(*value, Ordering::Relaxed);
+        }
+    }
+
+    /// Store the compact RTMP TCP_INFO snapshot, in [`RTMP_TCP_FIELDS`] order.
+    pub fn set_rtmp_tcp(&self, values: &[u64]) {
+        for (slot, value) in self.rtmp_tcp.iter().zip(values) {
+            slot.store(*value, Ordering::Relaxed);
+        }
+    }
+
+    /// Current SRT snapshot values, in [`SRT_SNAPSHOT_FIELDS`] order.
+    pub fn srt_snapshot_values(&self) -> Vec<u64> {
+        self.srt_snapshot
+            .iter()
+            .map(|slot| slot.load(Ordering::Relaxed))
+            .collect()
+    }
+
+    /// Current RTMP TCP_INFO snapshot values, in [`RTMP_TCP_FIELDS`] order.
+    pub fn rtmp_tcp_values(&self) -> Vec<u64> {
+        self.rtmp_tcp
+            .iter()
+            .map(|slot| slot.load(Ordering::Relaxed))
+            .collect()
     }
 
     // ---- rendering ----
@@ -698,6 +805,108 @@ impl Metrics {
             &[],
             &self.rtmp_reconnects().to_string(),
         );
+
+        // --- telemetry (additive) ---
+        header(
+            &mut out,
+            "strimserver_telemetry_disk_queue_depth",
+            "gauge",
+            "Pending media->writer trace records",
+        );
+        sample(
+            &mut out,
+            "strimserver_telemetry_disk_queue_depth",
+            &[],
+            &self.telemetry_disk_queue_depth.load(Ordering::Relaxed).to_string(),
+        );
+
+        counter_header(
+            &mut out,
+            "strimserver_telemetry_disk_overflow_blocks_total",
+            "Times the media thread blocked on a full telemetry queue",
+        );
+        sample(
+            &mut out,
+            "strimserver_telemetry_disk_overflow_blocks_total",
+            &[],
+            &self
+                .telemetry_disk_overflow_blocks
+                .load(Ordering::Relaxed)
+                .to_string(),
+        );
+
+        counter_header(
+            &mut out,
+            "strimserver_telemetry_sse_events_dropped_total",
+            "SSE telemetry events dropped by the bounded bus",
+        );
+        sample(
+            &mut out,
+            "strimserver_telemetry_sse_events_dropped_total",
+            &[],
+            &self
+                .telemetry_sse_events_dropped
+                .load(Ordering::Relaxed)
+                .to_string(),
+        );
+
+        counter_header(
+            &mut out,
+            "strimserver_telemetry_stage_events_total",
+            "Completed per-stage telemetry events",
+        );
+        {
+            let map = self
+                .telemetry_stage_events
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (stage, value) in map.iter() {
+                sample(
+                    &mut out,
+                    "strimserver_telemetry_stage_events_total",
+                    &[("stage", stage)],
+                    &value.to_string(),
+                );
+            }
+        }
+
+        header(
+            &mut out,
+            "strimserver_telemetry_egress_bitrate_bps",
+            "gauge",
+            "Derived RTMP egress bitrate (bits/s)",
+        );
+        sample(
+            &mut out,
+            "strimserver_telemetry_egress_bitrate_bps",
+            &[],
+            &self
+                .telemetry_egress_bitrate_bps
+                .load(Ordering::Relaxed)
+                .to_string(),
+        );
+
+        for (index, (name, kind, help)) in SRT_SNAPSHOT_FIELDS.iter().enumerate() {
+            let metric = format!("strimserver_srt_snapshot_{name}");
+            header(&mut out, &metric, kind, help);
+            sample(
+                &mut out,
+                &metric,
+                &[],
+                &self.srt_snapshot[index].load(Ordering::Relaxed).to_string(),
+            );
+        }
+
+        for (index, (name, kind, help)) in RTMP_TCP_FIELDS.iter().enumerate() {
+            let metric = format!("strimserver_rtmp_tcp_{name}");
+            header(&mut out, &metric, kind, help);
+            sample(
+                &mut out,
+                &metric,
+                &[],
+                &self.rtmp_tcp[index].load(Ordering::Relaxed).to_string(),
+            );
+        }
 
         out
     }

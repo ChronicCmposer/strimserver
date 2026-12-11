@@ -492,6 +492,50 @@
       "strip_prefix": "zmij-1.0.23",
       "license": "MIT",
       "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"zmij\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_name = \"zmij\",\n    crate_root = \"src/lib.rs\",\n    edition = \"2021\",\n    rustc_flags = [\n        \"--check-cfg=cfg(exhaustive)\",\n        \"--check-cfg=cfg(feature, values(\\\"neon\\\",\\\"no-panic\\\",\\\"sse2\\\",\\\"sse4.1\\\"))\",\n        \"--check-cfg=cfg(miri)\",\n        \"--check-cfg=cfg(opt_level, values(\\\"s\\\"))\",\n        \"--check-cfg=cfg(test)\",\n        \"--check-cfg=cfg(zmij_no_select_unpredictable)\",\n    ],\n    version = \"{{version}}\",\n)\n"
+    },
+    {
+      "name": "flate2",
+      "crate": "flate2",
+      "version": "1.1.4",
+      "url": "https://static.crates.io/crates/flate2/flate2-1.1.4.crate",
+      "sha256": "dc5a4e564e38c699f2880d3fda590bedc2e69f3f84cd48b457bd892ce61d0aa9",
+      "strip_prefix": "flate2-1.1.4",
+      "license": "MIT OR Apache-2.0",
+      "dir": "third_party/flate2",
+      "build_file": "//third_party/flate2:BUILD.flate2"
+    },
+    {
+      "name": "miniz_oxide",
+      "crate": "miniz_oxide",
+      "version": "0.8.9",
+      "url": "https://static.crates.io/crates/miniz_oxide/miniz_oxide-0.8.9.crate",
+      "sha256": "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316",
+      "strip_prefix": "miniz_oxide-0.8.9",
+      "license": "MIT OR Zlib OR Apache-2.0",
+      "dir": "third_party/miniz_oxide",
+      "build_file": "//third_party/miniz_oxide:BUILD.miniz_oxide"
+    },
+    {
+      "name": "crc32fast",
+      "crate": "crc32fast",
+      "version": "1.5.0",
+      "url": "https://static.crates.io/crates/crc32fast/crc32fast-1.5.0.crate",
+      "sha256": "9481c1c90cbf2ac953f07c8d4a58aa3945c425b7185c9154d67a65e4230da511",
+      "strip_prefix": "crc32fast-1.5.0",
+      "license": "MIT OR Apache-2.0",
+      "dir": "third_party/crc32fast",
+      "build_file": "//third_party/crc32fast:BUILD.crc32fast"
+    },
+    {
+      "name": "adler2",
+      "crate": "adler2",
+      "version": "2.0.1",
+      "url": "https://static.crates.io/crates/adler2/adler2-2.0.1.crate",
+      "sha256": "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa",
+      "strip_prefix": "adler2-2.0.1",
+      "license": "0BSD OR MIT OR Apache-2.0",
+      "dir": "third_party/adler2",
+      "build_file": "//third_party/adler2:BUILD.adler2"
     }
   ]
 }

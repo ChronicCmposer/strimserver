@@ -17,6 +17,7 @@ pub enum Route {
     Subscribe,
     Healthz,
     Metrics,
+    Telemetry,
 }
 
 /// Result of matching a method+path pair.
@@ -36,6 +37,7 @@ pub fn resolve(method: &str, path: &str) -> Resolution {
         "/subscribe" => (Route::Subscribe, "GET"),
         "/healthz" => (Route::Healthz, "GET"),
         "/metrics" => (Route::Metrics, "GET"),
+        "/telemetry" => (Route::Telemetry, "GET"),
         _ => return Resolution::NotFound,
     };
     if method == expected {

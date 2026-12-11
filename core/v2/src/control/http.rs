@@ -326,6 +326,25 @@ pub fn build_response(
     bytes
 }
 
+/// Build a close-delimited `text/event-stream` response head.  There is no
+/// `Content-Length`; the connection stays open until the client goes away or
+/// the server shuts down.
+pub fn build_stream_head(context: &ControlContext) -> Vec<u8> {
+    let mut head = String::with_capacity(256);
+    head.push_str("HTTP/1.1 200 OK\r\n");
+    head.push_str("X-Strimserver-Version: ");
+    head.push_str(&context.version);
+    head.push_str("\r\n");
+    head.push_str("X-Strimserver-Commit: ");
+    head.push_str(&context.commit);
+    head.push_str("\r\n");
+    head.push_str("Content-Type: text/event-stream\r\n");
+    head.push_str("Cache-Control: no-cache\r\n");
+    head.push_str("X-Accel-Buffering: no\r\n");
+    head.push_str("Connection: close\r\n\r\n");
+    head.into_bytes()
+}
+
 /// Write one complete response with the build headers and `Connection: close`.
 pub fn write_response(
     stream: &mut TcpStream,
@@ -353,7 +372,7 @@ pub(crate) fn authorize(
     request: &Request,
     context: &ControlContext,
 ) -> Result<AuthOutcome, ()> {
-    if route == Route::Healthz {
+    if route == Route::Healthz || route == Route::Telemetry {
         return Ok(AuthOutcome::Allowed {
             selected_subprotocol: None,
         });

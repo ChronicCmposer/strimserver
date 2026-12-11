@@ -1,0 +1,9 @@
+# In-repo alias for the vendored flate2 crate (pure-Rust miniz_oxide backend).
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUILD.flate2"])
+
+alias(
+    name = "flate2",
+    actual = "@flate2//:flate2",
+)

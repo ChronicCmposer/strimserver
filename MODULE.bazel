@@ -494,6 +494,7 @@ libav_archive(
     patches = [
         "//third_party/libav:patches/fdk_aac_include.patch",
         "//third_party/libav:patches/libfdk_aac_flush.patch",
+        "//third_party/libav:patches/rtmp_get_file_handle.patch",
     ],
     sha256 = "519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477",
     strip_prefix = "FFmpeg-1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
@@ -541,6 +542,10 @@ rust_crate(name = "serde_json")
 rust_crate(name = "proc_macro2")
 rust_crate(name = "quote")
 rust_crate(name = "unicode_ident")
+rust_crate(name = "flate2")
+rust_crate(name = "miniz_oxide")
+rust_crate(name = "crc32fast")
+rust_crate(name = "adler2")
 rust_crate(name = "memchr")
 rust_crate(name = "zmij")
 rust_crate(name = "thiserror")

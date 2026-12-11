@@ -275,6 +275,9 @@ impl Default for WriteDeadline {
     }
 }
 
+/// Compact RTMP TCP statistics, mirroring the FFI shim.
+pub use crate::ffi::av::avformat::TcpInfo;
+
 /// The libav-backed connection abstraction.  A session owns one
 /// `AVFormatContext`/`AVIOContext` and must drop it when returned.
 pub trait RtmpSession {
@@ -285,6 +288,10 @@ pub trait RtmpSession {
     fn write_packet(&mut self, packet: &mut EncodedPacket) -> Result<(), MuxError>;
     /// Write the FLV trailer/END on graceful stop only.
     fn write_trailer(&mut self) -> Result<(), MuxError>;
+    /// Latest TCP stats (production RTMP only; test fakes return `None`).
+    fn tcp_info(&self) -> Option<TcpInfo> {
+        None
+    }
 }
 
 fn now_us() -> i64 {

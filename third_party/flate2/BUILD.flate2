@@ -1,0 +1,18 @@
+# Build overlay for flate2. Only the pure-Rust `rust_backend` (miniz_oxide) is
+# enabled; no C zlib or system gzip is linked.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "flate2",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["rust_backend", "any_impl", "miniz_oxide"],
+    crate_name = "flate2",
+    edition = "2018",
+    version = "{{version}}",
+    deps = [
+        "@crc32fast//:crc32fast",
+        "@miniz_oxide//:miniz_oxide",
+    ],
+)

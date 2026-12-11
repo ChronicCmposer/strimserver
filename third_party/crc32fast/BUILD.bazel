@@ -1,0 +1,9 @@
+# In-repo alias for the vendored crc32fast crate.
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUILD.crc32fast"])
+
+alias(
+    name = "crc32fast",
+    actual = "@crc32fast//:crc32fast",
+)

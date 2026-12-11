@@ -37,7 +37,15 @@ const TOKEN_LISTENER: u64 = 1;
 const TOKEN_STATUS: u64 = 2;
 const TOKEN_TIMER: u64 = 3;
 const TOKEN_WAKE: u64 = 4;
-const FIRST_CONNECTION_TOKEN: u64 = 5;
+const TOKEN_TELEMETRY: u64 = 5;
+const FIRST_CONNECTION_TOKEN: u64 = 16;
+
+/// Telemetry drain budget per epoll iteration.
+const TELEMETRY_DRAIN_BUDGET_BYTES: usize = 64 * 1024;
+/// Per-SSE-connection pending buffer cap; a slower client is closed.
+const SSE_PENDING_CAP_BYTES: usize = 1024 * 1024;
+/// Per-connection write budget per epoll iteration.
+const SSE_WRITE_BUDGET_BYTES: usize = 64 * 1024;
 
 type ServerHs = ServerHandshake<PrefixedStream, ws::NamedCallback>;
 
@@ -55,6 +63,12 @@ enum Phase {
         /// `pending` is empty (decision 27a; D-03). The socket stays
         /// `EPOLLOUT`-registered until a flush succeeds.
         need_flush: bool,
+    },
+    /// Server-Sent Events stream (close-delimited, no Content-Length).
+    Sse {
+        /// Serialized bytes waiting to be written; `offset` is the write mark.
+        pending: Vec<u8>,
+        offset: usize,
     },
     Closed,
 }
@@ -81,6 +95,7 @@ enum Decision {
         selected_subprotocol: Option<String>,
         replay: Vec<u8>,
     },
+    StreamHead(Vec<u8>),
 }
 
 /// A running control server. Dropping it without [`shutdown`] leaves the loop
@@ -119,9 +134,12 @@ impl ControlServer {
         epoll.add(timer.as_raw_fd(), TOKEN_TIMER, true, false)?;
         let wake = Arc::new(crate::ffi::epoll::EventFd::new()?);
         epoll.add(wake.as_raw_fd(), TOKEN_WAKE, true, false)?;
+        let telemetry_fd = Arc::new(crate::ffi::epoll::EventFd::new()?);
+        epoll.add(telemetry_fd.as_raw_fd(), TOKEN_TELEMETRY, true, false)?;
 
         // The bus notifier is the same fd registered above.
         context.control.set_status_notifier(status_fd.clone());
+        context.telemetry.set_notifier(telemetry_fd.clone());
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let loop_handle = {
@@ -137,6 +155,7 @@ impl ControlServer {
                         timer,
                         status_fd,
                         wake,
+                        telemetry_fd,
                         context,
                         shutdown,
                         send_buffer_bytes,
@@ -191,6 +210,7 @@ fn run_loop(
     timer: crate::ffi::epoll::TimerFd,
     status_fd: Arc<crate::ffi::epoll::EventFd>,
     wake: Arc<crate::ffi::epoll::EventFd>,
+    telemetry_fd: Arc<crate::ffi::epoll::EventFd>,
     context: Arc<ControlContext>,
     shutdown: Arc<AtomicBool>,
     send_buffer_bytes: Option<usize>,
@@ -207,7 +227,7 @@ fn run_loop(
 
     loop {
         if shutdown.load(Ordering::SeqCst) {
-            close_all_websockets(&mut connections, CloseCode::Away);
+            close_all_websockets(&mut connections, CloseCode::Away, &context);
             break;
         }
 
@@ -234,6 +254,9 @@ fn run_loop(
                         TOKEN_WAKE => {
                             let _ = wake.drain();
                         }
+                        TOKEN_TELEMETRY => {
+                            let _ = telemetry_fd.drain();
+                        }
                         token => {
                             if let Some(conn) = connections.get_mut(&token) {
                                 service_connection(conn, event.readable, event.writable, event.error || event.hangup, &context);
@@ -249,6 +272,7 @@ fn run_loop(
         }
 
         poll_pending_commands(&mut connections, &context);
+        drain_telemetry(&mut connections, &context);
         expire_deadlines(&mut connections, &context);
         refresh_interests(&epoll, &mut connections);
 
@@ -261,7 +285,13 @@ fn run_loop(
             .map(|(token, _)| *token)
             .collect();
         for token in closed {
+            let was_sse = connections
+                .get(&token)
+                .is_some_and(|conn| matches!(conn.phase, Phase::Sse { .. }));
             if let Some(conn) = connections.remove(&token) {
+                if was_sse && !conn.fd_closed {
+                    context.telemetry.release_client();
+                }
                 if !conn.fd_closed {
                     let _ = epoll.delete(conn.fd);
                 }
@@ -373,7 +403,98 @@ fn service_connection(
         if writable {
             drive_ws_write(conn);
         }
+        return;
     }
+    if matches!(conn.phase, Phase::Sse { .. }) && writable {
+        flush_sse(conn);
+    }
+}
+
+/// Flush up to [`SSE_WRITE_BUDGET_BYTES`] of queued SSE bytes.
+fn flush_sse(conn: &mut Connection) {
+    let phase = std::mem::replace(&mut conn.phase, Phase::Closed);
+    let Phase::Sse {
+        mut pending,
+        mut offset,
+    } = phase
+    else {
+        conn.phase = phase;
+        return;
+    };
+    let Some(stream) = conn.stream.as_mut() else {
+        conn.phase = Phase::Sse { pending, offset };
+        conn.closing = true;
+        return;
+    };
+    let mut written = 0usize;
+    let mut blocked = false;
+    while offset < pending.len() && written < SSE_WRITE_BUDGET_BYTES {
+        let end = pending.len().min(offset + (SSE_WRITE_BUDGET_BYTES - written));
+        match stream.write(&pending[offset..end]) {
+            Ok(0) => {
+                conn.phase = Phase::Sse { pending, offset };
+                conn.closing = true;
+                return;
+            }
+            Ok(count) => {
+                offset += count;
+                written += count;
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                blocked = true;
+                break;
+            }
+            Err(_) => {
+                conn.phase = Phase::Sse { pending, offset };
+                conn.closing = true;
+                return;
+            }
+        }
+    }
+    if offset >= pending.len() {
+        pending.clear();
+        offset = 0;
+    }
+    conn.phase = Phase::Sse { pending, offset };
+    if blocked {
+        mark_ws_blocked(conn);
+    } else if offset == 0 {
+        conn.ws_blocked_since = None;
+        conn.deadline = None;
+    }
+}
+
+/// Drain the telemetry bus into every SSE client under a per-loop byte budget.
+fn drain_telemetry(connections: &mut HashMap<u64, Connection>, context: &ControlContext) {
+    let mut budget = TELEMETRY_DRAIN_BUDGET_BYTES;
+    while budget > 0 {
+        let Some(event) = context.telemetry.try_recv() else {
+            break;
+        };
+        let size = event.len();
+        for conn in connections.values_mut() {
+            if conn.closing || conn.fd_closed {
+                continue;
+            }
+            let Phase::Sse { pending, offset } = &mut conn.phase else {
+                continue;
+            };
+            if *offset == pending.len() {
+                pending.clear();
+                *offset = 0;
+            }
+            if pending.len().saturating_add(size) > SSE_PENDING_CAP_BYTES {
+                conn.closing = true;
+                continue;
+            }
+            pending.extend_from_slice(&event);
+        }
+        budget = budget.saturating_sub(size.max(1));
+    }
+    context
+        .metrics
+        .set_telemetry_sse_events_dropped(context.telemetry.dropped());
+    context.telemetry.notify_pending();
 }
 
 fn read_http(conn: &mut Connection, context: &ControlContext) {
@@ -420,6 +541,19 @@ fn finish_request(conn: &mut Connection, parsed: ParsedRequest, context: &Contro
         Decision::Command(reply) => {
             conn.phase = Phase::PendingCommand { reply };
             conn.deadline = Some(Instant::now() + super::COMMAND_TIMEOUT);
+        }
+        Decision::StreamHead(head) => {
+            if !context.telemetry.try_acquire_client() {
+                start_write(conn, error_status(context, 503));
+                return;
+            }
+            conn.phase = Phase::Sse {
+                pending: head,
+                offset: 0,
+            };
+            conn.deadline = Some(Instant::now() + HTTP_IO_TIMEOUT);
+            conn.ws_blocked_since = None;
+            flush_sse(conn);
         }
         Decision::Upgrade {
             selected_subprotocol,
@@ -541,6 +675,7 @@ fn decide(parsed: &ParsedRequest, context: &ControlContext) -> Decision {
                 ))
             }
         },
+        Route::Telemetry => Decision::StreamHead(http::build_stream_head(context)),
         Route::Subscribe => {
             let AuthOutcome::Allowed {
                 selected_subprotocol,
@@ -552,6 +687,8 @@ fn decide(parsed: &ParsedRequest, context: &ControlContext) -> Decision {
         }
     }
 }
+
+
 
 fn start_write(conn: &mut Connection, bytes: Vec<u8>) {
     conn.phase = Phase::HttpWrite { bytes, offset: 0 };
@@ -883,6 +1020,9 @@ fn expire_deadlines(
             // do not let the close frame re-arm the same deadline forever.
             close_ws(conn, CloseCode::Policy);
             conn.closing = true;
+        } else if matches!(conn.phase, Phase::Sse { .. }) {
+            // Slow SSE consumer: drop it. The bus stays best-effort.
+            conn.closing = true;
         } else {
             conn.closing = true;
         }
@@ -911,6 +1051,7 @@ fn refresh_interests(
                 true,
                 pending.is_some() || *need_flush || *close_after_flush,
             ),
+            Phase::Sse { pending, offset, .. } => (false, pending.len() > *offset),
             Phase::Closed => (false, false),
         };
         let _ = epoll.modify(conn.fd, *token, readable, writable);
@@ -936,11 +1077,23 @@ fn rearm_timer(
     }
 }
 
-fn close_all_websockets(connections: &mut HashMap<u64, Connection>, code: CloseCode) {
+fn close_all_websockets(
+    connections: &mut HashMap<u64, Connection>,
+    code: CloseCode,
+    context: &ControlContext,
+) {
     for conn in connections.values_mut() {
-        if let Phase::Ws { socket, .. } = &mut conn.phase {
-            let _ = socket.close(close_frame(code));
-            let _ = socket.flush();
+        match &mut conn.phase {
+            Phase::Ws { socket, .. } => {
+                let _ = socket.close(close_frame(code));
+                let _ = socket.flush();
+            }
+            Phase::Sse { .. } => {
+                // A close-delimited stream ends by closing the connection.
+                context.telemetry.release_client();
+                conn.closing = true;
+            }
+            _ => {}
         }
         conn.phase = Phase::Closed;
     }

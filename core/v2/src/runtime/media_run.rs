@@ -26,6 +26,10 @@ pub(super) struct DrainTargets<'a, S> {
     pub(super) video_encoder: &'a mut Encoder,
     pub(super) audio_encoder: &'a mut Encoder,
     pub(super) mux: &'a mut S,
+    pub(super) telemetry: &'a strimserver_v2::telemetry::TelemetryHandle,
+    pub(super) pending_encode: Option<&'a mut BTreeMap<i64, FrameTrace>>,
+    pub(super) pending_audio_encode: Option<&'a mut BTreeMap<i64, FrameTrace>>,
+    pub(super) trace_source: u8,
 }
 
 /// A borrowed view of one media run's state, used to keep the per-packet
@@ -50,6 +54,8 @@ where
     pub(super) pacing: &'a mut PacingController<C, P>,
     pub(super) cancelled: &'a AtomicBool,
     pub(super) timer: &'a mut MediaTimerRun,
+    /// Reused packet-span buffer; cleared by each drain.
+    pub(super) packet_spans: Vec<PacketSpan>,
 }
 
 
@@ -73,6 +79,7 @@ impl<S: RtmpSession, C: MonotonicClock, P: PacerSleeper> MediaRun<'_, S, C, P> {
                     process_video(
                         self.resources,
                         &item.packet,
+                        item.timing,
                         self.mux,
                         self.video_tracker,
                         self.generation,
@@ -84,6 +91,7 @@ impl<S: RtmpSession, C: MonotonicClock, P: PacerSleeper> MediaRun<'_, S, C, P> {
                         self.pacing,
                         self.cancelled,
                         self.timer,
+                        &mut self.packet_spans,
                     )?;
                     if self.resources.source.audio_decoder.is_none() {
                         emit_silence_until(
@@ -94,6 +102,9 @@ impl<S: RtmpSession, C: MonotonicClock, P: PacerSleeper> MediaRun<'_, S, C, P> {
                             self.audio_samples,
                             self.silence,
                             *self.last_video_output,
+                            trace_source(video_source),
+                            self.generation,
+                            &mut self.packet_spans,
                         )?;
                     }
                     Ok(())
@@ -101,6 +112,9 @@ impl<S: RtmpSession, C: MonotonicClock, P: PacerSleeper> MediaRun<'_, S, C, P> {
                 PacketKind::Audio => process_audio(
                     self.resources,
                     &item.packet,
+                    item.timing,
+                    if item_from_live { SOURCE_LIVE } else { SOURCE_OFFLINE },
+                    self.generation,
                     self.mux,
                     self.rebaser,
                     self.audio_packet_clock,
@@ -108,6 +122,7 @@ impl<S: RtmpSession, C: MonotonicClock, P: PacerSleeper> MediaRun<'_, S, C, P> {
                     self.audio_tracker,
                     self.timer.tail_cut_pts(),
                     self.timer.offset,
+                    &mut self.packet_spans,
                 ),
                 PacketKind::Other => Ok(()),
             }

@@ -32,6 +32,29 @@ pub enum PacketKind {
     Other,
 }
 
+/// Monotonic timing captured at the demux seam.
+///
+/// `srt_wait_ns` is the total time spent inside the SRT AVIO read callback for
+/// this packet; `read_enter_ns`/`read_exit_ns` bound the whole `av_read_frame`
+/// call, so `demux_work_ns` is `read_exit_ns - read_enter_ns - srt_wait_ns`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PacketTiming {
+    pub srt_enter_ns: u64,
+    pub srt_exit_ns: u64,
+    pub srt_wait_ns: u64,
+    pub srt_bytes: u64,
+    pub read_enter_ns: u64,
+    pub read_exit_ns: u64,
+}
+
+impl PacketTiming {
+    pub fn demux_work_ns(&self) -> u64 {
+        self.read_exit_ns
+            .saturating_sub(self.read_enter_ns)
+            .saturating_sub(self.srt_wait_ns)
+    }
+}
+
 /// A demuxed packet tagged with its selected stream kind.
 ///
 /// The tagging happens in the FFI demux wrapper, which is the only layer that
@@ -39,11 +62,24 @@ pub enum PacketKind {
 pub struct DemuxedPacket {
     pub kind: PacketKind,
     pub packet: Packet,
+    pub timing: PacketTiming,
 }
 
 impl DemuxedPacket {
     pub fn new(kind: PacketKind, packet: Packet) -> Self {
-        Self { kind, packet }
+        Self {
+            kind,
+            packet,
+            timing: PacketTiming::default(),
+        }
+    }
+
+    pub fn with_timing(kind: PacketKind, packet: Packet, timing: PacketTiming) -> Self {
+        Self {
+            kind,
+            packet,
+            timing,
+        }
     }
 }
 
