@@ -1,0 +1,69 @@
+--- a/libavcodec/libfdk-aacenc.c
++++ b/libavcodec/libfdk-aacenc.c
+@@ -135,42 +135,33 @@
+     return 0;
+ }
+ 
++static av_cold int aac_encode_init(AVCodecContext *avctx);
++
+ static void aac_encode_flush(AVCodecContext *avctx)
+ {
+     AACContext *s = avctx->priv_data;
+-    AACENC_BufDesc in_buf   = { 0 }, out_buf = { 0 };
+-    AACENC_InArgs  in_args  = { 0 };
+-    AACENC_OutArgs out_args;
+-    int64_t pts, duration;
+-    uint8_t dummy_in[1], dummy_out[1];
+-    int in_buffer_identifiers[] = { IN_AUDIO_DATA, IN_METADATA_SETUP };
+-    int in_buffer_element_sizes[] = { 2, sizeof(AACENC_MetaData) };
+-    int in_buffer_sizes[] = { 0, sizeof(s->metaDataSetup) };
+-    int out_buffer_identifier = OUT_BITSTREAM_DATA;
+-    int out_buffer_size = sizeof(dummy_out), out_buffer_element_size = 1;
+-    void* inBuffer[] = { dummy_in, &s->metaDataSetup };
+-    void *out_ptr = dummy_out;
+-    AACENC_ERROR err;
+-
+-    ff_af_queue_remove(&s->afq, s->afq.frame_count, &pts, &duration);
+-
+-    in_buf.bufs              = (void **)inBuffer;
+-    in_buf.numBufs           = s->metadata_mode == 0 ? 1 : 2;
+-    in_buf.bufferIdentifiers = in_buffer_identifiers;
+-    in_buf.bufSizes          = in_buffer_sizes;
+-    in_buf.bufElSizes        = in_buffer_element_sizes;
+-
+-    out_buf.numBufs           = 1;
+-    out_buf.bufs              = &out_ptr;
+-    out_buf.bufferIdentifiers = &out_buffer_identifier;
+-    out_buf.bufSizes          = &out_buffer_size;
+-    out_buf.bufElSizes        = &out_buffer_element_size;
+-
+-    err = aacEncEncode(s->handle, &in_buf, &out_buf, &in_args, &out_args);
+-    if (err != AACENC_OK) {
+-        av_log(avctx, AV_LOG_ERROR, "Unexpected error while flushing: %s\n",
+-               aac_get_error(err));
+-    }
++    int ret;
++
++    /* Drop the frames the encoder still owns.  remaining_samples is exactly
++     * the sum of the queued frame durations, whereas frame_count is a frame
++     * count; removing the latter as a sample count leaves almost the whole
++     * queue behind.  Guard the call because ff_af_queue_remove() warns when
++     * the queue is already empty. */
++    if (s->afq.frame_count)
++        ff_af_queue_remove(&s->afq, s->afq.remaining_samples, NULL, NULL);
++
++    /* aacEncClose() is the only public way to reset fdk's delay lines, its
++     * internal input buffer and the nZerosAppended latch.  It also frees the
++     * audio frame queue. */
++    aac_encode_close(avctx);
++    s->delay_sent = 0;
++    av_freep(&avctx->extradata);
++    avctx->extradata_size = 0;
++
++    ret = aac_encode_init(avctx);
++    if (ret < 0)
++        av_log(avctx, AV_LOG_ERROR,
++               "Failed to reinitialize libfdk_aac after flush: %d\n", ret);
+ }
+ 
+ static av_cold int aac_encode_init(AVCodecContext *avctx)

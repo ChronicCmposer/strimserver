@@ -53,6 +53,55 @@ pub fn property_warning_count() -> usize {
     PROPERTY_WARNING_COUNT.load(Ordering::SeqCst)
 }
 
+/// `Queue input is backward in time` warnings seen by the audio-queue counter.
+static AUDIO_BACKWARD_PTS_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// `frames left in the queue on closing` warnings seen by the audio-queue
+/// counter.
+static AUDIO_FRAMES_LEFT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// `... but the queue is empty` removals seen by the audio-queue counter.
+static AUDIO_EMPTY_REMOVAL_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts of the libfdk_aac audio-frame-queue warnings observed by
+/// [`install_audio_queue_warning_counter`].
+#[doc(hidden)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AudioQueueWarningCounts {
+    /// `Queue input is backward in time` (stale PTS left in the queue).
+    pub backward_pts: usize,
+    /// `frames left in the queue on closing` (queue not drained before close).
+    pub frames_left_on_close: usize,
+    /// `Trying to remove N samples, but the queue is empty` (spurious removal).
+    pub empty_removals: usize,
+}
+
+/// Install a callback that counts libfdk_aac audio-frame-queue warnings.
+///
+/// Test-only (D144): the counters are process-global, so this is used by a
+/// test binary that owns this process.  It counts the stale-timeline warning
+/// emitted by `ff_af_queue_add`, the leaked-queue warning emitted by
+/// `ff_af_queue_close`, and the empty-queue warning emitted by
+/// `ff_af_queue_remove`.
+#[doc(hidden)]
+pub fn install_audio_queue_warning_counter() {
+    AUDIO_BACKWARD_PTS_COUNT.store(0, Ordering::SeqCst);
+    AUDIO_FRAMES_LEFT_COUNT.store(0, Ordering::SeqCst);
+    AUDIO_EMPTY_REMOVAL_COUNT.store(0, Ordering::SeqCst);
+    // SAFETY: the callback is a `'static` C function with the required ABI.
+    unsafe { crate::ffi::av::avutil::av_log_set_callback(Some(audio_queue_counting_callback)) };
+}
+
+/// Counts seen since [`install_audio_queue_warning_counter`].
+#[doc(hidden)]
+pub fn audio_queue_warning_counts() -> AudioQueueWarningCounts {
+    AudioQueueWarningCounts {
+        backward_pts: AUDIO_BACKWARD_PTS_COUNT.load(Ordering::SeqCst),
+        frames_left_on_close: AUDIO_FRAMES_LEFT_COUNT.load(Ordering::SeqCst),
+        empty_removals: AUDIO_EMPTY_REMOVAL_COUNT.load(Ordering::SeqCst),
+    }
+}
+
 /// Install the libav log callback and level.
 ///
 /// The callback is a `'static` C function with the exact `AVLogCallback`
@@ -132,6 +181,29 @@ unsafe extern "C" fn counting_callback(
     };
     if message.contains("Changing video frame properties") {
         PROPERTY_WARNING_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Test counter: note the libfdk_aac audio-frame-queue warnings without writing.
+///
+/// SAFETY: same contract as [`callback`].
+unsafe extern "C" fn audio_queue_counting_callback(
+    _avcl: *mut c_void,
+    _level: c_int,
+    fmt: *const c_char,
+    va_list: *mut c_void,
+) {
+    let Some(message) = (unsafe { format_message(fmt, va_list) }) else {
+        return;
+    };
+    if message.contains("Queue input is backward in time") {
+        AUDIO_BACKWARD_PTS_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
+    if message.contains("frames left in the queue on closing") {
+        AUDIO_FRAMES_LEFT_COUNT.fetch_add(1, Ordering::SeqCst);
+    }
+    if message.contains("but the queue is empty") {
+        AUDIO_EMPTY_REMOVAL_COUNT.fetch_add(1, Ordering::SeqCst);
     }
 }
 

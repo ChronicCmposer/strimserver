@@ -296,6 +296,30 @@ rust_test(
     deps = [":v2_lib", ":native_libav", ":native_srt", ":av_shim"],
 )
 
+# D144: a real libfdk_aac encoder driven through flush/reuse cycles must not
+# leave stale PTS or queued frames behind.  Owns its process so the
+# process-global
+# libav log counter cannot race v2_lib_test's log_bridge tests.
+rust_test(
+    name = "audio_flush_test",
+    srcs = ["tests/audio_flush_test.rs"],
+    edition = "2024",
+    deps = [
+        ":v2_lib",
+        ":native_libav",
+        ":native_srt",
+        ":av_shim",
+        "@libfdk_aac//:fdk_aac",
+    ],
+    rustc_flags = [
+        "-Clink-arg=-lm",
+        "-Clink-arg=-lpthread",
+        "-Clink-arg=-ldl",
+        "-Clink-arg=-static-libstdc++",
+        "-Clink-arg=-static-libgcc",
+    ],
+)
+
 rust_test(
     name = "srt_lifecycle_test",
     srcs = ["tests/srt_lifecycle_test.rs"],

@@ -493,6 +493,7 @@ libav_archive(
     patch_strip = 1,
     patches = [
         "//third_party/libav:patches/fdk_aac_include.patch",
+        "//third_party/libav:patches/libfdk_aac_flush.patch",
     ],
     sha256 = "519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477",
     strip_prefix = "FFmpeg-1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
