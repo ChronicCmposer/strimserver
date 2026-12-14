@@ -1,7 +1,3 @@
-// End-to-end guard for the thiserror derive path: #[derive(Error)] expands
-// through the vendored thiserror-impl proc-macro (@thiserror_impl) and the
-// resulting impls link against the thiserror facade rlib.
-
 use thiserror::Error;
 
 #[derive(Debug, Error)]

@@ -1,13 +1,3 @@
-//! SRT listener/session lifecycle coverage for CONTRACT §5.1 and EF5.
-//!
-//! The listener policy is pure, but its socket-option values and error codes
-//! are only meaningful if they match the linked libsrt ABI.  These tests drive
-//! the real policy types and then cross-check the pinned constants and a real
-//! `srt_startup` → socket → `srt_setsockflag` → close → `srt_cleanup` cycle.
-//!
-//! Test-side `unsafe` is the ABI probe permitted by CONTRACT Amendment 2 under
-//! `core/v2/tests/**`; the single block carries a SAFETY comment.
-
 use strimserver_v2::ffi::srt::{
     srt_cleanup, srt_close, srt_create_socket, srt_setsockflag, srt_startup, SRTT_LIVE,
     SRT_INVALID_SOCK, SRTO_LATENCY, SRTO_PASSPHRASE, SRTO_PBKEYLEN, SRTO_RCVTIMEO,
@@ -115,7 +105,6 @@ fn live_socket_options_are_the_v1_listener_set_in_order() {
         SockOptValue::Int(_) => panic!("passphrase must be a string"),
     }
 
-    // Debug must not leak the passphrase value.
     let debug = format!("{options:?}");
     assert!(!debug.contains("test-passphrase"));
     assert!(debug.contains("<redacted>"));
@@ -175,7 +164,6 @@ fn publisher_tracker_models_first_override_and_stale_end() {
         }
     );
 
-    // The old session ending after replacement must not clear the new one.
     assert!(!tracker.on_end(first));
     assert_eq!(tracker.current(), Some(second));
     assert!(tracker.on_end(second));
@@ -301,9 +289,6 @@ fn pinned_srt_constants_match_the_linked_abi() {
 
 #[test]
 fn real_libsrt_lifecycle_starts_sets_a_live_option_and_cleans_up() {
-    // SAFETY: SRT is a process-global library.  This is the only test in this
-    // binary that starts it, and it tears the same process state down before
-    // returning.  Socket ownership stays in this thread.
     unsafe {
         assert_eq!(srt_startup(), 0, "srt_startup failed");
 
@@ -324,10 +309,6 @@ fn real_libsrt_lifecycle_starts_sets_a_live_option_and_cleans_up() {
     }
 }
 
-
-// D20: `ffi_abi_test.rs` is the standalone home for the Rust ABI mirror; these
-// assertions are mirrored here until that file has its own BUILD target, so the
-// real-linked `srt_lifecycle_test` target exercises them today.
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn ffi_abi_mirror_matches_the_pinned_lp64_layout() {

@@ -1,17 +1,3 @@
-//! FFI ABI/const guardrails (D20/EF7).
-//!
-//! The C probes (`ffi/av/abi_probe.c`, `ffi/srt/consts_probe.c`) are built as
-//! `//core/v2:abi_probe_test` / `//core/v2:consts_probe_test` against the real
-//! linked FFmpeg/libsrt headers, so a renamed/removed mirrored field or
-//! constant fails their compile. This Rust side pins the hand-written mirrors
-//! to the same LP64 values; numeric header drift is the EF7 canary's job.
-//!
-//! Run by its own `//core/v2:ffi_abi_test` target (D45); the layout/constant
-//! mirrors are linked against `:v2_lib`, whose raw FFI mirrors the headers.
-//!
-//! Test-side `unsafe` is limited to constant/ABI probing and is permitted by
-//! CONTRACT Amendment 2 under `core/v2/tests/**`.
-
 use std::mem::{offset_of, size_of};
 
 use strimserver_v2::ffi::av::{
@@ -75,8 +61,6 @@ fn ffmpeg_struct_mirrors_match_the_pinned_lp64_layout() {
 
 #[test]
 fn srt_constants_match_the_probe_header_set() {
-    // The C probe prints each of these from the real libsrt headers; a value
-    // mismatch here or a missing probe constant is an ABI drift.
     assert_eq!(SRTO_SNDTIMEO, 13);
     assert_eq!(SRTO_RCVTIMEO, 14);
     assert_eq!(SRTO_REUSEADDR, 15);
@@ -86,10 +70,6 @@ fn srt_constants_match_the_probe_header_set() {
     assert_eq!(SRTO_STREAMID, 46);
     assert_eq!(SRTO_TRANSTYPE, 50);
     assert_eq!(SRTT_LIVE, 0);
-    // Error codes are `1000 * MJ + MN` per `srt.h` (`SRT_EMJ`/`SRT_EMN`):
-    // MJ_AGAIN=6 with MN_WRAVAIL=1, MN_RDAVAIL=2, MN_XMTIMEOUT=3, and
-    // MJ_CONNECTION=2 with MN_CONNLOST=1. Values are the real libsrt header
-    // values, not the stale legacy literals that previously drifted here.
     assert_eq!(SRT_ETIMEOUT, 6003);
     assert_eq!(SRT_EASYNCSND, 6001);
     assert_eq!(SRT_EASYNCRCV, 6002);

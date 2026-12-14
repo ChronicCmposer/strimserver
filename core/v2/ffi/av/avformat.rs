@@ -1,6 +1,3 @@
-//! `libavformat` extern surface: input/output contexts, streams, AVIO, and the
-//! interrupt callback.
-
 use core::ffi::{c_char, c_int};
 
 use super::abi::{
@@ -98,7 +95,6 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-/// Mirrors `struct strim_tcp_info` in `ffi/av_shim.h`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TcpInfo {

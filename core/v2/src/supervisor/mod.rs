@@ -1,24 +1,3 @@
-//! Supervisor module tree and control-plane wiring.
-//!
-//! The supervisor is one blocking OS thread that owns the task registry,
-//! restart backoff, aggregate state, and the §4.7 shutdown drain.  The logic
-//! lives in three pure, unit-testable submodules:
-//!
-//! * [`task`] — frozen task/desired/actual types and the Appendix D error
-//!   taxonomy (no channels, no I/O).
-//! * [`backoff`] — the 5-attempts/60-s rolling window and jittered delays.
-//! * [`lifecycle`] — registry folding, aggregate state, and the ordered
-//!   [`lifecycle::DrainCoordinator`].
-//!
-//! This module adds only the module tree, ergonomic re-exports, and the two
-//! crossbeam channels frozen by the design (§4.4): `control → supervisor`
-//! commands (capacity 16) and `supervisor → control` actual state plus task
-//! events (capacity 64).  Task-thread spawning and the live
-//! [`lifecycle::DrainHooks`] implementation belong to the binary wiring; they
-//! are deliberately not duplicated here.
-//!
-//! `unsafe` never appears in this module (CONTRACT §1).
-
 pub mod backoff;
 pub mod lifecycle;
 pub mod task;
@@ -39,32 +18,21 @@ pub use task::{
     TaskRuntime, TaskSpec, TaskState, ToleratedError,
 };
 
-/// Capacity of the `control → supervisor` channel (design §4.4:
-/// `CONTROLLER_ACTIONS_BUFFER_SIZE`).
 pub const DESIRED_CHANNEL_CAPACITY: usize = 16;
 
-/// Capacity of the `supervisor → control` channel (design §4.4).
 pub const EVENT_CHANNEL_CAPACITY: usize = 64;
 
-/// One message on the `supervisor → control` channel.
-///
-/// The design carries [`ActualState`] feedback and [`TaskEvent`]s on a single
-/// one-consumer channel (§4.4, §8.1); this enum keeps that ordering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SupervisorEvent {
-    /// Aggregate desired/actual state after convergence.
     Actual(ActualState),
-    /// One task lifecycle transition.
     Task(TaskEvent),
 }
 
 impl SupervisorEvent {
-    /// Wrap an [`ActualState`] update.
     pub fn actual(state: ActualState) -> Self {
         Self::Actual(state)
     }
 
-    /// Wrap a [`TaskEvent`].
     pub fn task(event: TaskEvent) -> Self {
         Self::Task(event)
     }
@@ -82,11 +50,6 @@ impl From<TaskEvent> for SupervisorEvent {
     }
 }
 
-/// Both ends of the two supervisor channels, created together so the pair can
-/// never be split into mismatched capacities.
-///
-/// `control` holds `desired_tx` + `event_rx`; the supervisor thread holds
-/// `desired_rx` + `event_tx`.
 #[derive(Debug, Clone)]
 pub struct SupervisorChannels {
     pub desired_tx: Sender<DesiredCommand>,
@@ -95,7 +58,6 @@ pub struct SupervisorChannels {
     pub event_rx: Receiver<SupervisorEvent>,
 }
 
-/// Build the bounded `control ↔ supervisor` channel pair (design §4.4).
 pub fn channels() -> SupervisorChannels {
     let (desired_tx, desired_rx) = crossbeam_channel::bounded(DESIRED_CHANNEL_CAPACITY);
     let (event_tx, event_rx) = crossbeam_channel::bounded(EVENT_CHANNEL_CAPACITY);
@@ -107,7 +69,6 @@ pub fn channels() -> SupervisorChannels {
     }
 }
 
-/// Build only the `supervisor → control` channel.
 pub fn event_channel() -> (Sender<SupervisorEvent>, Receiver<SupervisorEvent>) {
     crossbeam_channel::bounded(EVENT_CHANNEL_CAPACITY)
 }
@@ -182,8 +143,6 @@ mod tests {
 
     #[test]
     fn reexported_types_are_reachable_at_root() {
-        // Compile-time proof that CONTRACT §2's task names resolve both as
-        // `supervisor::task::T` and as `supervisor::T`.
         let _: Option<task::TaskSpec> = None::<TaskSpec>;
         let _: Option<task::ActualState> = None::<ActualState>;
         let _: Option<lifecycle::Supervisor> = None::<Supervisor>;

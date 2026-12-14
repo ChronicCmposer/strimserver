@@ -3,12 +3,9 @@
     use std::net::{SocketAddr, TcpStream};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    use strimserver_v2::ffi::av::demuxer::StreamInfo;
     use strimserver_v2::ffi::av::log_bridge;
-    use strimserver_v2::ffi::av::{AV_LOG_DEBUG, AV_LOG_INFO, AVRational};
+    use strimserver_v2::ffi::av::{AV_LOG_DEBUG, AV_LOG_INFO};
 
-    /// Serialize the tests that mutate process-global state (the env file
-    /// selector and libav's log level).
     static GLOBAL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
@@ -26,8 +23,6 @@
             Config::from_map(&environment).expect("config parses")
         };
 
-        // Production ordering: parse the bind-mounted env file into Config,
-        // then apply that Config value to the log bridge and libav.
         let debug_config = load("FFMPEG_LOG_LEVEL=\"debug\"\n");
         assert_eq!(
             apply_config_logging(&debug_config),
@@ -36,7 +31,6 @@
         assert_eq!(log_bridge::current_level(), AV_LOG_DEBUG);
         assert_eq!(log::max_level(), log::LevelFilter::Debug);
 
-        // The shipped default is still info, not debug/trace.
         let default_config = load("FFMPEG_LOG_LEVEL=\"info\"\n");
         assert_eq!(
             apply_config_logging(&default_config),
@@ -53,9 +47,6 @@
     fn ef1_process_umask_is_pinned_to_0027() {
         use nix::sys::stat::{umask, Mode};
 
-        // Read the current mask by replacing it with 0, then apply the pinned
-        // value and read that back.  Restore the original before returning so
-        // other tests in this binary see the process's starting umask.
         let previous = umask(Mode::from_bits_truncate(0));
         set_process_umask(0o027);
         let observed = umask(previous);
@@ -64,8 +55,6 @@
 
     #[test]
     fn terminal_supervisor_failure_projects_failed_health_not_degraded() {
-        // Change 5: exhaustion must surface as Failed on /healthz and
-        // /status.health, not the generic Degraded used for backoff.
         let health = RwLock::new(HealthSnapshot::starting());
         publish_failed_health(&health, "supervisor exhausted");
         let snapshot = health
@@ -90,7 +79,7 @@
 
         let started = Instant::now();
         let outcome = runtime::await_completion(&done_rx, Duration::from_millis(50));
-        assert_eq!(outcome, runtime::Completion::TimedOut);
+        assert_eq!(outcome, runtime::JoinCompletion::TimedOut);
         assert!(started.elapsed() >= Duration::from_millis(50));
         assert!(started.elapsed() < Duration::from_secs(2));
 
@@ -104,14 +93,12 @@
         done_tx.send(()).expect("completion receiver is live");
         let started = Instant::now();
         let outcome = runtime::await_completion(&done_rx, Duration::from_secs(1));
-        assert_eq!(outcome, runtime::Completion::Joined);
+        assert_eq!(outcome, runtime::JoinCompletion::Joined);
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
     fn ef5_control_join_is_bounded_by_the_shutdown_deadline() {
-        // D18: the outer control-thread join goes through `BoundedJoin`, which
-        // must return at the deadline instead of blocking forever.
         let handle = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(30)));
         let started = Instant::now();
         assert_eq!(
@@ -130,46 +117,6 @@
             BoundedJoin::with_budget(Duration::from_secs(1)).join_thread(handle),
             DrainOutcome::Joined
         );
-    }
-
-    fn stream_info(codec_id: i32, width: i32, height: i32, format: i32) -> StreamInfo {
-        StreamInfo {
-            index: 0,
-            codec_type: 0,
-            codec_id,
-            width,
-            height,
-            format,
-            time_base: AVRational { num: 1, den: 90_000 },
-            sample_rate: 0,
-            channels: 0,
-            color_space: strimserver_v2::ffi::av::AVCOL_SPC_UNSPECIFIED,
-            color_range: strimserver_v2::ffi::av::AVCOL_RANGE_UNSPECIFIED,
-        }
-    }
-
-    #[test]
-    fn d74_live_source_accepts_only_hevc_video() {
-        use strimserver_v2::ffi::av::{AV_CODEC_ID_HEVC, AV_PIX_FMT_YUV420P};
-
-        let hevc = stream_info(AV_CODEC_ID_HEVC, 3840, 2160, AV_PIX_FMT_YUV420P);
-        assert!(runtime::validate_live_video(Some(hevc)).is_ok());
-
-        // Geometry and pixel format are reconfigured, not rejected (Q6a/Q7a).
-        let portrait = StreamInfo { width: 1080, height: 1920, ..hevc };
-        assert!(
-            runtime::validate_live_video(Some(portrait)).is_ok(),
-            "a differently shaped HEVC publisher must be accepted"
-        );
-
-        let not_hevc = StreamInfo { codec_id: 27, ..hevc };
-        let error = runtime::validate_live_video(Some(not_hevc))
-            .expect_err("a non-HEVC publisher must be rejected");
-        assert!(error.contains("not HEVC"), "{error}");
-
-        let error = runtime::validate_live_video(None)
-            .expect_err("a source without video must be rejected");
-        assert!(error.contains("no video stream"), "{error}");
     }
 
     #[test]
@@ -201,7 +148,6 @@
             runtime::hardware_sw_format(AV_PIX_FMT_YUV422P10LE),
             Some(AV_PIX_FMT_P210LE)
         );
-        // D80: already-hardware forms must pass through unchanged.
         assert_eq!(
             runtime::hardware_sw_format(AV_PIX_FMT_NV12),
             Some(AV_PIX_FMT_NV12)
@@ -277,9 +223,6 @@
         }
     }
 
-    /// D117: the daemon loads the env file before applying the log level, so
-    /// an operator override is what reaches libav. Replacing the loaded config
-    /// with a default before applying must fail this test (MF2c).
     #[test]
     fn d117_run_daemon_loads_the_env_file_before_applying_logging() {
         let _guard = GLOBAL_TEST_LOCK
@@ -301,7 +244,6 @@
         .expect("write env file");
 
         let previous = std::env::var_os("STRIMSERVER_ENV_FILE");
-        // SAFETY: GLOBAL_TEST_LOCK serializes the mutation and it is restored.
         unsafe { std::env::set_var("STRIMSERVER_ENV_FILE", &env_file) };
         let loaded = load_config_and_apply_logging();
         match previous {
@@ -346,7 +288,6 @@
         http_exchange(addr, request.as_bytes())
     }
 
-    /// Poll an HTTP endpoint until the body contains `needle`, bounded to 2 s.
     fn wait_for_http(addr: SocketAddr, path: &str, needle: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -366,9 +307,6 @@
         }
     }
 
-    /// D118: exercise the production control-thread + server wiring. `/healthz`
-    /// starts 503, a ready publish makes it `200 ok\n`, `/status.health` and
-    /// `/metrics` follow, and the egress gauges track the real channels.
     #[test]
     fn d118_production_wiring_publishes_ready_health_and_egress_metrics() {
         use strimserver_v2::control::server::ControlServer;
@@ -426,7 +364,6 @@
         .expect("start control server");
         let addr = server.local_addr();
 
-        // C1 before the readiness producer runs.
         let (headers, body) = http_get(addr, "/healthz");
         assert!(headers.starts_with("HTTP/1.1 503"), "headers: {headers}");
         assert!(
@@ -434,7 +371,6 @@
             "body: {body}"
         );
 
-        // The production ready producer flips both `/healthz` and `/status`.
         publish_ready_health(&health);
         let (headers, body) = http_get(addr, "/healthz");
         assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
@@ -465,15 +401,12 @@
             "metrics: {metrics_body}"
         );
 
-        // Desired egress through the real control channel.
         let (headers, _) = http_post(
             addr,
             "/control",
             r#"{"component":"egress","action":"start","durationSec":30}"#,
         );
         assert!(headers.starts_with("HTTP/1.1 204"), "headers: {headers}");
-        // The first reconcile tick may already have forwarded the initial
-        // stopped intent; wait for the start that the command must produce.
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             match desired_rx.recv_timeout(Duration::from_millis(200)) {
@@ -492,7 +425,6 @@
             "desired must lead actual: {metrics_body}"
         );
 
-        // Actual egress through the real supervisor event channel.
         event_tx
             .send(SupervisorEvent::Actual(ActualState {
                 egress: ActualEgress::Running,
@@ -512,8 +444,6 @@
             "status: {status}"
         );
 
-        // Stop the control thread by dropping its command sender with the
-        // server, then join within a bounded deadline.
         server.shutdown();
         drop(server);
         assert!(

@@ -1,14 +1,3 @@
-//! CONTRACT §4 wire contract at the transport boundary: request framing over a
-//! real TCP socket, the frozen route table, `/control` and `/event` body
-//! decoding with their exact HTTP error mapping, auth challenges, and the
-//! `/healthz` body/status rule.
-//!
-//! The `http_test` target links only `strimserver_v2`; a real `ControlServer`
-//! e2e (D14/D16) additionally needs direct `crossbeam-channel`+`serde_json`
-//! deps, which are BUILD-owned by w7-runtime-wiring and absent here. This
-//! suite therefore keeps the production transport/route coverage it can reach
-//! through `strimserver_v2` alone, plus the EF1 boundary check at the end.
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, RwLock};
@@ -33,11 +22,8 @@ use strimserver_v2::health::{
 
 const IO_WAIT: Duration = Duration::from_secs(5);
 
-/// Untagged/unknown-tag fallback from scripts/gen-build-info.sh. These tests
-/// exercise the header plumbing with explicit context values, not a release.
 const TEST_BUILD_VERSION: &str = "0.0.0";
 
-/// Parse `raw` with the live incremental parser.
 fn read_over_tcp(raw: Vec<u8>) -> Result<http::ParsedRequest, RequestError> {
     match http::parse_buffered(&raw)? {
         Some(parsed) => Ok(parsed),
@@ -56,8 +42,6 @@ fn request_error(raw: Vec<u8>) -> RequestError {
     }
 }
 
-/// Complete a real client WebSocket upgrade and return the 101 response head
-/// plus the first text frame (the initial `/status` snapshot).
 fn ws_subscribe(addr: SocketAddr) -> (String, String) {
     let mut stream = TcpStream::connect(addr).expect("connect websocket");
     stream
@@ -89,7 +73,6 @@ fn ws_subscribe(addr: SocketAddr) -> (String, String) {
     (head, read_ws_text_frame(&mut reader))
 }
 
-/// Read one unmasked server text frame.
 fn read_ws_text_frame<R: Read>(reader: &mut R) -> String {
     let mut header = [0u8; 2];
     reader.read_exact(&mut header).expect("read frame header");
@@ -286,8 +269,6 @@ fn read_request_rejects_chunked_and_oversized_bodies_with_the_right_status() {
 
 #[test]
 fn chunked_wins_over_content_length_and_duplicate_lengths_are_rejected() {
-    // A chunked request with a large Content-Length must be the unsupported
-    // framing error (400), not a misleading body-cap 413.
     let chunked_with_length = request_error(
         format!(
             "POST /control HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\nContent-Length: {}\r\n\r\n",
@@ -301,8 +282,6 @@ fn chunked_wins_over_content_length_and_duplicate_lengths_are_rejected() {
     ));
     assert_eq!(chunked_with_length.status(), 400);
 
-    // Ambiguous framing (two Content-Length headers) is rejected outright
-    // rather than resolved by header order.
     let duplicate = request_error(
         b"POST /control HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nA"
             .to_vec(),
@@ -310,7 +289,6 @@ fn chunked_wins_over_content_length_and_duplicate_lengths_are_rejected() {
     assert!(matches!(duplicate, RequestError::Malformed));
     assert_eq!(duplicate.status(), 400);
 
-    // A single Content-Length still frames the body normally.
     let single = parsed(
         b"POST /control HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\n\r\nA".to_vec(),
     );
@@ -333,20 +311,15 @@ fn read_request_separates_414_uri_overflow_from_431_header_overflow() {
     assert_eq!(header_overflow.status(), 431);
     assert_eq!(header_overflow.body(), "request header fields too large\n");
 
-    // An empty buffer is incomplete, not malformed: the live parser reports
-    // `Ok(None)` until a request arrives.
     assert!(http::parse_buffered(&[]).expect("empty buffer parses").is_none());
 }
 
 #[test]
 fn parse_buffered_rejects_an_oversized_incomplete_header_as_414_431() {
-    // No CRLF at all: the request line itself has overrun the header budget.
     let uri = http::parse_buffered(&vec![b'a'; MAX_HEADER_BYTES]).expect_err("must reject");
     assert!(matches!(uri, RequestError::UriTooLong));
     assert_eq!(uri.status(), 414);
 
-    // A complete request line followed by an unterminated header that fills
-    // the buffer: a header-field overflow, 431, not the body cap's 413.
     let mut partial = b"GET /status HTTP/1.1\r\nX-Pad: ".to_vec();
     partial.extend(std::iter::repeat(b'b').take(MAX_HEADER_BYTES));
     let header = http::parse_buffered(&partial).expect_err("must reject");
@@ -356,7 +329,6 @@ fn parse_buffered_rejects_an_oversized_incomplete_header_as_414_431() {
 
 #[test]
 fn auth_token_is_trimmed_at_the_boundary() {
-    // An env value with a trailing newline must not lock every client out.
     let enabled = Auth::from_token(Some("sekret\n")).expect("non-blank token");
     assert!(enabled.check_bearer(Some("Bearer sekret")).is_ok());
     assert!(enabled.check_bearer(Some("Bearer sekret\n")).is_ok());
@@ -435,7 +407,6 @@ fn auth_challenge_and_bearer_policy_match_the_wire_contract() {
     assert!(enabled.check_bearer(Some("Bearer sekret")).is_ok());
     assert!(enabled.check_bearer(Some("bearer sekret")).is_ok());
 
-    // WebSocket auth also accepts `?token=` and a matching subprotocol.
     assert!(enabled
         .check_ws(Some("sekret"), &[], None)
         .expect("query token accepted")
@@ -456,32 +427,24 @@ fn auth_challenge_and_bearer_policy_match_the_wire_contract() {
     assert!(!constant_time_eq(b"short", b"longer"));
 }
 
-// D17/EF1: `startup_test.rs` is the standalone home for this check; mirror it
-// here until that file has its own BUILD target so `bazel test //core/v2:all`
-// actually executes it.
 #[cfg(unix)]
 #[test]
 fn ef1_restrictive_umask_makes_new_files_private() {
     use std::fs::OpenOptions;
     use std::os::unix::fs::PermissionsExt;
 
-    // SAFETY: libc `umask(2)` is process-global; the guard restores the exact
-    // previous mask after this test, and no other test creates files.
     unsafe extern "C" {
         fn umask(mask: u32) -> u32;
     }
     struct UmaskGuard(u32);
     impl Drop for UmaskGuard {
         fn drop(&mut self) {
-            // SAFETY: restores the mask returned by the call below.
             unsafe {
                 umask(self.0);
             }
         }
     }
 
-    // SAFETY: see the extern declaration; the previous mask is kept by the
-    // guard so this test cannot leak the process umask.
     let previous = unsafe { umask(0o027) };
     let _guard = UmaskGuard(previous);
 
@@ -512,10 +475,6 @@ fn ef1_restrictive_umask_makes_new_files_private() {
     assert_eq!(mode & 0o020, 0, "created file {mode:o} is group-writable");
 }
 
-
-/// D16: a real `ControlServer` over loopback TCP, exercising the frozen wire
-/// contract end to end (`/healthz`, `/control`, `/event`, `/status`) with the
-/// production `ControllerState`/`ControlHandle`/`apply_command` core.
 fn http_exchange(addr: std::net::SocketAddr, raw: &[u8]) -> (String, String) {
     let mut stream = TcpStream::connect(addr).expect("connect to control server");
     stream.set_read_timeout(Some(IO_WAIT)).expect("read timeout");
@@ -587,15 +546,12 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
     .expect("start control server");
     let addr = server.local_addr();
 
-    // C1: pre-ready `/healthz` is 503 JSON with the starting reason.
     let (headers, body) = get(addr, "/healthz");
     assert!(headers.starts_with("HTTP/1.1 503"), "headers: {headers}");
     assert_build_headers(&headers);
     let health: serde_json::Value = serde_json::from_str(&body).expect("healthz json");
     assert_eq!(health["status"], "starting");
 
-    // C2/C5: `/status` carries the legacy domains, additive counters, health,
-    // and the build headers.
     let (headers, body) = get(addr, "/status");
     assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
     assert_build_headers(&headers);
@@ -616,7 +572,6 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
         );
     }
 
-    // C3: `/control` success is 204 with an empty body.
     let (headers, body) = post(
         addr,
         "/control",
@@ -626,14 +581,11 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
     assert_build_headers(&headers);
     assert!(body.is_empty(), "204 body must be empty, got {body:?}");
 
-    // C4: `/event` accepts with the frozen body.
     let (headers, body) = post(addr, "/event", r#"{"path":"ingress0","status":"ready"}"#);
     assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
     assert_build_headers(&headers);
     assert_eq!(body, r#"{"accepted":true}"#);
 
-    // The 204 above is observable: a subsequent `/status` shows desired
-    // running and the timer armed.
     let (_, body) = get(addr, "/status");
     let status: serde_json::Value = serde_json::from_str(&body).expect("status json");
     assert_eq!(
@@ -642,9 +594,6 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
     );
     assert_eq!(status["timer"]["state"], "armed");
 
-    // C2/D118 regression: `/subscribe` must complete the HTTP upgrade on the
-    // same connection (the HTTP reader already consumed the request) and send
-    // the initial snapshot as a WebSocket text frame.
     let (headers, frame) = ws_subscribe(addr);
     assert!(headers.starts_with("HTTP/1.1 101"), "headers: {headers}");
     let lower_headers = headers.to_ascii_lowercase();
@@ -725,23 +674,17 @@ fn ws_oversized_text_frame_is_closed() {
             break;
         }
     }
-    // Consume the initial snapshot text frame.
     let _ = read_ws_text_frame(&mut reader);
 
-    // A 1 MiB masked text frame exceeds the 64 KiB server cap.
     let payload_len = 1024 * 1024usize;
     let mut frame = Vec::with_capacity(payload_len + 14);
-    frame.push(0x81); // FIN + text
-    frame.push(0x80 | 127); // masked, 64-bit length
+    frame.push(0x81);
+    frame.push(0x80 | 127);
     frame.extend_from_slice(&(payload_len as u64).to_be_bytes());
-    frame.extend_from_slice(&[0, 0, 0, 0]); // mask key (payload stays zeros)
+    frame.extend_from_slice(&[0, 0, 0, 0]);
     frame.extend(std::iter::repeat_n(0u8, payload_len));
-    // The server may close (and reset) the connection while the large frame is
-    // still being written; either outcome proves it refused the frame.
     let mut closed = stream.write_all(&frame).is_err();
     let _ = stream.flush();
-
-    // The server must close the connection instead of buffering it.
 
     let mut scratch = [0u8; 1024];
     let started = Instant::now();
@@ -770,10 +713,6 @@ fn ws_oversized_text_frame_is_closed() {
     let _ = responder.join();
 }
 
-/// D-03/D-16: a client that stops reading must not lose writability after the
-/// server's `flush()` returns `WouldBlock`, and a `write()` that blocks must
-/// not re-enqueue the frame tungstenite already buffered. The snapshot is
-/// delivered exactly once and the connection stays usable.
 #[test]
 fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
     let bus = Arc::new(StatusBus::new(
@@ -795,8 +734,6 @@ fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
         version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
-    // A small send buffer makes the server's first large write block while the
-    // client is not reading, which is what D-16 regresses.
     let mut server = ControlServer::start_with_send_buffer(
         "127.0.0.1:0".parse().expect("loopback address"),
         context,
@@ -829,20 +766,14 @@ fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
             break;
         }
     }
-    // Consume the small initial snapshot, then stop reading.
     let _ = read_ws_text_frame(&mut reader);
 
-    // The capped send buffer plus this large snapshot makes the server's
-    // write block while the client is not reading.
     let marker = format!("D03-MARKER-{}", "x".repeat(900_000));
     let mut state = ControllerState::new(Duration::ZERO);
     state.set_last_error(Some(marker));
     bus.publish(state.snapshot());
     thread::sleep(Duration::from_millis(200));
 
-    // Draining the socket must re-drive the blocked flush and deliver the
-    // latest snapshot; without the `need_flush` state the connection would
-    // only be closed at the 5 s stall deadline.
     let frame = read_ws_text_frame(&mut reader);
     assert!(
         frame.contains("D03-MARKER-"),
@@ -850,8 +781,6 @@ fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
         frame.len()
     );
 
-    // D-16: exactly one copy must be queued. A retry that re-enqueues the
-    // message tungstenite already buffered would deliver a duplicate here.
     stream
         .set_read_timeout(Some(Duration::from_millis(300)))
         .expect("short read timeout");
@@ -866,7 +795,6 @@ fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
         Err(error) => panic!("unexpected read error after one snapshot: {error}"),
     }
 
-    // The connection must remain usable: a later snapshot is delivered.
     stream
         .set_read_timeout(Some(Duration::from_secs(6)))
         .expect("restore read timeout");
@@ -886,9 +814,6 @@ fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
     let _ = responder.join();
 }
 
-/// D-04: closing WebSockets while accepting new connections must not corrupt a
-/// reused descriptor. Best-effort stress; every subsequent HTTP request must
-/// still receive a response.
 #[test]
 fn concurrent_ws_close_and_accept_does_not_poison_new_connections() {
     let bus = Arc::new(StatusBus::new(
@@ -929,7 +854,6 @@ fn concurrent_ws_close_and_accept_does_not_poison_new_connections() {
         )
         .expect("write handshake");
         let _ = writer.flush();
-        // Abruptly drop without reading the handshake/frames.
         drop(writer);
         drop(stream);
 

@@ -1,11 +1,3 @@
-//! PAT/PMT pre-parse coverage for CONTRACT §5.2–§5.3.
-//!
-//! These tests build real MPEG-TS packet streams (PAT, PMT, CRC-32/MPEG-2
-//! trailers) and drive the real [`parse_pat_pmt`] / [`TeeBuffer`] code.  They
-//! cover the accept path, every fail-closed probe error the ingest gate maps to
-//! `reason="probe"`, PSI reassembly across TS packets, CRC rejection, sync
-//! recovery, and the bounded replay prefix libavformat later consumes.
-
 use strimserver_v2::media::patpmt::{
     crc32_mpeg, parse_pat_pmt, AudioStream, ProbeError, ProgramInfo, TeeBuffer,
     PMT_TABLE_ID, PAT_TABLE_ID, STREAM_TYPE_HEVC, TS_PACKET_SIZE, TS_SYNC_BYTE,
@@ -26,8 +18,6 @@ fn finish_section(table_id: u8, body: &[u8]) -> Vec<u8> {
     section.push(section_length as u8);
     section.extend_from_slice(body);
 
-    // Appending the CRC register over header+body makes the whole section
-    // evaluate to zero, which is exactly what the parser checks.
     let crc = crc32_mpeg(&section);
     section.extend_from_slice(&crc.to_be_bytes());
     section
@@ -35,28 +25,28 @@ fn finish_section(table_id: u8, body: &[u8]) -> Vec<u8> {
 
 fn pat_section(pmt_pid: u16) -> Vec<u8> {
     let mut body = Vec::new();
-    body.extend_from_slice(&1u16.to_be_bytes()); // transport_stream_id
-    body.push(0xc1); // version 0, current_next_indicator = 1
-    body.push(0); // section_number
-    body.push(0); // last_section_number
-    body.extend_from_slice(&1u16.to_be_bytes()); // program_number
-    body.extend_from_slice(&(0xe000 | pmt_pid).to_be_bytes()); // PMT PID
+    body.extend_from_slice(&1u16.to_be_bytes());
+    body.push(0xc1);
+    body.push(0);
+    body.push(0);
+    body.extend_from_slice(&1u16.to_be_bytes());
+    body.extend_from_slice(&(0xe000 | pmt_pid).to_be_bytes());
     finish_section(PAT_TABLE_ID, &body)
 }
 
 fn pmt_section(program_number: u16, streams: &[(u8, u16)]) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&program_number.to_be_bytes());
-    body.push(0xc1); // version 0, current_next_indicator = 1
-    body.push(0); // section_number
-    body.push(0); // last_section_number
-    body.extend_from_slice(&(0xe000 | VIDEO_PID).to_be_bytes()); // PCR_PID
-    body.extend_from_slice(&0xf000u16.to_be_bytes()); // program_info_length = 0
+    body.push(0xc1);
+    body.push(0);
+    body.push(0);
+    body.extend_from_slice(&(0xe000 | VIDEO_PID).to_be_bytes());
+    body.extend_from_slice(&0xf000u16.to_be_bytes());
 
     for (stream_type, pid) in streams {
         body.push(*stream_type);
         body.extend_from_slice(&(0xe000 | pid).to_be_bytes());
-        body.extend_from_slice(&0xf000u16.to_be_bytes()); // ES_info_length = 0
+        body.extend_from_slice(&0xf000u16.to_be_bytes());
     }
 
     finish_section(PMT_TABLE_ID, &body)
@@ -73,11 +63,11 @@ fn ts_packets(pid: u16, section: &[u8]) -> Vec<[u8; TS_PACKET_SIZE]> {
         packet[0] = TS_SYNC_BYTE;
         packet[1] = ((pid >> 8) as u8 & 0x1f) | if first { 0x40 } else { 0x00 };
         packet[2] = pid as u8;
-        packet[3] = 0x10 | (continuity & 0x0f); // payload only
+        packet[3] = 0x10 | (continuity & 0x0f);
         continuity = continuity.wrapping_add(1) & 0x0f;
 
         let payload_start = if first {
-            packet[4] = 0; // pointer_field
+            packet[4] = 0;
             5
         } else {
             4
@@ -144,7 +134,6 @@ fn accepts_a_program_without_audio() {
 
 #[test]
 fn reassembles_a_pmt_that_spans_two_transport_packets() {
-    // 40 elementary streams push the PMT past one 188-byte packet.
     let mut streams = vec![(STREAM_TYPE_HEVC, VIDEO_PID)];
     streams.extend((0..40).map(|i| (AUDIO_STREAM_TYPE, 0x0200 + i)));
     let pmt = pmt_section(1, &streams);
@@ -163,7 +152,7 @@ fn reassembles_a_pmt_that_spans_two_transport_packets() {
 
 #[test]
 fn rejects_non_hevc_video() {
-    let pmt = pmt_section(1, &[(0x1b, VIDEO_PID)]); // H.264
+    let pmt = pmt_section(1, &[(0x1b, VIDEO_PID)]);
     let ts = stream_with(0, &pmt);
 
     assert_eq!(
@@ -195,7 +184,6 @@ fn reports_no_sync_when_no_aligned_packet_exists() {
 #[test]
 fn a_corrupt_pat_is_skipped_and_reported_as_no_pat() {
     let mut section = pat_section(PMT_PID);
-    // Flip a payload byte so the CRC no longer validates.
     section[9] ^= 0xff;
 
     let ts = concat_packets(&ts_packets(0, &section));

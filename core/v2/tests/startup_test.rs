@@ -1,23 +1,9 @@
-//! Startup boundary coverage (D17/EF1).
-//!
-//! CONTRACT EF1 requires the process to pin a restrictive umask before it
-//! creates anything. The shipped `set_process_umask(0o027)` call lives in the
-//! binary root (`src/main.rs`) and is unit-tested by `strimserver_main_test`;
-//! this integration test independently reproduces the restrictive boundary and
-//! proves a file created under it is not group/world writable.
-//!
-//! Test-side `unsafe` here is limited to the libc `umask(2)` call and is
-//! permitted by CONTRACT Amendment 2 for test-only ABI/constant probes,
-//! documented at each use.
-
 use std::fs::OpenOptions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 const EF1_UMASK: u32 = 0o027;
 
-// SAFETY: libc `umask(2)` is process-global and takes/returns a plain mode_t
-// (`unsigned int` on Linux). The guard below always restores the previous mask.
 unsafe extern "C" {
     fn umask(mask: u32) -> u32;
 }
@@ -26,7 +12,6 @@ struct UmaskGuard(u32);
 
 impl Drop for UmaskGuard {
     fn drop(&mut self) {
-        // SAFETY: restores the exact mask read in `pin_restrictive_umask`.
         unsafe {
             umask(self.0);
         }
@@ -34,8 +19,6 @@ impl Drop for UmaskGuard {
 }
 
 fn pin_restrictive_umask() -> UmaskGuard {
-    // SAFETY: see the extern declaration; the returned previous mask is kept
-    // alive in the guard so the process mask is restored at test end.
     let previous = unsafe { umask(EF1_UMASK) };
     UmaskGuard(previous)
 }

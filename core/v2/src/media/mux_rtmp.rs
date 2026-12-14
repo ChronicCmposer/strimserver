@@ -1,19 +1,3 @@
-//! FLV/RTMP output muxing (§5.9, §5.10, §5.14).
-//!
-//! This module owns the output side of the encoded pipeline:
-//!
-//! * build the ingest URL from the server, stream key and `BANDWIDTH_TEST`;
-//! * own the write-stall deadline that bounds every blocking write;
-//! * park a failed connection for the supervisor's restart policy instead of
-//!   dropping encoded packets individually (§5.10).
-//!
-//! The actual libav `AVFormatContext`/`AVIOContext` calls live behind the
-//! [`RtmpSession`] seam so this module contains no `unsafe` (CONTRACT §1).
-//! The libav-backed implementation is provided by the FFI wiring and must
-//! create a fresh context per connection, copy `AVCodecParameters` into the
-//! FLV streams, and use the supplied [`WriteDeadline`] as its
-//! `interrupt_callback` opaque payload.
-
 use core::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::OnceLock;
@@ -21,9 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::av::EncodedPacket;
 
-/// Default `RTMP_WRITE_STALL_MS` (§5.10, §7).
 pub const DEFAULT_RTMP_WRITE_STALL_MS: u64 = 2_000;
-/// `BANDWIDTH_TEST` values accepted by the v1 shell (§5.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BandwidthTest {
     Enabled,
@@ -31,7 +13,6 @@ pub enum BandwidthTest {
 }
 
 impl BandwidthTest {
-    /// `?bandwidthtest=true` when enabled, otherwise an empty string.
     pub fn query_parameter(self) -> &'static str {
         match self {
             BandwidthTest::Enabled => "?bandwidthtest=true",
@@ -40,9 +21,6 @@ impl BandwidthTest {
     }
 }
 
-/// Parse `BANDWIDTH_TEST` exactly like `core/transcode.sh:274-285` (§5.9).
-///
-/// Empty or absent is a startup error; membership is case-insensitive.
 pub fn parse_bandwidth_test(raw: Option<&str>) -> Result<BandwidthTest, MuxError> {
     let value = raw.map(str::trim).filter(|value| !value.is_empty());
     let Some(value) = value else {
@@ -55,8 +33,6 @@ pub fn parse_bandwidth_test(raw: Option<&str>) -> Result<BandwidthTest, MuxError
     }
 }
 
-/// The redacted ingest URL.  The stream key is never rendered by `Debug` or
-/// `Display`; only [`IngestUrl::url`] exposes it to libav itself (§5.9).
 #[derive(Clone, PartialEq, Eq)]
 pub struct IngestUrl {
     server: String,
@@ -73,7 +49,6 @@ impl IngestUrl {
         }
     }
 
-    /// Build from the environment values, validating `BANDWIDTH_TEST`.
     pub fn from_env(
         server: impl Into<String>,
         stream_key: impl Into<String>,
@@ -86,7 +61,6 @@ impl IngestUrl {
         ))
     }
 
-    /// The URL handed to libavformat.  Never log this value unredacted.
     pub fn url(&self) -> String {
         format!(
             "rtmp://{}/app/{}{}",
@@ -96,7 +70,6 @@ impl IngestUrl {
         )
     }
 
-    /// Safe for logs and errors (§4, §9).
     pub fn redacted(&self) -> String {
         format!(
             "rtmp://{}/app/<redacted>{}",
@@ -120,19 +93,9 @@ impl fmt::Display for IngestUrl {
     }
 }
 
-/// FLV/RTMP output options reproducing the v1 command line (§5.9).
-///
-/// v1 passed `-avioflags direct`, but ffmpeg's muxer opens the output with
-/// `AVIO_FLAG_WRITE` only (`fftools/ffmpeg_mux_init.c:3429`); `avio_flags` is
-/// applied on demux, not mux (`libavformat/demux.c:180`).  The option was a
-/// no-op in v1.  Direct AVIO on the RTMP output breaks FLV's onMetaData size
-/// back-patch (`libavformat/aviobuf.c` requires `!direct` for an in-buffer
-/// seek), so it is deliberately not part of this profile (D112).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FlvOptions {
-    /// `-flvflags no_duration_filesize`.
     pub no_duration_filesize: bool,
-    /// `-flush_packets 1` / `AVFMT_FLAG_FLUSH_PACKETS`.
     pub flush_packets: bool,
 }
 
@@ -145,7 +108,6 @@ impl Default for FlvOptions {
     }
 }
 
-/// Runtime tuning for the mux writer.
 #[derive(Clone, Copy, Debug)]
 pub struct MuxConfig {
     pub flv: FlvOptions,
@@ -161,7 +123,6 @@ impl Default for MuxConfig {
     }
 }
 
-/// Output-side failures.  Variants never carry the unredacted URL or key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MuxError {
     MissingBandwidthTest,
@@ -191,15 +152,8 @@ impl fmt::Display for MuxError {
 
 impl std::error::Error for MuxError {}
 
-/// A lock-free deadline shared with libav's interrupt callback.
-///
-/// Before each `av_interleaved_write_frame` the writer arms the deadline; the
-/// callback calls [`WriteDeadline::interrupt`], which returns 1 once the clock
-/// passes the deadline and latches `aborted` (§5.10).
 pub struct WriteDeadline {
     deadline_us: AtomicI64,
-    /// Last stall passed to `arm`, in microseconds; inspection for EF5 tests
-    /// (MAJ-13 proves header/trailer use the configured value).
     last_arm_us: AtomicI64,
     aborted: AtomicBool,
 }
@@ -215,7 +169,6 @@ impl WriteDeadline {
         }
     }
 
-    /// Arm the deadline `stall` from now.
     pub fn arm(&self, stall: Duration) {
         self.aborted.store(false, Ordering::Release);
         let stall_us = duration_us(stall);
@@ -224,7 +177,6 @@ impl WriteDeadline {
         self.deadline_us.store(deadline, Ordering::Release);
     }
 
-    /// The stall passed to the most recent `arm`, or `None` if never armed.
     pub fn last_arm(&self) -> Option<Duration> {
         let us = self.last_arm_us.load(Ordering::Acquire);
         if us == DISARMED {
@@ -234,18 +186,15 @@ impl WriteDeadline {
         }
     }
 
-    /// `true` while a write deadline is armed (inspection for EF5 tests).
     pub fn is_armed(&self) -> bool {
         self.deadline_us.load(Ordering::Acquire) != DISARMED
     }
 
-    /// Disarm and clear any abort latch after a successful write.
     pub fn disarm(&self) {
         self.deadline_us.store(DISARMED, Ordering::Release);
         self.aborted.store(false, Ordering::Release);
     }
 
-    /// `true` when an armed deadline has passed.  Latches `aborted`.
     pub fn expired(&self) -> bool {
         let deadline = self.deadline_us.load(Ordering::Acquire);
         if deadline == DISARMED || now_us() <= deadline {
@@ -255,7 +204,6 @@ impl WriteDeadline {
         true
     }
 
-    /// libav interrupt callback body: 1 means abort, 0 continue.
     pub fn interrupt(&self) -> i32 {
         if self.expired() {
             1
@@ -275,20 +223,12 @@ impl Default for WriteDeadline {
     }
 }
 
-/// Compact RTMP TCP statistics, mirroring the FFI shim.
 pub use crate::ffi::av::avformat::TcpInfo;
 
-/// The libav-backed connection abstraction.  A session owns one
-/// `AVFormatContext`/`AVIOContext` and must drop it when returned.
 pub trait RtmpSession {
-    /// Write the FLV header and start the RTMP session.
     fn write_header(&mut self) -> Result<(), MuxError>;
-    /// Write one packet (the backend sets `stream_index` and rescales
-    /// timestamps to the stream time base).
     fn write_packet(&mut self, packet: &mut EncodedPacket) -> Result<(), MuxError>;
-    /// Write the FLV trailer/END on graceful stop only.
     fn write_trailer(&mut self) -> Result<(), MuxError>;
-    /// Latest TCP stats (production RTMP only; test fakes return `None`).
     fn tcp_info(&self) -> Option<TcpInfo> {
         None
     }
@@ -301,8 +241,6 @@ fn now_us() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-/// Process-local monotonic origin.  Deadline arithmetic must not use the wall
-/// clock: an NTP step would otherwise extend or shorten a bounded wait (D72).
 fn monotonic_origin() -> &'static Instant {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
     ORIGIN.get_or_init(Instant::now)
@@ -318,8 +256,6 @@ mod deadline_tests {
 
     #[test]
     fn write_deadline_uses_a_monotonic_clock() {
-        // D72: the deadline is computed from a monotonic origin; arming then
-        // waiting past it must expire, and disarming must clear the latch.
         let deadline = WriteDeadline::new();
         assert!(!deadline.is_armed());
         deadline.arm(Duration::from_millis(50));

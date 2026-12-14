@@ -1,14 +1,3 @@
-//! Hand-written FFI surface for the pinned FFmpeg 8.1 libraries.
-//!
-//! This module contains every `extern "C"` declaration the v2 media pipeline
-//! uses, the partial `repr(C)` mirrors needed to read frame/packet/stream
-//! fields, and the C shim declarations that keep mutable
-//! `AVCodecContext`/`AVFilterContext`/`AVFilterGraph` layout out of Rust.
-//!
-//! There is no bindgen and no generated binding crate.  All `unsafe` blocks
-//! live under `core/v2/ffi/`; safe wrappers in `src/media/av.rs` are the only
-//! entry points for task code.
-
 pub mod abi;
 pub mod avcodec;
 pub mod avfilter;
@@ -36,3 +25,16 @@ pub use filter_graph::{FilterGraph, VideoSourceParams};
 pub use hw::{HwDevice, HwFramesContext};
 pub use hwcontext::*;
 pub use muxer::RtmpMuxer;
+
+pub fn monotonic_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+    }
+    (ts.tv_sec as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(ts.tv_nsec as u64)
+}

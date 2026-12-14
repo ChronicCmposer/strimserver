@@ -1,33 +1,11 @@
-//! Shared media-time clock and timer program.
-//!
-//! The egress timer is counted in **output media time**, not wall time. Two
-//! sides cooperate through this module:
-//!
-//! * the **control** thread is the only writer of [`TimerProgram`]: it decides
-//!   whether a timer is active, its target in 90 kHz ticks, and the anchor
-//!   policy for a (re)start;
-//! * the **media** thread is the only writer of [`MediaTimerState`]: it
-//!   publishes the latest output video PTS and, once it has seen the encoded
-//!   keyframe the program asked for, the latched anchor and deadline.
-//!
-//! Splitting the two directions keeps the contract one-way per field, so the
-//! timer can never observe a half-written program: a generation tag guards
-//! every latch. Readers are lock-free (atomics only) because `/status` is
-//! polled by HTTP/WS threads while media is running.
-
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
-/// Output media time base: 90 kHz, the same base as the rebased output PTS.
 pub const TIMER_TICKS_PER_SECOND: i64 = 90_000;
 
-/// Where the media thread latches a newly published timer program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnchorPolicy {
-    /// Latch on the first encoded keyframe of the run (a fresh start).
     FirstFrame = 0,
-    /// Latch on the first encoded keyframe at/after `not_before_pts` (a
-    /// re-arm while media is already flowing).
     NextKeyframe = 1,
 }
 
@@ -40,7 +18,6 @@ impl AnchorPolicy {
     }
 }
 
-/// One immutable view of the program, captured without tearing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimerProgramSnapshot {
     pub generation: u64,
@@ -50,10 +27,8 @@ pub struct TimerProgramSnapshot {
     pub not_before_pts: i64,
 }
 
-/// Control-owned timer program. Only the control thread writes it.
 #[derive(Debug, Default)]
 pub struct TimerProgram {
-    /// Seqlock sequence: even when quiescent, odd while a publish is writing.
     sequence: AtomicU64,
     generation: AtomicU64,
     active: AtomicBool,
@@ -67,9 +42,6 @@ impl TimerProgram {
         Self::default()
     }
 
-    /// Publish a complete program generation. Target fields are written before
-    /// the generation is bumped so a reader that observes the new generation
-    /// also observes the matching target.
     pub fn publish(
         &self,
         generation: u64,
@@ -78,8 +50,6 @@ impl TimerProgram {
         anchor_policy: AnchorPolicy,
         not_before_pts: i64,
     ) {
-        // Seqlock writer: mark the sequence odd, write every field, then make
-        // it even again. A reader that overlaps the write retries.
         let sequence = self.sequence.load(Ordering::Relaxed);
         self.sequence.store(sequence.wrapping_add(1), Ordering::SeqCst);
         self.generation.store(generation, Ordering::SeqCst);
@@ -93,8 +63,6 @@ impl TimerProgram {
     }
 
     pub fn snapshot(&self) -> TimerProgramSnapshot {
-        // Seqlock reader: a stable, even sequence before and after the field
-        // reads proves the snapshot is not torn.
         loop {
             let before = self.sequence.load(Ordering::SeqCst);
             if before & 1 == 1 {
@@ -114,7 +82,6 @@ impl TimerProgram {
     }
 }
 
-/// One immutable view of the media timer state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MediaTimerSnapshot {
     pub media_pts: i64,
@@ -123,10 +90,8 @@ pub struct MediaTimerSnapshot {
     pub deadline_pts: i64,
 }
 
-/// Media-owned timer state. Only the media thread writes it.
 #[derive(Debug, Default)]
 pub struct MediaTimerState {
-    /// Seqlock sequence: even when quiescent, odd while a publish is writing.
     sequence: AtomicU64,
     media_pts: AtomicI64,
     anchor_generation: AtomicU64,
@@ -139,20 +104,16 @@ impl MediaTimerState {
         Self::default()
     }
 
-    /// The latest output video PTS (absolute media time), or 0 before the
-    /// first frame.
     pub fn media_pts(&self) -> i64 {
         self.media_pts.load(Ordering::SeqCst)
     }
 
-    /// Publish the latest output video PTS (absolute media time).
     pub fn publish_media_pts(&self, pts: i64) {
         self.begin_write();
         self.media_pts.store(pts, Ordering::SeqCst);
         self.end_write();
     }
 
-    /// Latch the anchor and derived deadline for `generation`.
     pub fn publish_anchor(&self, generation: u64, anchor_pts: i64, deadline_pts: i64) {
         self.begin_write();
         self.anchor_pts.store(anchor_pts, Ordering::SeqCst);
@@ -172,8 +133,6 @@ impl MediaTimerState {
     }
 
     pub fn snapshot(&self) -> MediaTimerSnapshot {
-        // Seqlock reader: retry until the sequence is stable and even, so a
-        // generation can never be paired with another publish's data.
         loop {
             let before = self.sequence.load(Ordering::SeqCst);
             if before & 1 == 1 {
@@ -192,8 +151,6 @@ impl MediaTimerState {
     }
 }
 
-/// A cloneable handle to both halves of the shared media clock. The control
-/// thread and the media thread each hold one clone of the same `Arc`s.
 #[derive(Debug, Clone, Default)]
 pub struct MediaTimerClock {
     pub program: Arc<TimerProgram>,

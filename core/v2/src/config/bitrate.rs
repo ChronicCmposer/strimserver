@@ -1,14 +1,5 @@
-//! Bitrate parsing for the `EGRESS_*` / `NORMALIZED_*` env family.
-//!
-//! v1 passes these strings straight to ffmpeg, which accepts a decimal number
-//! with an optional `k`, `M` or `G` suffix (`2500k`, `4M`, `1G`). v2 parses
-//! them at the config boundary so an invalid value is a startup error instead
-//! of an ffmpeg failure later. Suffixes are decimal (1 k = 1000), matching the
-//! ffmpeg/CLI convention the repo already uses.
-
 use std::fmt;
 
-/// Error returned by [`parse_bitrate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BitrateError {
     message: String,
@@ -30,7 +21,6 @@ impl fmt::Display for BitrateError {
 
 impl std::error::Error for BitrateError {}
 
-/// Parse a bitrate such as `"2500k"`, `"160k"` or `"1M"` into bits per second.
 pub fn parse_bitrate(input: &str) -> Result<u64, BitrateError> {
     let text = input.trim();
     if text.is_empty() {

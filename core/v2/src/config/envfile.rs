@@ -1,25 +1,8 @@
-//! Parsing for the v1 `KEY="value"` env file with `set -a; . file; set +a`
-//! subset semantics.
-//!
-//! v1 sources `/strimserver.env` from its entrypoint shell. v2 is PID 1 and
-//! has no shell, so this module reproduces the subset the repository actually
-//! uses: comments, blank lines, an optional `export ` prefix, `KEY=VALUE`,
-//! surrounding single/double quote stripping, and backslash line
-//! continuation. No command substitution, arithmetic or parameter expansion
-//! is performed — values are taken literally.
-//!
-//! A malformed line is a fatal config error carrying the physical line number;
-//! the value is never echoed (it may be a secret).
-//!
-//! File entries are returned in source order. A later duplicate key wins when
-//! the caller folds them into a map, matching shell assignment order.
-
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-/// A fatal env-file parse or read error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvFileError {
     line: Option<usize>,
@@ -41,7 +24,6 @@ impl EnvFileError {
         }
     }
 
-    /// Physical line number (1-based) when the error is tied to a line.
     pub fn line(&self) -> Option<usize> {
         self.line
     }
@@ -58,7 +40,6 @@ impl fmt::Display for EnvFileError {
 
 impl std::error::Error for EnvFileError {}
 
-/// Parse env-file contents into ordered `(key, value)` pairs.
 pub fn parse_env_file(contents: &str) -> Result<Vec<(String, String)>, EnvFileError> {
     let mut entries = Vec::new();
     let lines: Vec<&str> = contents.split('\n').collect();
@@ -69,8 +50,6 @@ pub fn parse_env_file(contents: &str) -> Result<Vec<(String, String)>, EnvFileEr
         let mut logical = strip_carriage_return(lines[index]).to_string();
         index += 1;
 
-        // Backslash continuation: a trailing `\` (ignoring trailing spaces)
-        // joins the next physical line to this one.
         loop {
             let trimmed = logical.trim_end();
             if !trimmed.ends_with('\\') {
@@ -93,8 +72,6 @@ pub fn parse_env_file(contents: &str) -> Result<Vec<(String, String)>, EnvFileEr
     Ok(entries)
 }
 
-/// Read and parse `path`. A missing file is not an error: process environment
-/// alone is a valid configuration source, so `Ok(None)` is returned.
 pub fn load_env_file(path: &Path) -> Result<Option<Vec<(String, String)>>, EnvFileError> {
     match fs::read_to_string(path) {
         Ok(contents) => Ok(Some(parse_env_file(&contents)?)),

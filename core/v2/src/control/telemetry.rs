@@ -1,10 +1,3 @@
-//! Best-effort SSE fan-out bus for telemetry.
-//!
-//! The telemetry writer serializes an event once and offers the bytes here.  A
-//! bounded channel isolates disk persistence from the network: if the epoll
-//! loop cannot keep up, the event is dropped and counted.  The media thread and
-//! the writer never wait on a socket.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -12,10 +5,8 @@ use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 
 use crate::ffi::epoll::EventFd;
 
-/// One pre-serialized SSE event (`event: ...\ndata: ...\n\n`).
 pub type TelemetryEvent = Arc<[u8]>;
 
-/// Bounded bus between the telemetry writer and the epoll control loop.
 pub struct TelemetryBus {
     tx: Sender<TelemetryEvent>,
     rx: Receiver<TelemetryEvent>,
@@ -38,7 +29,6 @@ impl TelemetryBus {
         }
     }
 
-    /// Reserve one SSE client slot; `false` means the cap is reached.
     pub fn try_acquire_client(&self) -> bool {
         let mut current = self.active_clients.load(Ordering::Relaxed);
         loop {
@@ -76,7 +66,6 @@ impl TelemetryBus {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(notifier);
     }
 
-    /// Offer one serialized event; a full bus drops it and wakes the counter.
     pub fn publish(&self, bytes: Vec<u8>) {
         let event: TelemetryEvent = bytes.into();
         match self.tx.try_send(event) {
@@ -95,7 +84,6 @@ impl TelemetryBus {
         }
     }
 
-    /// Non-blocking drain step for the epoll loop.
     pub fn try_recv(&self) -> Option<TelemetryEvent> {
         match self.rx.try_recv() {
             Ok(event) => Some(event),

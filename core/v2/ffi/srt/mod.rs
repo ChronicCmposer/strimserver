@@ -1,52 +1,34 @@
-//! Raw FFI surface for the pinned libsrt 1.5.7.
-//!
-//! This module is intentionally the only place that names C SRT symbols. The
-//! types mirror the layouts in `srtcore/srt.h`; the numeric option values live
-//! in [`consts`] and are cross-checked against `consts_probe.c`, which prints
-//! the values from the real headers. No bindgen and no generated bindings are
-//! used.
-//!
-//! All functions are `unsafe`: callers must uphold SRT's socket and threading
-//! rules (notably: a socket is closed only by the thread that owns it, and a
-//! receive buffer must hold at least one full SRT packet).
-
 #![allow(non_camel_case_types)]
 
+pub mod avio;
 pub mod consts;
 pub mod session;
 
+pub use avio::{RawAvio, SrtAvio};
 pub use consts::*;
 pub use session::{SrtAccept, SrtError, SrtListener, SrtRead, SrtSession};
 
 use core::ffi::{c_char, c_int, c_void};
 use core::net::SocketAddrV4;
 
-/// `SRTSOCKET` from `srt.h` (`typedef int32_t SRTSOCKET`).
 pub type SRTSOCKET = c_int;
 
-/// `SRT_SOCKOPT` from `srt.h`.
 pub type SRT_SOCKOPT = c_int;
 
-/// `SRT_TRANSTYPE` from `srt.h`.
 pub type SRT_TRANSTYPE = c_int;
 
-/// `SYSSOCKET` from `srt.h` on POSIX (`typedef int SYSSOCKET`).
 pub type SYSSOCKET = c_int;
 
-/// `SRT_INVALID_SOCK` from `srt.h`.
 pub const SRT_INVALID_SOCK: SRTSOCKET = -1;
 
-/// `SRT_ERROR` from `srt.h`.
 pub const SRT_ERROR: c_int = -1;
 
-/// Linux `AF_INET`, used when building a [`sockaddr_in`] from a [`SocketAddrV4`].
 pub const AF_INET: c_int = 2;
 
 pub type sa_family_t = u16;
 pub type in_port_t = u16;
 pub type in_addr_t = u32;
 
-/// Opaque `struct sockaddr` (Linux layout: 2-byte family, 14 bytes of data).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct sockaddr {
@@ -54,14 +36,12 @@ pub struct sockaddr {
     pub sa_data: [c_char; 14],
 }
 
-/// Linux `struct in_addr`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct in_addr {
     pub s_addr: in_addr_t,
 }
 
-/// Linux `struct sockaddr_in` (16 bytes).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct sockaddr_in {
@@ -72,7 +52,6 @@ pub struct sockaddr_in {
 }
 
 impl sockaddr_in {
-    /// Builds the IPv4 address layout SRT expects, in network byte order.
     pub fn from_socket_addr(addr: SocketAddrV4) -> Self {
         Self {
             sin_family: AF_INET as sa_family_t,
@@ -85,15 +64,11 @@ impl sockaddr_in {
     }
 }
 
-/// Forward declaration of `struct SRT_SocketGroupData_` referenced by
-/// [`SRT_MSGCTRL`]. The group API is disabled in the pinned build; the
-/// pointer remains part of the ABI layout.
 #[repr(C)]
 pub struct SRT_SOCKGROUPDATA {
     _private: [u8; 0],
 }
 
-/// `SRT_MSGCTRL` from `srt.h`, laid out exactly as the C struct.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct SRT_MSGCTRL {
@@ -108,7 +83,6 @@ pub struct SRT_MSGCTRL {
     pub grpdata_size: usize,
 }
 
-/// Compact receiver-valid SRT statistics (mirrors `stats_shim.h`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SrtStats {
@@ -122,25 +96,20 @@ pub struct SrtStats {
     pub ms_rcv_tsbpd_delay: i32,
     pub pkt_recv_total: i64,
     pub pkt_rcv_loss_total: i32,
-    /// Sender-side `pktRetransTotal`; always zero on a receiver because the
-    /// pinned libsrt has no receiver-retransmit counter.
     pub pkt_retrans_total: i32,
     pub byte_recv_total: u64,
     pub byte_rcv_loss_total: u64,
 }
 
 unsafe extern "C" {
-    /// Fill `out` from `srt_bistats`/`srt_bstats` with clear=0.
     pub fn strim_srt_stats(socket: SRTSOCKET, out: *mut SrtStats) -> c_int;
 
-    // Lifecycle.
     pub fn srt_startup() -> c_int;
     pub fn srt_cleanup() -> c_int;
     pub fn srt_getlasterror(errno_loc: *mut c_int) -> c_int;
     pub fn srt_getlasterror_str() -> *const c_char;
     pub fn srt_setloglevel(ll: c_int);
 
-    // Sockets.
     pub fn srt_create_socket() -> SRTSOCKET;
     pub fn srt_bind(u: SRTSOCKET, name: *const sockaddr, namelen: c_int) -> c_int;
     pub fn srt_connect(u: SRTSOCKET, name: *const sockaddr, namelen: c_int) -> c_int;
@@ -182,7 +151,6 @@ unsafe extern "C" {
         namelen: *mut c_int,
     ) -> c_int;
 
-    // Epoll (mandatory for listener accept and per-session cancellation).
     pub fn srt_epoll_create() -> c_int;
     pub fn srt_epoll_add_usock(eid: c_int, u: SRTSOCKET, events: *const c_int) -> c_int;
     pub fn srt_epoll_wait(
@@ -211,7 +179,6 @@ mod tests {
             ..SrtStats::default()
         };
         assert_eq!(stats.pkt_retrans_total, 3);
-        // The receiver-valid fields remain available and distinct.
         let _ = (
             stats.pkt_recv_total,
             stats.pkt_rcv_loss_total,

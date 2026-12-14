@@ -1,16 +1,3 @@
-//! D144: flushing libfdk_aac must reset its AudioFrameQueue and fdk state.
-//!
-//! Under the pinned FFmpeg, `aac_encode_flush()` removes `afq.frame_count`
-//! *samples* (a frame count used where a sample count is required), so a
-//! non-empty queue survives `avcodec_flush_buffers()`.  The next run then
-//! restarts audio PTS near zero and `ff_af_queue_add()` logs
-//! `Queue input is backward in time`.  The same flush leaves fdk's delay lines
-//! and `nZerosAppended` latch untouched, because `avcodec_flush_buffers()`
-//! calls `.flush` but never `.close`.
-//!
-//! This binary owns the process, so it may install the process-global libav
-//! log counter without racing `v2_lib_test`'s `log_bridge` tests.
-
 use strimserver_v2::ffi::av::{log_bridge, AV_SAMPLE_FMT_S16, AVRational};
 use strimserver_v2::media::av::{Encoder, Frame};
 
@@ -39,8 +26,6 @@ fn open_audio_encoder() -> Encoder {
     encoder
 }
 
-/// Send one 1024-sample stereo frame at `pts` and drain every packet the
-/// encoder releases, mirroring the production send/receive loop.
 fn send(encoder: &mut Encoder, pts: i64) {
     let frame = Frame::new_audio(SAMPLE_RATE, AV_SAMPLE_FMT_S16, FRAME_SAMPLES, 2, pts)
         .expect("audio frame allocates");
@@ -58,8 +43,6 @@ fn drain(encoder: &mut Encoder) {
     {}
 }
 
-/// Drain a normal end-of-stream tail so a delayed frame held by the codec at
-/// the end of the test is not mistaken for a leaked queue.
 fn drain_graceful_tail(encoder: &mut Encoder) {
     encoder
         .send_frame(None)
@@ -71,15 +54,8 @@ fn drain_graceful_tail(encoder: &mut Encoder) {
 fn flushing_libfdk_aac_resets_the_queue_and_fdk_state() {
     log_bridge::install_audio_queue_warning_counter();
 
-    // Empty-queue removals emitted only by the flush itself.  The normal EOS
-    // drain may legitimately emit one, so sample the delta around each flush
-    // instead of asserting on the process-wide total.
     let mut flush_empty_removals = 0;
 
-    // Phase 1: the production run-start path.  `discard_pending()` sends EOS,
-    // drains, then calls `avcodec_flush_buffers()`.  Its pre-drain empties the
-    // queue in the common case, so this phase pins the spurious empty-queue
-    // removal that the guard removes.
     {
         let mut encoder = open_audio_encoder();
         for cycle in 0..3 {
@@ -95,9 +71,6 @@ fn flushing_libfdk_aac_resets_the_queue_and_fdk_state() {
         drain_graceful_tail(&mut encoder);
     }
 
-    // Phase 2: the raw `avcodec_flush_buffers()` callback on a populated
-    // queue, which is what the buggy `aac_encode_flush()` mishandles.  The
-    // next run restarts PTS near zero, like `begin_media_run`.
     {
         let mut encoder = open_audio_encoder();
         for cycle in 0..3 {

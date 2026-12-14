@@ -1,23 +1,9 @@
-//! Go-compatible duration parsing.
-//!
-//! The v1 controller is a Go program that reads `time.ParseDuration` values
-//! (`5s`, `1h30m`, `250ms`, ...). The env contract keeps that syntax, so v2
-//! reproduces the accepted subset exactly: signed sequences of decimal
-//! numbers with an optional fractional part and a unit suffix from
-//! `ns`, `us`/`µs`/`μs`, `ms`, `s`, `m`, `h`. `"0"` (with no unit) is the
-//! only unit-less valid input, matching `time.ParseDuration`.
-//!
-//! Config fields are never negative, so a parsed negative duration is a
-//! parse error. Timer defaults additionally round *up* to whole seconds and
-//! are bounded by seven days (`parse_timer_duration`).
-
 use std::fmt;
 use std::time::Duration;
 
 const NANOS_PER_SEC: u128 = 1_000_000_000;
 const MAX_TIMER_SECS: u128 = 604_800;
 
-/// Error returned by [`parse_go_duration`] and [`parse_timer_duration`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DurationError {
     message: String,
@@ -39,11 +25,6 @@ impl fmt::Display for DurationError {
 
 impl std::error::Error for DurationError {}
 
-/// Parse a Go `time.ParseDuration` string.
-///
-/// Negative durations are rejected because no configuration field accepts one;
-/// `STREAM_TARGET_DURATION`'s negative case is then reported through this same
-/// error path.
 pub fn parse_go_duration(input: &str) -> Result<Duration, DurationError> {
     let text = input.trim();
     if text.is_empty() {
@@ -146,8 +127,6 @@ pub fn parse_go_duration(input: &str) -> Result<Duration, DurationError> {
     Ok(Duration::from_nanos(total_nanos as u64))
 }
 
-/// Parse `STREAM_TARGET_DURATION`: empty or zero disables the timer; positive
-/// values round **up** to whole seconds and must not exceed 604800 s (7 days).
 pub fn parse_timer_duration(input: &str) -> Result<Duration, DurationError> {
     let text = input.trim();
     if text.is_empty() {
@@ -171,7 +150,6 @@ pub fn parse_timer_duration(input: &str) -> Result<Duration, DurationError> {
 }
 
 fn unit_multiplier(tail: &str) -> Option<(usize, i128)> {
-    // Order matters: longer and shared-prefix units are matched first.
     if tail.starts_with("ns") {
         Some((2, 1))
     } else if tail.starts_with("us") {

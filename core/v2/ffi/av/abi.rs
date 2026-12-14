@@ -1,21 +1,7 @@
-//! Hand-written `repr(C)` mirrors of the small public libav structs whose
-//! fields the Rust side reads directly.
-//!
-//! Everything else is opaque.  The mirrors are compiled against the pinned
-//! FFmpeg 8.1 public headers (commit 1a748fe); `abi_probe.c` prints the same
-//! sizes and offsets, and the const assertions below fail the build if the
-//! pinned headers and these mirrors ever drift apart.
-//!
-//! Field order and types are copied from the real headers, not from the
-//! abbreviated field lists in the design.  FFmpeg's public structs may grow
-//! only by appending fields, so mirroring the prefix through the last field we
-//! use is ABI-stable.
-
 use core::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
 
 pub const AV_NUM_DATA_POINTERS: usize = 8;
 
-/// Opaque libav types: Rust may only hold pointers to these.
 macro_rules! opaque {
     ($($name:ident),* $(,)?) => {
         $(
@@ -363,9 +349,6 @@ pub struct AVIOContext {
     pub bytes_written: i64,
 }
 
-// Expected values are the 64-bit (LP64) layout of the pinned FFmpeg 8.1
-// headers; abi_probe.c prints the same numbers.  Both build targets are
-// 64-bit, so there is one set.
 #[cfg(target_pointer_width = "64")]
 mod layout_assertions {
     use super::*;

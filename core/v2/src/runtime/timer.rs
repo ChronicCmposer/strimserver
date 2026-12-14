@@ -1,21 +1,11 @@
-//! Media-thread timer driver: the latch, run phase, and published media clock.
-//!
-//! Only the media side writes `MediaTimerState`; control reads the published
-//! program snapshot and the timer model.  This module owns no I/O.
-
 use super::*;
 
-/// How a finishing run decides which frame is the last one written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FinishMode {
-    /// Refuse to submit any frame at/after this absolute media PTS.
     Exact(i64),
-    /// Complete the current GOP; drop the next GOP's first keyframe.
     NextKeyframe,
 }
 
-/// The run-level phase. `Finishing` stops taking new work and completes the
-/// current output GOP before the mux trailer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RunPhase {
     Running,
@@ -25,33 +15,23 @@ pub(super) enum RunPhase {
     },
 }
 
-/// Decision for one filtered video frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum VideoGate {
     Submit,
-    /// Submit, then have the drain drop the next encoded keyframe.
     SubmitBoundary,
     StopBeforeSubmit,
 }
 
-/// Media-thread timer driver: owns the latch, the run phase, and the
-/// published media clock. Only this side writes `MediaTimerState`.
 pub(super) struct MediaTimerRun {
     pub(super) clock: MediaTimerClock,
-    /// Absolute media ticks produced by earlier runs.
     pub(super) offset: i64,
-    /// GOP length in 90 kHz ticks, used to decide exact vs GOP completion.
     pub(super) gop_ticks: i64,
     pub(super) latched_generation: u64,
     pub(super) phase: RunPhase,
-    /// The generation that expired the timer, if that is why we are
-    /// finishing (as opposed to an operator stop/SIGINT).
     pub(super) expiry_generation: Option<u64>,}
 
 impl MediaTimerRun {
     pub(super) fn new(clock: MediaTimerClock, offset: i64, gop_ticks: i64) -> Self {
-        // A restart must continue the existing anchor, not re-latch it at
-        // the new run's first frame.
         let latched_generation = clock.state_snapshot().anchor_generation;
         Self {
             clock,
@@ -117,7 +97,6 @@ impl MediaTimerRun {
         self.latched_generation = program.generation;
     }
 
-    /// Decide what to do with a filtered video frame before submission.
     pub(super) fn before_submit(&mut self, media_pts: i64, is_key: bool) -> VideoGate {
         self.clock.state.publish_media_pts(media_pts);
         if let RunPhase::Finishing { mode, .. } = self.phase {
@@ -153,8 +132,6 @@ impl MediaTimerRun {
         if media_pts < state.deadline_pts {
             return VideoGate::Submit;
         }
-        // Deadline reached. Aligned targets stop exactly before the
-        // deadline frame; otherwise complete the current GOP.
         self.expiry_generation = Some(program.generation);
         if program.target_ticks % self.gop_ticks == 0 {
             self.phase = RunPhase::Finishing {
@@ -176,7 +153,6 @@ impl MediaTimerRun {
         }
     }
 
-    /// Cut point for the graceful tail drain, in absolute media ticks.
     pub(super) fn tail_cut_pts(&self) -> Option<i64> {
         match self.phase {
             RunPhase::Finishing {
@@ -194,4 +170,3 @@ impl MediaTimerRun {
         }
     }
 }
-

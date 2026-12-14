@@ -1,26 +1,15 @@
-//! Prometheus metric registry (design §12.2).
-//!
-//! Names, label sets, and types are fixed by §12.2 (`counters` end in `_total`).
-//! Values live in atomics; the render path reads them without touching the
-//! control state lock, so a slow scrape cannot stall the control thread.
-//!
-//! Dynamic label sets (`reason`, `task`) are held in small mutexed maps. They
-//! are the only locks this module takes; atomics handle every fixed series.
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Prometheus text exposition content type (`design §6.2`, §12.2).
 pub const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 const HEALTH_STATES: [&str; 4] = ["starting", "ok", "degraded", "failed"];
 const SUPERVISOR_STATES: [&str; 4] = ["starting", "healthy", "degraded", "failed"];
 const TASK_STATES: [&str; 5] = ["starting", "running", "backoff", "failed", "stopped"];
 
-/// Counter/gauge holder for the fixed series plus a `/metrics` renderer.
 pub struct Metrics {
     version: String,
     commit: String,
@@ -39,13 +28,12 @@ pub struct Metrics {
     video_decoded_offline: AtomicU64,
     video_decode_errors_live: AtomicU64,
     video_decode_errors_offline: AtomicU64,
-    /// Video drops keyed by `(stage, reason)` so `/metrics` reports the real
-    /// cause instead of a hard-coded label (D-19).
     video_dropped: Mutex<BTreeMap<(String, String), u64>>,
     audio_dropped: Mutex<BTreeMap<String, u64>>,
     drop_windows_total: AtomicU64,
     video_frames_encoded_total: AtomicU64,
     audio_frames_encoded_total: AtomicU64,
+    audio_liveness_stalls_total: AtomicU64,
 
     rtmp_connected: AtomicU64,
     rtmp_reconnects_total: AtomicU64,
@@ -63,7 +51,6 @@ pub struct Metrics {
     task_state: Mutex<BTreeMap<String, u8>>,
     last_error_timestamp: Mutex<BTreeMap<String, u64>>,
 
-    // --- telemetry (additive; existing series names are unchanged) ---
     telemetry_disk_queue_depth: AtomicU64,
     telemetry_disk_overflow_blocks: AtomicU64,
     telemetry_sse_events_dropped: AtomicU64,
@@ -73,7 +60,6 @@ pub struct Metrics {
     rtmp_tcp: [AtomicU64; RTMP_TCP_FIELDS.len()],
 }
 
-/// Receiver-valid SRT `bistats` fields published as gauges/counters.
 pub const SRT_SNAPSHOT_FIELDS: &[(&str, &str, &str)] = &[
     ("ms_rtt", "gauge", "SRT smoothed round-trip time (ms)"),
     ("mbps_bandwidth", "gauge", "SRT estimated bandwidth (milli-Mbps)"),
@@ -90,7 +76,6 @@ pub const SRT_SNAPSHOT_FIELDS: &[(&str, &str, &str)] = &[
     ("byte_rcv_loss_total", "counter", "SRT bytes lost"),
 ];
 
-/// RTMP TCP_INFO fields split into gauges and cumulative counters.
 pub const RTMP_TCP_FIELDS: &[(&str, &str, &str)] = &[
     ("rtt_us", "gauge", "RTMP TCP smoothed RTT (us)"),
     ("rttvar_us", "gauge", "RTMP TCP RTT variance (us)"),
@@ -109,7 +94,6 @@ pub const RTMP_TCP_FIELDS: &[(&str, &str, &str)] = &[
 ];
 
 impl Metrics {
-    /// Construct with `process_start_time_seconds = now`.
     pub fn new(version: impl Into<String>, commit: impl Into<String>) -> Self {
         Self::with_start_time(version, commit, SystemTime::now())
     }
@@ -144,6 +128,7 @@ impl Metrics {
             drop_windows_total: AtomicU64::new(0),
             video_frames_encoded_total: AtomicU64::new(0),
             audio_frames_encoded_total: AtomicU64::new(0),
+            audio_liveness_stalls_total: AtomicU64::new(0),
             rtmp_connected: AtomicU64::new(0),
             rtmp_reconnects_total: AtomicU64::new(0),
             rtmp_bytes_out_total: AtomicU64::new(0),
@@ -178,13 +163,10 @@ impl Metrics {
         gauge.store(value, Ordering::Relaxed);
     }
 
-    // ---- SRT ----
-
     pub fn inc_srt_connections(&self) {
         Self::inc(&self.srt_connections_total);
     }
 
-    /// `reason` is one of `streamid`, `codec`, `probe`.
     pub fn inc_srt_rejected(&self, reason: &str) {
         match reason {
             "streamid" => Self::inc(&self.srt_rejected_streamid),
@@ -202,8 +184,6 @@ impl Metrics {
         Self::add(&self.srt_bytes_in_total, bytes);
     }
 
-    // ---- video / audio ----
-
     pub fn inc_video_frames_decoded(&self, source: &str) {
         match source {
             "live" => Self::inc(&self.video_decoded_live),
@@ -220,13 +200,10 @@ impl Metrics {
         }
     }
 
-    /// `stage` is `decode`, `filter`, or `encoder`; `reason` is the concrete
-    /// drop cause (`decode-error`, `filter-error`, `ledger`, ...).
     pub fn inc_video_frames_dropped(&self, stage: &str, reason: &str) {
         self.add_video_frames_dropped(stage, reason, 1);
     }
 
-    /// Add a batch of dropped frames for `stage`/`reason` (MAJ-05, D-19).
     pub fn add_video_frames_dropped(&self, stage: &str, reason: &str, count: u64) {
         if count == 0 {
             return;
@@ -238,7 +215,6 @@ impl Metrics {
         *map.entry((stage.to_owned(), reason.to_owned())).or_insert(0) += count;
     }
 
-    /// Aggregate video frames dropped anywhere in the pipeline (MAJ-05).
     pub fn dropped_frames_total(&self) -> u64 {
         let map = self
             .video_dropped
@@ -247,7 +223,6 @@ impl Metrics {
         map.values().copied().sum()
     }
 
-    /// RTMP session reconnects (MAJ-05; not SRT/decoder restarts).
     pub fn rtmp_reconnects(&self) -> u64 {
         self.rtmp_reconnects_total.load(Ordering::Relaxed)
     }
@@ -260,7 +235,6 @@ impl Metrics {
         self.audio_frames_encoded_total.load(Ordering::Relaxed)
     }
 
-    /// Count a dropped audio unit by reason (`decode`, `filter`, `reconnect`).
     pub fn inc_audio_frames_dropped(&self, reason: &str) {
         let mut map = self
             .audio_dropped
@@ -281,7 +255,17 @@ impl Metrics {
         Self::inc(&self.audio_frames_encoded_total);
     }
 
-    // ---- RTMP ----
+    pub fn inc_audio_liveness_stalls(&self) {
+        Self::inc(&self.audio_liveness_stalls_total);
+    }
+
+    pub fn audio_liveness_stalls(&self) -> u64 {
+        self.audio_liveness_stalls_total.load(Ordering::Relaxed)
+    }
+
+    pub fn pipeline_discontinuities(&self) -> u64 {
+        self.pipeline_discontinuities_total.load(Ordering::Relaxed)
+    }
 
     pub fn set_rtmp_connected(&self, connected: bool) {
         Self::set(&self.rtmp_connected, u64::from(connected));
@@ -299,8 +283,6 @@ impl Metrics {
         Self::inc(&self.rtmp_write_stalls_total);
     }
 
-    // ---- pipeline ----
-
     pub fn inc_pipeline_discontinuities(&self) {
         Self::inc(&self.pipeline_discontinuities_total);
     }
@@ -312,8 +294,6 @@ impl Metrics {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *map.entry(reason.to_owned()).or_insert(0) += 1;
     }
-
-    // ---- supervisor / control ----
 
     pub fn inc_task_restarts(&self, task: &str) {
         let mut map = self
@@ -370,8 +350,6 @@ impl Metrics {
         Self::set(&self.timer_remaining_seconds, remaining);
     }
 
-    // ---- telemetry ----
-
     pub fn set_telemetry_disk_queue_depth(&self, depth: u64) {
         Self::set(&self.telemetry_disk_queue_depth, depth);
     }
@@ -396,21 +374,18 @@ impl Metrics {
         *map.entry(stage.to_owned()).or_insert(0) += 1;
     }
 
-    /// Store the compact SRT snapshot, in [`SRT_SNAPSHOT_FIELDS`] order.
     pub fn set_srt_snapshot(&self, values: &[u64]) {
         for (slot, value) in self.srt_snapshot.iter().zip(values) {
             slot.store(*value, Ordering::Relaxed);
         }
     }
 
-    /// Store the compact RTMP TCP_INFO snapshot, in [`RTMP_TCP_FIELDS`] order.
     pub fn set_rtmp_tcp(&self, values: &[u64]) {
         for (slot, value) in self.rtmp_tcp.iter().zip(values) {
             slot.store(*value, Ordering::Relaxed);
         }
     }
 
-    /// Current SRT snapshot values, in [`SRT_SNAPSHOT_FIELDS`] order.
     pub fn srt_snapshot_values(&self) -> Vec<u64> {
         self.srt_snapshot
             .iter()
@@ -418,7 +393,6 @@ impl Metrics {
             .collect()
     }
 
-    /// Current RTMP TCP_INFO snapshot values, in [`RTMP_TCP_FIELDS`] order.
     pub fn rtmp_tcp_values(&self) -> Vec<u64> {
         self.rtmp_tcp
             .iter()
@@ -426,10 +400,6 @@ impl Metrics {
             .collect()
     }
 
-    // ---- rendering ----
-
-    /// Render the §12.2 registry as Prometheus text. Reads atomics and takes
-    /// only this module's label-map locks, never the control state lock.
     pub fn render(&self) -> String {
         let mut out = String::with_capacity(4096);
 
@@ -630,6 +600,18 @@ impl Metrics {
             &self.audio_frames_encoded_total.load(Ordering::Relaxed).to_string(),
         );
 
+        counter_header(
+            &mut out,
+            "strimserver_audio_liveness_stalls_total",
+            "Audio liveness stall episodes (audio vanished while media advanced)",
+        );
+        sample(
+            &mut out,
+            "strimserver_audio_liveness_stalls_total",
+            &[],
+            &self.audio_liveness_stalls_total.load(Ordering::Relaxed).to_string(),
+        );
+
         header(&mut out, "strimserver_rtmp_connected", "gauge", "RTMP connected (1) or not (0)");
         sample(
             &mut out,
@@ -806,7 +788,6 @@ impl Metrics {
             &self.rtmp_reconnects().to_string(),
         );
 
-        // --- telemetry (additive) ---
         header(
             &mut out,
             "strimserver_telemetry_disk_queue_depth",
@@ -968,8 +949,6 @@ mod tests {
         assert!(!metrics.render().contains("strimserver_queue_bytes"));
     }
 
-    /// D-05: the Prometheus aggregate must be the exact value `/status` derives
-    /// from the same method, never a separate always-zero atomic.
     #[test]
     fn rendered_dropped_frames_equals_the_status_aggregation() {
         let metrics = Metrics::new("test", "test");
@@ -991,8 +970,6 @@ mod tests {
         assert!(line.ends_with(" 10"), "got {line}");
     }
 
-    /// D-17: the legacy reconnect gauge must render the same non-zero source
-    /// as `/status.reconnectCount`, never a separate always-zero atomic.
     #[test]
     fn rendered_reconnect_count_equals_the_status_source() {
         let metrics = Metrics::new("test", "test");
@@ -1018,8 +995,6 @@ mod tests {
         );
     }
 
-    /// D-19: a decode drop renders its actual reason, not `overflow`, and the
-    /// aggregate total still includes it.
     #[test]
     fn video_drop_reason_renders_the_actual_label() {
         let metrics = Metrics::new("test", "test");
@@ -1038,8 +1013,6 @@ mod tests {
         assert_eq!(metrics.dropped_frames_total(), 1);
     }
 
-    /// The media-time timer publishes its derived remaining seconds, so the
-    /// gauge must render exactly the value the control thread set.
     #[test]
     fn timer_remaining_gauge_renders_the_published_value() {
         let metrics = Metrics::new("test", "test");
@@ -1051,8 +1024,6 @@ mod tests {
         );
     }
 
-    /// D-06: the audio drop setter is a real labelled counter, not an
-    /// always-zero series.
     #[test]
     fn audio_drop_reasons_render_non_zero() {
         let metrics = Metrics::new("test", "test");
@@ -1074,8 +1045,6 @@ mod tests {
 mod srt_metric_tests {
     use super::*;
 
-    /// D-06: the SRT override and codec/probe rejection reasons are real
-    /// labelled series, not always-zero setters.
     #[test]
     fn srt_override_and_rejection_reasons_render_non_zero() {
         let metrics = Metrics::new("test", "test");

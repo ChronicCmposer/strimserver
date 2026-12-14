@@ -1,22 +1,11 @@
-//! ABI constants from the pinned libsrt 1.5.7 headers.
-//!
-//! These values are transcribed from `srtcore/srt.h` in the libsrt 1.5.7
-//! archive pinned by `MODULE.bazel` (sha256
-//! `017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b`).
-//! `consts_probe.c` includes the real header and prints the same names, so a
-//! test can compare the Rust declarations against the linked ABI. No bindgen is
-//! involved.
-
 use core::ffi::c_int;
 
 use super::{SRT_SOCKOPT, SRT_TRANSTYPE};
 
-// Transmission types (`enum SRT_TRANSTYPE`).
 pub const SRTT_LIVE: SRT_TRANSTYPE = 0;
 pub const SRTT_FILE: SRT_TRANSTYPE = 1;
 pub const SRTT_INVALID: SRT_TRANSTYPE = 2;
 
-// Socket options (`enum SRT_SOCKOPT`).
 pub const SRTO_MSS: SRT_SOCKOPT = 0;
 pub const SRTO_SNDSYN: SRT_SOCKOPT = 1;
 pub const SRTO_RCVSYN: SRT_SOCKOPT = 2;
@@ -77,8 +66,6 @@ pub const SRTO_GROUPTYPE: SRT_SOCKOPT = 59;
 pub const SRTO_PACKETFILTER: SRT_SOCKOPT = 60;
 pub const SRTO_RETRANSMITALGO: SRT_SOCKOPT = 61;
 
-// Epoll readiness flags (`enum SRT_EPOLL_OPT`). These intentionally match
-// `<sys/epoll.h>` for IN/OUT/ERR/ET so accidentally mixing the two is harmless.
 pub const SRT_EPOLL_OPT_NONE: c_int = 0x0;
 pub const SRT_EPOLL_IN: c_int = 0x1;
 pub const SRT_EPOLL_OUT: c_int = 0x4;
@@ -88,8 +75,6 @@ pub const SRT_EPOLL_ACCEPT: c_int = SRT_EPOLL_IN;
 pub const SRT_EPOLL_UPDATE: c_int = 0x10;
 pub const SRT_EPOLL_ET: c_int = 1_i32 << 31;
 
-// Error codes (`enum SRT_ERRNO`). Values are `1000 * major + minor` per the
-// `SRT_EMJ`/`SRT_EMN` macros in `srt.h`.
 pub const SRT_EUNKNOWN: c_int = -1;
 pub const SRT_SUCCESS: c_int = 0;
 

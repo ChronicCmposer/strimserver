@@ -1,14 +1,3 @@
-//! Always-on per-stage telemetry (trace writer, disk persistence, SSE feed).
-//!
-//! The media thread only builds a fixed-size [`FrameTrace`] POD and hands it to
-//! a bounded channel.  A dedicated writer thread is the only place that
-//! formats JSON, touches the disk, rotates/gzips files, and publishes the
-//! pre-serialized SSE payload.  Disk is written first (lossless); the SSE bus
-//! is best-effort and bounded, so a slow network client can never block media.
-//!
-//! All durations are derived from `CLOCK_MONOTONIC` nanoseconds.  Wall-clock
-//! time is used only for the process anchor and the rotated-file name.
-
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -24,11 +13,8 @@ use flate2::Compression;
 use crate::control::metrics::{Metrics, RTMP_TCP_FIELDS, SRT_SNAPSHOT_FIELDS};
 use crate::control::telemetry::TelemetryBus;
 
-/// Disk schema version for every NDJSON object.
 pub const SCHEMA_VERSION: u32 = 1;
-/// Number of physical stages in the trace chain.
 pub const STAGE_COUNT: usize = 7;
-/// Stage names, indexed by the [`Stage`] discriminants.
 pub const STAGE_NAMES: [&str; STAGE_COUNT] = [
     "srt", "demux", "decode", "filter", "encode", "mux", "rtmp",
 ];
@@ -41,11 +27,7 @@ pub const STAGE_ENCODE: usize = 4;
 pub const STAGE_MUX: usize = 5;
 pub const STAGE_RTMP: usize = 6;
 
-/// Per-stage latency samples retained for one summary window.  The count and
-/// min/max/mean always cover every span; percentiles are exact up to this cap
-/// and ignore further samples so writer memory stays bounded.
 pub const SUMMARY_MAX_SAMPLES_PER_STAGE: usize = 4096;
-/// Rotate `telemetry-summary.log` before a line would push it past this size.
 pub const SUMMARY_LOG_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 pub const MEDIA_VIDEO: u8 = 0;
@@ -53,22 +35,16 @@ pub const MEDIA_AUDIO: u8 = 1;
 pub const SOURCE_LIVE: u8 = 0;
 pub const SOURCE_OFFLINE: u8 = 1;
 
-/// Drop reason codes; serialized as readable names.
 pub const DROP_DECODE_ERROR: u8 = 0;
 pub const DROP_FILTER_ERROR: u8 = 1;
 pub const DROP_LEDGER: u8 = 2;
 pub const DROP_BOUNDARY: u8 = 3;
 const DROP_REASON_NAMES: [&str; 4] = ["decode-error", "filter-error", "ledger", "boundary"];
 
-/// `true` when the current process build can emit CUDA stream events.
 static GPU_TIMING_READY: AtomicBool = AtomicBool::new(false);
-/// Process-local trace identity counter (no hashing).
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
-/// Process-local completed-frame sequence counter.
 static NEXT_FRAME_SEQ: AtomicU64 = AtomicU64::new(1);
-/// Media epoch; bumped by the runtime on a new source epoch.
 static EPOCH: AtomicU64 = AtomicU64::new(1);
-/// Wall-clock anchor captured once at process start.
 static CLOCK_EPOCH_UNIX_NS: AtomicU64 = AtomicU64::new(0);
 
 fn init_clock_anchor() -> u64 {
@@ -80,7 +56,6 @@ fn init_clock_anchor() -> u64 {
     anchor
 }
 
-/// Anchor the wall clock once; repeated calls are idempotent.
 pub fn clock_epoch_unix_ns() -> u64 {
     let current = CLOCK_EPOCH_UNIX_NS.load(Ordering::Relaxed);
     if current != 0 {
@@ -89,23 +64,10 @@ pub fn clock_epoch_unix_ns() -> u64 {
     init_clock_anchor()
 }
 
-/// Current `CLOCK_MONOTONIC` nanoseconds.
 pub fn monotonic_ns() -> u64 {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `ts` is a valid writable `timespec`; CLOCK_MONOTONIC is always
-    // available on Linux.
-    unsafe {
-        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
-    }
-    (ts.tv_sec as u64)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(ts.tv_nsec as u64)
+    crate::ffi::av::monotonic_ns()
 }
 
-/// Set the process media epoch (source generation runs).
 pub fn set_epoch(epoch: u64) {
     EPOCH.store(epoch, Ordering::Relaxed);
 }
@@ -114,7 +76,6 @@ pub fn epoch() -> u64 {
     EPOCH.load(Ordering::Relaxed)
 }
 
-/// One stage span.  `present` is 0 when the stage did not run for this frame.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct StageSpan {
@@ -135,7 +96,6 @@ impl StageSpan {
     }
 }
 
-/// One fixed-size trace record produced by the media thread.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FrameTrace {
@@ -189,7 +149,6 @@ impl FrameTrace {
         self.drop_reason = reason;
     }
 
-    /// Serialize to one compact NDJSON object.  Runs only on the writer thread.
     fn write_json<W: Write>(
         &self,
         out: &mut W,
@@ -275,7 +234,6 @@ fn media_name(media: u8) -> &'static str {
     }
 }
 
-/// Runtime configuration for the telemetry service (validated by `Config`).
 #[derive(Clone, Debug)]
 pub struct TelemetryConfig {
     pub dir: PathBuf,
@@ -288,14 +246,12 @@ pub struct TelemetryConfig {
 }
 
 impl TelemetryConfig {
-    /// Bounded media->writer queue capacity (~160 events/s by default).
     pub fn queue_capacity(&self) -> usize {
         const EXPECTED_RATE: u64 = 160;
         (EXPECTED_RATE.saturating_mul(self.buffer_seconds.max(1)) as usize).clamp(64, 1_000_000)
     }
 }
 
-/// Shared counters used by the metrics renderer and tests.
 #[derive(Default)]
 pub struct TelemetryCounters {
     pub disk_overflow_blocks: AtomicU64,
@@ -312,7 +268,6 @@ impl TelemetryCounters {
     }
 }
 
-/// The cheap media-thread handle.  Cloning is a channel-sender clone.
 #[derive(Clone)]
 pub struct TelemetryHandle {
     tx: Sender<FrameTrace>,
@@ -320,7 +275,6 @@ pub struct TelemetryHandle {
 }
 
 impl TelemetryHandle {
-    /// A no-op handle for unit tests that never inspect traces.
     pub fn disabled() -> Self {
         let (tx, rx) = bounded(1);
         drop(rx);
@@ -330,8 +284,6 @@ impl TelemetryHandle {
         }
     }
 
-    /// A handle whose traces a test can receive and inspect.  Only compiled
-    /// for the software test build so it never widens the release API.
     #[cfg(feature = "software")]
     #[doc(hidden)]
     pub fn recording() -> (Self, Receiver<FrameTrace>) {
@@ -345,8 +297,6 @@ impl TelemetryHandle {
         )
     }
 
-    /// Send one trace.  The bounded channel applies backpressure: on overflow
-    /// the producer blocks (and records the block) rather than losing disk data.
     pub fn record(&self, trace: FrameTrace) {
         self.counters
             .disk_queue_depth
@@ -365,8 +315,6 @@ impl TelemetryHandle {
                         blocks
                     );
                 }
-                // A disconnected writer is a shutdown condition, not data loss
-                // we can recover from; drop the trace rather than hang forever.
                 let _ = self.tx.send(trace);
             }
             Err(TrySendError::Disconnected(_)) => {}
@@ -381,8 +329,6 @@ impl TelemetryHandle {
     }
 }
 
-/// Owns the writer and compressor threads.  Dropping without `shutdown` leaves
-/// the threads running; callers must shut down explicitly.
 pub struct TelemetryService {
     handle: TelemetryHandle,
     shutdown: Arc<AtomicBool>,
@@ -443,16 +389,11 @@ impl TelemetryService {
         &self.handle.counters
     }
 
-    /// Stop the writer, close the current file (never compressing it), signal
-    /// the compressor, and join both under `bound`.  The original plain file is
-    /// left intact if the compressor is interrupted.
     pub fn shutdown(&mut self, bound: Duration) {
         self.shutdown.store(true, Ordering::SeqCst);
-        // The writer sees the flag within its recv timeout.
         if let Some(handle) = self.writer.take() {
             join_bounded(handle, bound, "telemetry writer");
         }
-        // Closing the compressor input lets it drain and exit.
         self.compressor_tx.take();
         if let Some(handle) = self.compressor.take() {
             join_bounded(handle, bound, "telemetry compressor");
@@ -518,8 +459,6 @@ impl CurrentFile {
         Ok(())
     }
 
-    /// Close and rename the current file; returns the rotated path when it
-    /// should be compressed.
     fn rotate(&mut self, dir: &Path) -> io::Result<Option<PathBuf>> {
         self.file.flush()?;
         self.file.get_ref().sync_data()?;
@@ -538,7 +477,6 @@ impl CurrentFile {
     }
 }
 
-/// A literal UTC ISO-8601 start stamp, e.g. `2026-12-11T18:00:00Z`.
 fn utc_iso_stamp(at: SystemTime) -> String {
     let seconds = at
         .duration_since(UNIX_EPOCH)
@@ -553,7 +491,6 @@ fn utc_iso_stamp(at: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-/// Howard Hinnant's civil-from-days algorithm (proleptic Gregorian, UTC).
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -575,7 +512,6 @@ fn summary_rotated_name(dir: &Path, at: SystemTime, index: u64) -> PathBuf {
     unique_name(dir, &utc_iso_stamp(at), "telemetry-summary-", ".log", index)
 }
 
-/// First non-existent `<prefix><stamp><suffix>` or `...-<n><suffix>`.
 fn unique_name(
     dir: &Path,
     stamp: &str,
@@ -597,7 +533,6 @@ fn unique_name(
     }
 }
 
-/// Continuous, size-capped appender for `telemetry-summary.log`.
 struct SummaryLog {
     dir: PathBuf,
     path: PathBuf,
@@ -632,8 +567,6 @@ impl SummaryLog {
             self.rotate()?;
         }
         self.file.write_all(line.as_bytes())?;
-        // A flush reaches the page cache for stackctl; fsync waits for rotation
-        // or shutdown so five-second summaries never force a disk barrier.
         self.file.flush()?;
         self.bytes = self.bytes.saturating_add(bytes);
         Ok(())
@@ -892,8 +825,6 @@ fn run_writer(
         }
 
         if stopping {
-            // Drain anything already queued, then close without compressing the
-            // current file (spec: shutdown never compresses it).
             while let Ok(trace) = rx.try_recv() {
                 let mut line = Vec::with_capacity(512);
                 if trace
@@ -997,8 +928,6 @@ fn run_compressor(rx: Receiver<PathBuf>, shutdown: Arc<AtomicBool>) {
     }
 }
 
-/// Gzip a rotated file through a `.tmp`, fsync, atomic rename, then remove the
-/// plain source.  On any failure the plain original is left intact.
 pub fn compress_file(path: &Path) -> io::Result<PathBuf> {
     let gz = path.with_extension("ndjson.gz");
     let tmp = path.with_extension("ndjson.gz.tmp");
@@ -1021,7 +950,6 @@ pub fn compress_file(path: &Path) -> io::Result<PathBuf> {
     Ok(gz)
 }
 
-/// Decompress a `.ndjson.gz` file in memory (tests and manifest tooling).
 pub fn gunzip_to_vec(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let file = File::open(path)?;
@@ -1031,7 +959,6 @@ pub fn gunzip_to_vec(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// A serialized trace line for tests without touching the filesystem.
 pub fn trace_json_for_test(trace: &FrameTrace) -> String {
     let mut line = Vec::new();
     trace
@@ -1040,7 +967,6 @@ pub fn trace_json_for_test(trace: &FrameTrace) -> String {
     String::from_utf8(line).expect("utf8")
 }
 
-/// Kept for callers that need a mutex-free writer slot (e.g. tests).
 pub type SharedWriter = Mutex<Option<BufWriter<File>>>;
 
 #[cfg(test)]

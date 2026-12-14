@@ -1,11 +1,3 @@
-//! Real SRT ingest coverage for D61: a live publisher connects through the
-//! libsrt listener, passes the `publish:ingress0` stream-ID gate and the
-//! passphrase, and its bytes reach `SrtSession::recv`.
-//!
-//! This is a separate test binary so it owns the process-global libsrt state
-//! (the other SRT suite starts/cleans up the library for its own probes).
-//! Test-side `unsafe` is the ABI probe permitted by CONTRACT Amendment 2.
-
 use std::mem::size_of;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::sync::atomic::AtomicBool;
@@ -17,7 +9,8 @@ use strimserver_v2::ffi::srt::{
     SrtAccept, SrtListener, SrtRead, SRTT_LIVE, SRTO_LATENCY, SRTO_PASSPHRASE, SRTO_PBKEYLEN,
     SRTO_SNDTIMEO, SRTO_STREAMID, SRTO_TRANSTYPE, SRT_INVALID_SOCK,
 };
-use strimserver_v2::media::av::InputDemuxer;
+use strimserver_v2::media::av::Packet;
+use strimserver_v2::media::source::{open_live_demux, RawPacketReader, RawRead};
 use strimserver_v2::media::ingest_srt::{ListenerConfig, PBKEYLEN, SEND_TIMEOUT_MS};
 
 const PASSPHRASE: &str = "test-passphrase";
@@ -33,7 +26,6 @@ fn listener(port: u16) -> SrtListener {
 }
 
 unsafe fn set_int(socket: i32, option: i32, value: i32) {
-    // SAFETY: `value` is a live i32 and `socket` is an owned SRT socket.
     let rc = unsafe {
         srt_setsockflag(
             socket,
@@ -46,7 +38,6 @@ unsafe fn set_int(socket: i32, option: i32, value: i32) {
 }
 
 unsafe fn set_str(socket: i32, option: i32, value: &str) {
-    // SAFETY: the bytes outlive the call; SRT copies them.
     let rc = unsafe {
         srt_setsockflag(
             socket,
@@ -58,9 +49,7 @@ unsafe fn set_str(socket: i32, option: i32, value: &str) {
     assert_eq!(rc, 0, "srt_setsockflag({option}) failed");
 }
 
-/// Connect one client with the given stream id; optionally send a payload.
 fn client(port: u16, stream_id: &'static str, payload: Option<&'static [u8]>) {
-    // SAFETY: SRT sockets are created and closed on this thread.
     unsafe {
         let socket = srt_create_socket();
         assert_ne!(socket, SRT_INVALID_SOCK, "srt_create_socket failed");
@@ -90,9 +79,6 @@ fn client(port: u16, stream_id: &'static str, payload: Option<&'static [u8]>) {
                 }
             }
         }
-        // Give the receiver time to drain before tearing the socket down.
-        // The sibling live-demux test now streams concurrently in this same
-        // process (shared libsrt), so allow a wider, still bounded window.
         std::thread::sleep(Duration::from_millis(1_000));
         srt_close(socket);
     }
@@ -132,11 +118,7 @@ fn live_publisher_passes_the_gate_and_reaches_the_session() {
     sender.join().expect("sender thread exits");
 }
 
-/// Stream the TS fixture continuously until `stop`, mirroring a live
-/// publisher. The input `fflags nobuffer` policy makes probing consume more of
-/// a one-shot payload, so the consumer must have a live publisher to read from.
 fn streaming_ts_client(port: u16, stop: Arc<AtomicBool>) {
-    // SAFETY: SRT sockets are created and closed on this thread.
     unsafe {
         let socket = srt_create_socket();
         assert_ne!(socket, SRT_INVALID_SOCK, "srt_create_socket failed");
@@ -199,8 +181,6 @@ const INGEST_TS: &[u8] = include_bytes!("data/ingest_fixture.ts");
 
 #[test]
 fn custom_avio_open_srt_demuxes_a_live_publisher() {
-    // D78: prove the custom-AVIO read callback feeds libavformat, not just
-    // that SRT delivers bytes.
     let port = free_port();
     let listener = listener(port);
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -222,20 +202,27 @@ fn custom_avio_open_srt_demuxes_a_live_publisher() {
     }
     let session = session.expect("publisher accepted within the bound");
 
-    let mut demux = InputDemuxer::open_srt(
+    let mut demux = open_live_demux(
         session,
         cancelled.clone(),
         Duration::from_secs(5),
+        &[],
     )
     .expect("custom-AVIO SRT demux opens");
-    assert!(demux.has_video(), "the fixture TS has a video stream");
+    assert!(
+        demux.stream_descriptors().iter().any(|stream| {
+            stream.codec_type == strimserver_v2::ffi::av::AVMEDIA_TYPE_VIDEO
+        }),
+        "the fixture TS has a video stream"
+    );
 
     let mut packets = 0;
     let deadline = Instant::now() + Duration::from_secs(5);
     while packets == 0 && Instant::now() < deadline {
-        match demux.next_packet() {
-            Ok(Some(_)) => packets += 1,
-            Ok(None) => break,
+        let mut packet = Packet::new().expect("packet alloc");
+        match RawPacketReader::read_packet(&mut demux, &mut packet) {
+            Ok(RawRead::Eof) => break,
+            Ok(RawRead::Packet { .. }) => packets += 1,
             Err(error) => panic!("live demux failed: {error}"),
         }
     }

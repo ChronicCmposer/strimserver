@@ -1,10 +1,3 @@
-//! Bounded shutdown coverage for CONTRACT §3/§5.
-//!
-//! The drain order is fixed by design §4.7: stop producers, send exactly one
-//! EOS, drain filter/encoders/mux, publish `desired=stopped`, then perform
-//! bounded joins in the canonical order.  A stage that misses its bound is
-//! force-unblocked and retried once; it never blocks shutdown forever.
-
 use std::time::Duration;
 
 use strimserver_v2::supervisor::lifecycle::{
@@ -240,7 +233,6 @@ fn shutdown_token_is_shared_and_hard_cancellation_is_idempotent() {
     token.cancel();
     token.cancel();
     assert!(observer.is_cancelled());
-    // Hard cancel does not imply the soft request happened first.
     assert!(!observer.is_stop_requested());
 }
 
@@ -254,7 +246,6 @@ fn soft_stop_and_hard_cancel_are_independent_flags() {
     assert!(observer.is_stop_requested());
     assert!(!observer.is_cancelled(), "a soft stop must not abort blocking I/O");
 
-    // The hard flag is what the SRT/demuxer/pacer paths observe.
     let hard = token.hard_flag();
     assert!(!hard.load(std::sync::atomic::Ordering::Acquire));
     token.cancel();

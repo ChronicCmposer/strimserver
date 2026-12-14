@@ -1,9 +1,3 @@
-//! CONTRACT §2/§4: the media-time `control::timer` state machine.
-//!
-//! The countdown is derived from published output media ticks, never a wall
-//! clock. Tests drive the shared [`MediaTimerClock`] directly so the arithmetic
-//! is deterministic.
-
 use std::time::Duration;
 
 use strimserver_v2::control::state::ControllerState;
@@ -83,7 +77,6 @@ fn remaining_sec_derives_from_published_media_ticks_and_floors() {
         .program
         .publish(4, true, secs(10), AnchorPolicy::FirstFrame, 0);
 
-    // Pending anchor: media has not latched yet, so show the full target.
     assert_eq!(timer.remaining_sec(&clock), 10);
     assert_eq!(
         timer.snapshot(&clock),
@@ -94,7 +87,6 @@ fn remaining_sec_derives_from_published_media_ticks_and_floors() {
         }
     );
 
-    // Media latches at 1.25 s and publishes the deadline 10 s later.
     clock.state.publish_anchor(4, secs(1) + 22_500, secs(11) + 22_500);
     clock.state.publish_media_pts(secs(1) + 22_500);
     assert_eq!(timer.remaining_sec(&clock), 10);
@@ -102,11 +94,9 @@ fn remaining_sec_derives_from_published_media_ticks_and_floors() {
     clock.state.publish_media_pts(secs(4) + 22_500);
     assert_eq!(timer.remaining_sec(&clock), 7);
 
-    // 7.5 s of media elapsed -> 2.5 s remaining floors to 2.
     clock.state.publish_media_pts(secs(8) + 67_500);
     assert_eq!(timer.remaining_sec(&clock), 2);
 
-    // Never negative, and frozen when media stops flowing.
     clock.state.publish_media_pts(secs(30));
     assert_eq!(timer.remaining_sec(&clock), 0);
 }
@@ -121,9 +111,8 @@ fn arm_on_expired_with_actual_running_cancels_the_committed_stop() {
     assert_eq!(timer.state, TimerState::Expired);
 
     timer.arm(5, true).expect("5s is valid");
-    timer.generation = 2; // control publishes a new program generation
+    timer.generation = 2;
     assert_eq!(timer.state, TimerState::Running);
-    // Expired is no longer sticky: expiry requires a matching generation.
     assert!(!timer.expire(1));
     assert_eq!(timer.state, TimerState::Running);
     assert_eq!(timer.remaining_sec(&clock), 5);
@@ -161,10 +150,6 @@ fn clear_resets_to_idle_and_suppresses_the_default_rearm() {
 
 #[test]
 fn stale_expiry_after_a_rearm_leaves_the_new_timer_running_but_paused() {
-    // Q4a: a terminal `TimerExpired` carrying the generation of an older
-    // program must not expire a newer timer. The newer countdown stays in
-    // `Running` while actual egress is stopped, so `/status` shows a paused
-    // timer until the operator starts egress again.
     let clock = MediaTimerClock::new();
     let mut state = ControllerState::with_timer_clock(Duration::ZERO, clock.clone());
 
@@ -172,8 +157,6 @@ fn stale_expiry_after_a_rearm_leaves_the_new_timer_running_but_paused() {
     state.set_egress_actual_running();
     let stale_generation = clock.program_snapshot().generation;
 
-    // Control re-arms while the countdown is live: this publishes generation
-    // N+1 and switches the anchor to the next keyframe.
     state.arm_timer(9).expect("9s is valid");
     let newer_generation = clock.program_snapshot().generation;
     assert_ne!(stale_generation, newer_generation);
@@ -184,8 +167,6 @@ fn stale_expiry_after_a_rearm_leaves_the_new_timer_running_but_paused() {
     );
     assert_eq!(state.timer().state, TimerState::Running);
 
-    // The supervisor still reports actual stopped; that must not settle the
-    // newer timer to idle/expired. It remains paused until the next start.
     state.set_egress_actual_stopped();
     assert!(!state.egress_actual());
     assert_eq!(
@@ -194,7 +175,6 @@ fn stale_expiry_after_a_rearm_leaves_the_new_timer_running_but_paused() {
         "the newer timer must stay running (paused), not become idle"
     );
 
-    // Only the matching generation may expire it.
     assert!(state.expire(newer_generation));
     assert_eq!(state.timer().state, TimerState::Expired);
     state.set_egress_actual_stopped();
@@ -206,7 +186,6 @@ fn controller_state_publishes_program_and_expires_on_terminal_generation() {
     let clock = MediaTimerClock::new();
     let mut state = ControllerState::with_timer_clock(Duration::ZERO, clock.clone());
 
-    // A negative duration is rejected before any desired-state change.
     assert_eq!(
         state.start_egress(Some(-1)),
         Err(TimerError::Negative(-1))
@@ -216,7 +195,6 @@ fn controller_state_publishes_program_and_expires_on_terminal_generation() {
     state.start_egress(Some(5)).expect("5s is valid");
     assert!(state.egress_desired());
     assert_eq!(state.timer().state, TimerState::Armed);
-    // Armed is not active: media must not latch yet.
     assert!(!clock.program_snapshot().active);
 
     state.set_egress_actual_running();
@@ -231,11 +209,9 @@ fn controller_state_publishes_program_and_expires_on_terminal_generation() {
     assert!(!state.egress_desired());
     assert_eq!(state.timer().state, TimerState::Expired);
 
-    // Applying the stopped actual settles expired to idle.
     state.set_egress_actual_stopped();
     assert_eq!(state.timer().state, TimerState::Idle);
 
-    // Explicit stop clears a fresh timer.
     state.start_egress(Some(5)).expect("5s is valid");
     state.stop_egress();
     assert_eq!(state.timer().state, TimerState::Idle);

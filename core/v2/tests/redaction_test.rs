@@ -1,11 +1,3 @@
-//! Secret redaction coverage for CONTRACT §3/§5.
-//!
-//! The contract says secrets never appear in argv, logs, `/status`, or
-//! `/metrics`.  These tests exercise the real crate types on every observable
-//! path this lane owns: `SecretString`'s `Debug`/`Display`, `Redactor` text and
-//! error scrubbing, the global `logging` façade used by the stderr backend, and
-//! the `StatusSnapshot` value served by `/status`.
-
 use std::time::{Duration, Instant};
 
 use strimserver_v2::control::state::ControllerState;
@@ -26,8 +18,6 @@ fn secret_string_never_renders_its_value() {
     assert_eq!(format!("{secret}"), "REDACTED");
     assert!(!format!("{secret:?}").contains(CANARY));
 
-    // Use sites still reach the real value; the type is not `Clone`, so the
-    // only copy is the one the caller explicitly exposes.
     assert_eq!(secret.expose(), CANARY);
     assert_eq!(secret.expose_bytes(), CANARY.as_bytes());
     assert_eq!(secret.len(), CANARY.len());
@@ -41,9 +31,9 @@ fn redactor_replaces_secrets_longest_first_and_folds_duplicates() {
 
     redactor.add_secret("abc");
     redactor.add_secret(CANARY);
-    redactor.add_secret(CANARY); // duplicate folded
-    redactor.add_secret(""); // empty ignored
-    redactor.add_secret("abcdef"); // longer than "abc", must win whole
+    redactor.add_secret(CANARY);
+    redactor.add_secret("");
+    redactor.add_secret("abcdef");
     assert!(!redactor.is_empty());
 
     assert_eq!(redactor.redact("token=abc"), "token=REDACTED");
@@ -111,9 +101,6 @@ fn status_snapshot_redacts_raw_errors_at_the_production_writer() {
     );
 
     let mut state = ControllerState::new(Duration::from_secs(3_600));
-    // D15: pass the rendered task error verbatim, exactly as the supervisor
-    // bridge does. The writer (`record_restart`/`set_last_error`) must redact,
-    // not the caller.
     state.record_restart(Some(raw_error.clone()), Some("exit 1".to_owned()));
     state.set_last_exit(Some("exit 1".to_owned()));
 
@@ -128,7 +115,6 @@ fn status_snapshot_redacts_raw_errors_at_the_production_writer() {
     assert!(!last_error.contains("hunter2"));
     assert!(last_error.contains("rtmp://ingest.example.test/REDACTED"));
 
-    // `set_last_error` is the other production writer for the same field.
     state.set_last_error(Some(raw_error));
     let last_error = state
         .snapshot()
@@ -140,8 +126,6 @@ fn status_snapshot_redacts_raw_errors_at_the_production_writer() {
     assert!(!last_error.contains("hunter2"));
     assert!(last_error.contains("rtmp://ingest.example.test/REDACTED"));
 
-    // `Debug` is observable by any in-process log of the snapshot; it must not
-    // resurrect the raw values either.
     let debug = format!("{snapshot:?}");
     assert!(!debug.contains(CANARY));
     assert!(!debug.contains("hunter2"));
@@ -181,19 +165,15 @@ fn supervisor_last_error_bridge_redacts_the_raw_task_error() {
 fn redactor_error_path_preserves_an_authority_only_rtmp_url() {
     let redactor = Redactor::new();
 
-    // A URL followed by a message terminator has no path suffix: it must not
-    // gain a spurious `/REDACTED`.
     let spaced = redactor.redact_error("connect to rtmp://host.test failed");
     assert_eq!(spaced, "connect to rtmp://host.test failed");
 
     let quoted = redactor.redact_error("bad \"rtmp://host.test\" value");
     assert_eq!(quoted, "bad \"rtmp://host.test\" value");
 
-    // Userinfo is still stripped even when there is no path.
     let credentials = redactor.redact_error("rtmp://user:pw@host.test refused");
     assert_eq!(credentials, "rtmp://host.test refused");
 
-    // A real path/query/fragment is still replaced.
     let with_path = redactor.redact_error("rtmp://host.test/live/key failed");
     assert_eq!(with_path, "rtmp://host.test/REDACTED failed");
     let with_query = redactor.redact_error("rtmp://host.test?key=secret failed");

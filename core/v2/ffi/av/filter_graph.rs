@@ -1,10 +1,3 @@
-//! Safe filter-graph wrapper (`FilterGraph`, CONTRACT §2).
-//!
-//! Builds a single-input/single-output `buffer`/`buffersink` graph around a
-//! validated chain from `media::filter`, links it, and configures it.  The
-//! `AVFilterGraph`/`AVFilterContext` layout stays opaque; device binding and
-//! `AVFilterInOut` traversal go through `av_shim.c`.
-
 use core::ptr::NonNull;
 use std::ffi::CString;
 
@@ -24,36 +17,32 @@ use super::{
 
 use super::hw::{HwDevice, HwFramesContext};
 
-/// Parameters for a hardware `buffer` source.  They are applied before
-/// `avfilter_init_dict` so libav never sees a HW pix_fmt with a NULL frames
-/// context (D73).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoSourceParams {
     pub width: i32,
     pub height: i32,
     pub format: i32,
     pub time_base: AVRational,
-    /// `AVCOL_SPC_*` advertised by the source (D113).
     pub color_space: i32,
-    /// `AVCOL_RANGE_*` advertised by the source (D113).
     pub color_range: i32,
 }
 
-/// A configured filter graph with one source and one sink pad.
 pub struct FilterGraph {
     graph: NonNull<AVFilterGraph>,
     source: NonNull<AVFilterContext>,
     sink: NonNull<AVFilterContext>,
     configured: bool,
+    #[cfg(feature = "software")]
+    next_push_error: Option<AvError>,
+    #[cfg(feature = "software")]
+    next_pull_error: Option<AvError>,
 }
 
 impl FilterGraph {
-    /// Build a video graph: a `buffer` source, the `chain`, and a `buffersink`.
     pub fn video(chain: &str, source_args: &str) -> Result<Self, AvError> {
         Self::build("buffer", "buffersink", chain, source_args, None, None, None)
     }
 
-    /// Build a video graph and bind a hardware device before configuration.
     pub fn video_with_hw(
         chain: &str,
         source_args: &str,
@@ -62,10 +51,6 @@ impl FilterGraph {
         Self::build("buffer", "buffersink", chain, source_args, Some(hw), None, None)
     }
 
-    /// Build a GPU video graph whose `buffer` source describes hardware frames.
-    ///
-    /// A HW pix_fmt without a buffer-source `hw_frames_ctx` is rejected by
-    /// libav's `buffersrc` init (D73).
     pub fn video_with_hw_frames(
         chain: &str,
         source_args: &str,
@@ -84,12 +69,6 @@ impl FilterGraph {
         )
     }
 
-    /// Build a video graph with explicit buffer-source parameters and no
-    /// hardware frames context.
-    ///
-    /// This is the software analogue of [`FilterGraph::video_with_hw_frames`]:
-    /// it exercises the same `AVBufferSrcParameters` path that carries the
-    /// decoded color space/range to the hardware source (D113).
     #[doc(hidden)]
     pub fn video_with_params(chain: &str, params: VideoSourceParams) -> Result<Self, AvError> {
         Self::build(
@@ -103,7 +82,6 @@ impl FilterGraph {
         )
     }
 
-    /// Build an audio graph: an `abuffer` source, the `chain`, and an `abuffersink`.
     pub fn audio(chain: &str, source_args: &str) -> Result<Self, AvError> {
         Self::build("abuffer", "abuffersink", chain, source_args, None, None, None)
     }
@@ -121,7 +99,6 @@ impl FilterGraph {
             return Err(AvError::new(AVERROR_EINVAL, "filter chain"));
         }
 
-        // SAFETY: returns an owned graph or NULL.
         let graph = unsafe { avfilter_graph_alloc() };
         let graph = NonNull::new(graph)
             .ok_or(AvError::new(AVERROR_ENOMEM, "avfilter_graph_alloc"))?;
@@ -130,8 +107,6 @@ impl FilterGraph {
             Some(params) => {
                 let name = CString::new("in").expect("static filter name");
                 let mut context: *mut AVFilterContext = core::ptr::null_mut();
-                // SAFETY: graph is live; the name outlives the call; the
-                // frames reference (if any) is live; `context` is writable.
                 let rc = unsafe {
                     strim_buffersrc_create_with_params(
                         graph.as_ptr(),
@@ -176,8 +151,6 @@ impl FilterGraph {
 
         if source_params.is_none() {
             if let Some(frames) = frames {
-                // SAFETY: source and frames are live; the shim adds its own
-                // reference to the frames context.
                 let rc =
                     unsafe { strim_buffersrc_set_hw_frames(source.as_ptr(), frames.as_ptr()) };
                 if rc < 0 {
@@ -193,8 +166,6 @@ impl FilterGraph {
         let mut inputs: *mut AVFilterInOut = core::ptr::null_mut();
         let mut outputs: *mut AVFilterInOut = core::ptr::null_mut();
 
-        // SAFETY: graph/source/sink are live; the parse outputs are owned by
-        // us and freed below.
         let rc = unsafe {
             avfilter_graph_parse_ptr(
                 graph.as_ptr(),
@@ -208,23 +179,16 @@ impl FilterGraph {
             free_inout(&mut inputs);
             free_inout(&mut outputs);
             let mut graph_ptr = graph.as_ptr();
-            // SAFETY: graph owns the filters created above.
             unsafe { avfilter_graph_free(&mut graph_ptr) };
             return Err(AvError::new(rc, "avfilter_graph_parse_ptr"));
         }
 
-        // The device must be bound *after* parse: the shim walks the filters
-        // that already exist, and `scale_cuda`/`hwupload_cuda` only appear once
-        // `avfilter_graph_parse_ptr` has created the chain.  Binding before
-        // parse would leave those filters without an `hw_device_ctx`.
         if let Some(hw) = hw {
-            // SAFETY: graph is live and the shim adds its own device reference.
             let rc =
                 unsafe { strim_filtergraph_set_filter_hw_device(graph.as_ptr(), hw.as_ptr()) };
             if rc < 0 {
                 free_inout(&mut inputs);
                 free_inout(&mut outputs);
-                // SAFETY: the graph owns every filter created above.
                 let mut graph_ptr = graph.as_ptr();
                 unsafe { avfilter_graph_free(&mut graph_ptr) };
                 return Err(AvError::new(rc, "strim_filtergraph_set_filter_hw_device"));
@@ -236,16 +200,13 @@ impl FilterGraph {
         free_inout(&mut outputs);
         if let Err(error) = link_result {
             let mut graph_ptr = graph.as_ptr();
-            // SAFETY: graph owns the filters created above.
             unsafe { avfilter_graph_free(&mut graph_ptr) };
             return Err(error);
         }
 
-        // SAFETY: all pads are linked; configure the live graph.
         let rc = unsafe { avfilter_graph_config(graph.as_ptr(), core::ptr::null_mut()) };
         if rc < 0 {
             let mut graph_ptr = graph.as_ptr();
-            // SAFETY: graph owns all filters.
             unsafe { avfilter_graph_free(&mut graph_ptr) };
             return Err(AvError::new(rc, "avfilter_graph_config"));
         }
@@ -255,13 +216,18 @@ impl FilterGraph {
             source,
             sink,
             configured: true,
+            #[cfg(feature = "software")]
+            next_push_error: None,
+            #[cfg(feature = "software")]
+            next_pull_error: None,
         })
     }
 
-    /// Push one frame into the source pad.  `KEEP_REF` leaves ownership with
-    /// the caller, so the frame can still be used after the call.
     pub fn push_frame(&mut self, frame: &mut Frame) -> Result<(), AvError> {
-        // SAFETY: source is live and frame is a live borrowed AVFrame.
+        #[cfg(feature = "software")]
+        if let Some(error) = self.next_push_error.take() {
+            return Err(error);
+        }
         let rc = unsafe {
             av_buffersrc_add_frame_flags(
                 self.source.as_ptr(),
@@ -275,10 +241,12 @@ impl FilterGraph {
         Ok(())
     }
 
-    /// Pull one filtered frame, or `None` on `EAGAIN`/`EOF`.
     pub fn pull_frame(&mut self) -> Result<Option<Frame>, AvError> {
+        #[cfg(feature = "software")]
+        if let Some(error) = self.next_pull_error.take() {
+            return Err(error);
+        }
         let mut frame = Frame::new()?;
-        // SAFETY: sink is live and frame owns a live AVFrame.
         let rc = unsafe { av_buffersink_get_frame(self.sink.as_ptr(), frame.as_mut_ptr()) };
         if rc == 0 {
             return Ok(Some(frame));
@@ -289,10 +257,17 @@ impl FilterGraph {
         Err(AvError::new(rc, "av_buffersink_get_frame"))
     }
 
-    /// Send end-of-stream into the graph.
+    #[cfg(feature = "software")]
+    pub fn inject_next_push_error(&mut self, error: AvError) {
+        self.next_push_error = Some(error);
+    }
+
+    #[cfg(feature = "software")]
+    pub fn inject_next_pull_error(&mut self, error: AvError) {
+        self.next_pull_error = Some(error);
+    }
+
     pub fn finish(&mut self) -> Result<(), AvError> {
-        // SAFETY: source is live; a NULL frame with no KEEP_REF flag signals
-        // EOF to the graph.
         let rc = unsafe {
             av_buffersrc_add_frame_flags(self.source.as_ptr(), core::ptr::null_mut(), 0)
         };
@@ -302,25 +277,18 @@ impl FilterGraph {
         Ok(())
     }
 
-    /// Sink time base after configuration.
     pub fn sink_time_base(&self) -> AVRational {
-        // SAFETY: sink is live and configured.
         unsafe { av_buffersink_get_time_base(self.sink.as_ptr()) }
     }
 
-    /// Negotiated output width after configuration.
     pub fn sink_width(&self) -> i32 {
-        // SAFETY: sink is live and configured.
         unsafe { strim_buffersink_get_w(self.sink.as_ptr()) }
     }
 
-    /// Negotiated output height after configuration.
     pub fn sink_height(&self) -> i32 {
-        // SAFETY: sink is live and configured.
         unsafe { strim_buffersink_get_h(self.sink.as_ptr()) }
     }
 
-    /// Whether `avfilter_graph_config` succeeded for this graph.
     pub fn is_configured(&self) -> bool {
         self.configured
     }
@@ -329,13 +297,11 @@ impl FilterGraph {
 impl Drop for FilterGraph {
     fn drop(&mut self) {
         let mut graph = self.graph.as_ptr();
-        // SAFETY: we own the graph and every filter in it exactly once.
         unsafe { avfilter_graph_free(&mut graph) };
         self.configured = false;
     }
 }
 
-// SAFETY: the graph is uniquely owned and may move between threads.
 unsafe impl Send for FilterGraph {}
 
 fn create_filter(
@@ -351,15 +317,12 @@ fn create_filter(
     let args = CString::new(args)
         .map_err(|_| AvError::new(AVERROR_EINVAL, "avfilter_graph_create_filter"))?;
 
-    // SAFETY: filter name is a live string; the descriptor is borrowed.
     let filter = unsafe { avfilter_get_by_name(filter_name.as_ptr()) };
     if filter.is_null() {
         return Err(AvError::new(AVERROR_EINVAL, "avfilter_get_by_name"));
     }
 
     let mut context: *mut AVFilterContext = core::ptr::null_mut();
-    // SAFETY: all strings outlive the call; graph is live and takes ownership
-    // of the created filter.
     let rc = unsafe {
         avfilter_graph_create_filter(
             &mut context,
@@ -385,7 +348,6 @@ fn link_single(
     if inputs.is_null() || outputs.is_null() {
         return Err(AvError::new(AVERROR_EINVAL, "avfilter_graph_parse_ptr"));
     }
-    // SAFETY: both lists are non-null parse outputs owned by the caller.
     let input_filter = unsafe { strim_filterinout_filter(inputs) };
     let input_pad = unsafe { strim_filterinout_pad_idx(inputs) };
     let output_filter = unsafe { strim_filterinout_filter(outputs) };
@@ -394,11 +356,9 @@ fn link_single(
         return Err(AvError::new(AVERROR_EINVAL, "avfilter_graph_parse_ptr"));
     }
     if unsafe { !strim_filterinout_next(inputs).is_null() || !strim_filterinout_next(outputs).is_null() } {
-        // This wrapper only supports a single-input/single-output chain.
         return Err(AvError::new(AVERROR_EINVAL, "avfilter_graph_parse_ptr"));
     }
 
-    // SAFETY: link source output 0 -> chain input, then chain output -> sink.
     let rc = unsafe {
         avfilter_link(
             source.as_ptr(),
@@ -410,7 +370,6 @@ fn link_single(
     if rc < 0 {
         return Err(AvError::new(rc, "avfilter_link"));
     }
-    // SAFETY: as above.
     let rc = unsafe {
         avfilter_link(
             output_filter,
@@ -429,13 +388,11 @@ fn free_inout(list: &mut *mut AVFilterInOut) {
     if list.is_null() {
         return;
     }
-    // SAFETY: the list is owned by us and not used afterwards.
     unsafe { avfilter_inout_free(list) };
 }
 
 fn free_graph(graph: NonNull<AVFilterGraph>) {
     let mut graph_ptr = graph.as_ptr();
-    // SAFETY: the graph owns every filter created on it; it is not used after.
     unsafe { avfilter_graph_free(&mut graph_ptr) };
 }
 
@@ -448,15 +405,8 @@ mod hw_frames_contract_tests {
         AV_PIX_FMT_P010LE,
     };
 
-    /// D73: a HW pixel format without a buffer-source frames context is rejected
-    /// by libav, and supplying one through the production shim lets the graph
-    /// configure.  This uses an allocated (not CUDA-initialised) frames context
-    /// so it runs without a GPU; `buffersrc` only needs a non-NULL context with
-    /// valid format/sw_format/dimensions at config time.
     #[test]
     fn hw_buffer_source_requires_and_accepts_a_frames_context() {
-        // SAFETY: allocates an uninitialised device/frames context; all three
-        // handles are owned here and released below.
         unsafe {
             let mut device = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_CUDA);
             assert!(!device.is_null(), "av_hwdevice_ctx_alloc(CUDA)");
@@ -528,9 +478,6 @@ mod aac_audio_chain_tests {
     use crate::media::av::Encoder;
     use crate::media::filter::audio_filter_chain;
 
-    /// D83: `abuffer -> aresample -> asetnsamples -> abuffersink` must hand
-    /// libfdk_aac fixed 1024-sample frames even when the source frame sizes
-    /// vary.  `p=1` pads the final frame, so every emitted frame is 1024.
     #[test]
     fn production_audio_chain_reframes_variable_input_for_libfdk_aac() {
         const ABUFFER_ARGS: &str =
@@ -539,8 +486,6 @@ mod aac_audio_chain_tests {
         let mut graph = FilterGraph::audio(audio_filter_chain(), ABUFFER_ARGS)
             .expect("the production audio chain (with asetnsamples) must configure");
 
-        // Deliberately not multiples of 1024 and not equal to each other, so a
-        // chain that forwards the source frame sizes fails the encoder below.
         let mut pts = 0_i64;
         for nb_samples in [600_i32, 800, 200] {
             let mut frame = audio_frame(nb_samples, pts);
@@ -577,8 +522,6 @@ mod aac_audio_chain_tests {
             encoder
                 .send_frame(Some(frame))
                 .expect("libfdk_aac must accept every non-last 1024-sample frame");
-            // Drain the encoder between sends so its one-frame output queue
-            // cannot make the next send return EAGAIN.
             while encoder.receive_packet().expect("receive packet").is_some() {
                 encoded += 1;
             }
@@ -592,9 +535,6 @@ mod aac_audio_chain_tests {
 
     fn audio_frame(nb_samples: i32, pts: i64) -> Frame {
         let mut frame = Frame::new().expect("audio frame alloc");
-        // SAFETY: `frame` owns a live AVFrame.  Filling the public PCM fields
-        // and asking libav to allocate the sample buffer is the normal source
-        // setup; the `ch_layout` is initialised before the allocation.
         unsafe {
             let raw = frame.as_mut_ptr();
             (*raw).format = AV_SAMPLE_FMT_S16;

@@ -1,26 +1,12 @@
-//! D113: the video buffer source must advertise the decoded stream's color
-//! space/range, so libavfilter does not log the per-frame "Changing video
-//! frame properties" warning.
-//!
-//! The real 4K HEVC fixture (bt709/tv) is decoded through the linked software
-//! decoder and pushed into both buffer-source construction paths:
-//!
-//! * the argument-string path used by the software build (`FilterGraph::video`),
-//! * the `AVBufferSrcParameters` path used by the hardware build
-//!   (`FilterGraph::video_with_params`, the same shim entry point as
-//!   `video_with_hw_frames`).
-//!
-//! A counting libav log callback asserts zero property-change warnings over at
-//! least 60 frames.  Removing the colorspace/range plumbing makes it fail.
-
-use strimserver_v2::ffi::av::demuxer::{
-    video_source_args, video_source_params, InputDemuxer,
-};
 use strimserver_v2::ffi::av::{
     AVCOL_RANGE_MPEG, AVCOL_SPC_BT709, FilterGraph,
 };
 use strimserver_v2::ffi::av::log_bridge;
 use strimserver_v2::media::av::{Decoder, SourceId};
+use strimserver_v2::media::source::{
+    open_offline_demux, seek_to_start, select_streams, video_source_args, video_source_params,
+    PacketSource, TaggedDemuxer,
+};
 use strimserver_v2::media::decode::{decode_packet, DecodeAction, DecodeErrorTracker};
 use strimserver_v2::media::demux::PacketKind;
 use strimserver_v2::media::filter::video_filter_chain;
@@ -58,14 +44,13 @@ fn d113_buffer_source_advertises_bt709_tv_and_sends_no_property_warnings() {
     log_bridge::install_property_warning_counter();
 
     let path = offline_clip_path();
-    let mut demux = InputDemuxer::open_url(path.to_str().expect("utf8 fixture path"))
+    let mut demux = open_offline_demux(path.to_str().expect("utf8 fixture path"))
         .expect("the offline fixture opens");
-    // Production run start seeks to the first keyframe before reading; the
-    // input `fflags nobuffer` policy can otherwise present a mid-GOP packet at
-    // offset 0 to a direct reader.
-    demux.seek_to_start().expect("the offline clip rewinds to its first keyframe");
+    seek_to_start(&mut demux).expect("the offline clip rewinds to its first keyframe");
+    let selection = select_streams(&demux.stream_descriptors())
+        .expect("the fixture passes the strict selector");
     let info = demux
-        .video_stream_info()
+        .stream_info(selection.video)
         .expect("the fixture has a video stream");
     assert_eq!(
         info.color_space, AVCOL_SPC_BT709,
@@ -76,9 +61,6 @@ fn d113_buffer_source_advertises_bt709_tv_and_sends_no_property_warnings() {
         "fixture video stream must signal tv range"
     );
 
-    // The software build passes the source facts through the buffer args; the
-    // hardware build passes them through AVBufferSrcParameters.  Both must
-    // carry bt709/tv or the per-frame warning returns.
     let source_args = video_source_args(&info, info.format);
     assert!(
         source_args.contains("colorspace=1"),
@@ -95,24 +77,24 @@ fn d113_buffer_source_advertises_bt709_tv_and_sends_no_property_warnings() {
 
     let mut args_graph =
         FilterGraph::video(&chain, &source_args).expect("args buffer source configures");
-    // Build the hardware-path params through the same production mapper that
-    // `SourcePipeline::build_with_chain` uses, so a regression in the
-    // production StreamInfo -> VideoSourceParams wiring cannot pass this test.
     let params = video_source_params(&info, info.format);
     let mut params_graph = FilterGraph::video_with_params(&chain, params)
         .expect("AVBufferSrcParameters buffer source configures");
 
     let mut decoder = Decoder::new("hevc").expect("the pinned hevc decoder is linked");
     demux
-        .configure_video_decoder(&mut decoder)
+        .configure_decoder(selection.video, &mut decoder)
         .expect("decoder parameters copy");
     decoder.open().expect("hevc decoder opens");
+
+    let live_deadline = demux.deadline();
+    let mut tagged = TaggedDemuxer::with_deadline(demux, selection, live_deadline);
 
     let mut tracker = DecodeErrorTracker::new();
     let mut decoded = 0usize;
     let mut pulled = 0usize;
     while decoded < FRAMES {
-        let item = match demux.next_packet() {
+        let item = match tagged.next_packet() {
             Ok(Some(item)) => item,
             Ok(None) => panic!("the fixture ended after {decoded} decoded frames"),
             Err(error) => panic!("fixture read failed: {error:?}"),

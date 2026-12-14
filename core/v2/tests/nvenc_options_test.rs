@@ -1,14 +1,3 @@
-//! H.264 NVENC option-mapping coverage for CONTRACT §5 and EF7.
-//!
-//! The single-stage profile is CBR `h264_nvenc`, high profile, 60 fps, and the
-//! `EGRESS_NVENC_*` overrides.  These tests pin the policy layer against the
-//! real crate and then hand every mapped option pair to the real linked
-//! libavcodec via `av_opt_set`, so an option name/value that the pinned
-//! `h264_nvenc` no longer accepts fails here rather than at runtime.
-//!
-//! Test-side `unsafe` is the ABI probe permitted by CONTRACT Amendment 2 under
-//! `core/v2/tests/**`; each block carries a SAFETY comment.
-
 use std::ffi::CString;
 
 use strimserver_v2::ffi::av::{
@@ -74,7 +63,6 @@ fn default_profile_matches_the_v1_single_stage_command() {
         ]
     );
 
-    // The v1 profile deliberately omits zerolatency/delay/rc-lookahead.
     for forbidden in ["zerolatency", "delay", "rc-lookahead"] {
         assert!(
             config.nvenc_options().iter().all(|(name, _)| *name != forbidden),
@@ -166,12 +154,9 @@ fn range_and_enum_violations_fail_before_libav() {
 #[test]
 fn linked_h264_nvenc_accepts_every_mapped_option() {
     let name = c_string("h264_nvenc");
-    // SAFETY: the CString outlives the call; libav returns a borrowed codec.
     let codec = unsafe { avcodec_find_encoder_by_name(name.as_ptr()) };
     assert!(!codec.is_null(), "pinned libav must expose h264_nvenc");
 
-    // SAFETY: `codec` is a live borrowed encoder descriptor; the returned
-    // context is owned by this test and freed below.
     let mut context = unsafe { avcodec_alloc_context3(codec) };
     assert!(!context.is_null(), "avcodec_alloc_context3 failed");
 
@@ -179,9 +164,6 @@ fn linked_h264_nvenc_accepts_every_mapped_option() {
     for (option_name, option_value) in config.nvenc_options() {
         let c_name = c_string(option_name);
         let c_value = c_string(&option_value);
-        // SAFETY: `context` is a live AVCodecContext; AV_OPT_SEARCH_CHILDREN
-        // reaches the encoder's private AVOptions.  Both CStrings outlive the
-        // call and the strings are borrowed only for its duration.
         let rc = unsafe {
             av_opt_set(
                 context.cast(),
@@ -196,8 +178,6 @@ fn linked_h264_nvenc_accepts_every_mapped_option() {
         );
     }
 
-    // SAFETY: `context` was allocated by avcodec_alloc_context3 and is not
-    // used afterwards; the API NULLs the local pointer.
     unsafe { avcodec_free_context(&mut context) };
 }
 

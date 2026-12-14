@@ -1,0 +1,50 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("@rust_no_comments_targets//:targets.bzl", "TARGETS")
+load(":lint.bzl", "no_comments_test")
+
+exports_files([
+    "discover.bzl",
+    "lint.bzl",
+])
+
+rust_library(
+    name = "no_comments_lib",
+    srcs = ["lib.rs"],
+    edition = "2024",
+    deps = ["@ra_ap_rustc_lexer//:ra_ap_rustc_lexer"],
+)
+
+rust_binary(
+    name = "no_comments_tool",
+    srcs = ["main.rs"],
+    edition = "2024",
+    deps = [":no_comments_lib"],
+)
+
+rust_test(
+    name = "no_comments_lib_test",
+    srcs = ["lib_test.rs"],
+    edition = "2024",
+    deps = [":no_comments_lib"],
+)
+
+go_binary(
+    name = "gate_runner",
+    srcs = ["gate_runner.go"],
+)
+
+go_test(
+    name = "gate_runner_test",
+    srcs = [
+        "gate_runner.go",
+        "gate_runner_test.go",
+    ],
+)
+
+no_comments_test(
+    name = "no_comments",
+    targets = TARGETS,
+)

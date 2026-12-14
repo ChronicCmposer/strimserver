@@ -160,6 +160,14 @@ libav_archive = use_repo_rule("//third_party/libav:overlays.bzl", "libav_archive
 # manifest; the calls below only name repositories.
 rust_crate = use_repo_rule("//third_party/rust:rust_crate.bzl", "rust_crate")
 
+# Discovers the first-party rust_* targets by reading BUILD files; emits
+# @rust_no_comments_targets//:targets.bzl (live, no committed manifest).
+rust_no_comments_targets = use_repo_rule(
+    "//tools/lint/rust:discover.bzl",
+    "rust_no_comments_targets",
+)
+rust_no_comments_targets(name = "rust_no_comments_targets")
+
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
 s3_http_archive = use_repo_rule("//tools/bazel:s3_download.bzl", "s3_http_archive")
@@ -542,6 +550,9 @@ rust_crate(name = "serde_json")
 rust_crate(name = "proc_macro2")
 rust_crate(name = "quote")
 rust_crate(name = "unicode_ident")
+rust_crate(name = "ra_ap_rustc_lexer")
+rust_crate(name = "unicode_properties")
+rust_crate(name = "unicode_xid")
 rust_crate(name = "flate2")
 rust_crate(name = "miniz_oxide")
 rust_crate(name = "crc32fast")

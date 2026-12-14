@@ -1,10 +1,3 @@
-//! WebSocket transport helpers for the epoll control loop (MAJ-15).
-//!
-//! The epoll thread owns the handshake/read/write state machine; this module
-//! keeps the small reusable pieces: a prefix-replaying stream (the HTTP request
-//! was already parsed), a handshake callback that adds the build headers and
-//! echo subprotocol, the bounded [`WebSocketConfig`], and close frames.
-
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
@@ -15,12 +8,9 @@ use tungstenite::protocol::frame::CloseFrame;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::Error;
 
-/// Per-frame/per-message cap for client WebSocket payloads (MAJ-12).
 pub const WEB_SOCKET_LIMIT_BYTES: usize = 64 * 1024;
-/// Maximum queued outbound bytes before a slow client is closed (MAJ-15).
 pub const WEB_SOCKET_WRITE_BUFFER_BYTES: usize = 1024 * 1024;
 
-/// The bounded WebSocket configuration shared by handshakes.
 pub fn websocket_config() -> WebSocketConfig {
     WebSocketConfig::default()
         .max_frame_size(Some(WEB_SOCKET_LIMIT_BYTES))
@@ -28,7 +18,6 @@ pub fn websocket_config() -> WebSocketConfig {
         .max_write_buffer_size(WEB_SOCKET_WRITE_BUFFER_BYTES)
 }
 
-/// A stream that replays an in-memory prefix before reading the socket.
 pub(crate) struct PrefixedStream {
     stream: TcpStream,
     prefix: Vec<u8>,
@@ -68,7 +57,6 @@ impl Write for PrefixedStream {
     }
 }
 
-/// Handshake callback adding build headers and the selected subprotocol.
 pub(crate) struct NamedCallback {
     pub version: String,
     pub commit: String,

@@ -1,17 +1,3 @@
-//! D112: the FLV muxer must emit a well-formed RTMP chunk stream.
-//!
-//! The production `RtmpMuxer` is opened against a tiny in-process RTMP server
-//! stub (handshake + `_result`/`onStatus`), write_header and a few seconds of
-//! synthetic H.264/AAC packets are written, and the raw client-to-server bytes
-//! are decoded with a faithful port of the RTMP chunk reader used to diagnose
-//! canary 11 (`rtmp_decode.py`).
-//!
-//! The regression this pins: with direct AVIO the FLV muxer cannot rewrite the
-//! onMetaData tag size after the bytes left the buffer, so the data message
-//! header length is 0 while its body follows and every later chunk boundary is
-//! misaligned.  The test asserts the metadata message has a positive length and
-//! that the whole stream decodes to the end with only known message types.
-
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -25,7 +11,6 @@ use strimserver_v2::media::mux_rtmp::{FlvOptions, WriteDeadline};
 const HANDSHAKE_CLIENT_BYTES: usize = 1 + 1536 + 1536;
 const DEFAULT_CHUNK_SIZE: usize = 128;
 
-/// Client-to-server bytes captured by the stub, including the handshake.
 type Capture = Arc<Mutex<Vec<u8>>>;
 
 struct CaptureReader {
@@ -44,7 +29,6 @@ impl Read for CaptureReader {
     }
 }
 
-/// One decoded RTMP message from the captured client stream.
 #[derive(Debug)]
 struct Message {
     offset: usize,
@@ -79,7 +63,6 @@ impl ChunkDecoder {
         }
     }
 
-    /// Decode every message in `bytes`, or return a human-readable desync error.
     fn decode_all(&mut self, bytes: &[u8]) -> Result<Vec<Message>, String> {
         let mut messages = Vec::new();
         let mut pos = 0usize;
@@ -164,8 +147,6 @@ impl ChunkDecoder {
                     state.delta = extended;
                 }
             } else if state.extended && format == 3 {
-                // A continuation of an extended-timestamp message repeats the
-                // 4-byte field on the wire.
                 if pos + 4 > bytes.len() {
                     return Err("truncated fmt3 extended timestamp".to_owned());
                 }
@@ -182,7 +163,6 @@ impl ChunkDecoder {
                 }
             };
             if remaining == 0 && !self.partial.contains_key(&csid) {
-                // RTMP allows an empty message; it has no body chunk.
                 self.states.insert(csid, state);
                 messages.push(Message {
                     offset: message_start,
@@ -229,10 +209,6 @@ fn be24(bytes: &[u8]) -> u32 {
     (u32::from(bytes[0]) << 16) | (u32::from(bytes[1]) << 8) | u32::from(bytes[2])
 }
 
-// ---------------------------------------------------------------------------
-// Stub RTMP server
-// ---------------------------------------------------------------------------
-
 struct ServerDecoder {
     chunk_size: usize,
     states: std::collections::HashMap<usize, ChannelState>,
@@ -248,7 +224,6 @@ impl ServerDecoder {
         }
     }
 
-    /// Block until one complete message is read or the peer closes/times out.
     fn read_message<R: Read>(&mut self, reader: &mut R) -> io::Result<Option<Message>> {
         loop {
             let byte0 = match read_byte(reader)? {
@@ -382,7 +357,6 @@ fn write_message(
     stream_id: u32,
     body: &[u8],
 ) -> io::Result<()> {
-    // Full fmt0 header; timestamps are zero for every stub response.
     let mut header = Vec::with_capacity(12);
     header.push(csid);
     header.extend_from_slice(&[0, 0, 0]);
@@ -396,12 +370,10 @@ fn write_message(
         stream.write_all(&body[written..written + take])?;
         written += take;
         if written < body.len() {
-            // Continuation chunk: fmt3, same csid, no message header.
             stream.write_all(&[0xC0 | csid])?;
         }
     }
     if body.is_empty() {
-        // An empty message still needs its single header chunk above.
     }
     Ok(())
 }
@@ -426,7 +398,6 @@ fn amf_object_start(out: &mut Vec<u8>) {
 }
 
 fn amf_object_end(out: &mut Vec<u8>) {
-    // AMF0 object end is a zero-length field name followed by the end marker.
     out.extend_from_slice(&[0x00, 0x00, 0x09]);
 }
 
@@ -503,8 +474,6 @@ fn serve_rtmp(stream: TcpStream, capture: Capture) -> io::Result<()> {
 
     let mut reader = CaptureReader { stream, capture };
 
-    // C0 + C1.  In output/publish mode libav does not validate the server
-    // digest, so S0/S1/S2 can be a fixed handshake.
     let mut c0c1 = [0u8; 1537];
     reader.read_exact(&mut c0c1)?;
     let mut server = vec![0u8; 1 + 1536 + 1536];
@@ -518,7 +487,6 @@ fn serve_rtmp(stream: TcpStream, capture: Capture) -> io::Result<()> {
         .write_all(&server)
         .map_err(|error| io::Error::new(error.kind(), format!("S0/S1/S2: {error}")))?;
 
-    // C2 (client echo).
     let mut c2 = [0u8; 1536];
     reader.read_exact(&mut c2)?;
 
@@ -541,8 +509,6 @@ fn serve_rtmp(stream: TcpStream, capture: Capture) -> io::Result<()> {
         };
         match command.as_str() {
             "connect" => {
-                // Empty command-object result is enough; libav only checks the
-                // tracked method name and then moves on to createStream.
                 let mut object = Vec::new();
                 amf_object_start(&mut object);
                 amf_object_end(&mut object);
@@ -562,10 +528,6 @@ fn serve_rtmp(stream: TcpStream, capture: Capture) -> io::Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Test
-// ---------------------------------------------------------------------------
-
 #[test]
 fn d112_rtmp_chunk_stream_keeps_metadata_length_and_stays_in_sync() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind RTMP stub");
@@ -580,9 +542,6 @@ fn d112_rtmp_chunk_stream_keeps_metadata_length_and_stays_in_sync() {
         serve_rtmp(stream, server_capture)
     });
 
-    // Synthetic H.264 stream: an unopened NVENC context still exposes the
-    // H.264 codec parameters the FLV muxer needs; the packet payloads only
-    // have to exercise FLV/RTMP framing.
     let mut video = Encoder::new("h264_nvenc").expect("h264_nvenc is linked");
     video
         .set_dimensions(640, 360)
@@ -621,8 +580,6 @@ fn d112_rtmp_chunk_stream_keeps_metadata_length_and_stays_in_sync() {
     muxer.add_audio_stream(&audio).expect("audio stream");
     muxer.write_header().expect("FLV/RTMP header writes");
 
-    // Two seconds at 60 fps with a keyframe every 60 frames, plus 1024-sample
-    // AAC packets across the same interval.
     for index in 0..120i64 {
         let key = index % 60 == 0;
         let video_packet = Packet::new_with_payload(48, index, index, key).expect("video packet");

@@ -1,5 +1,3 @@
-//! `libavutil/hwcontext` extern surface and buffer-reference ownership.
-
 use core::ffi::{c_char, c_int};
 
 use super::abi::{AVBufferRef, AVDictionary, AVFrame};

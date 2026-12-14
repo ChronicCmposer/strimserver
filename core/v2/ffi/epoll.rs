@@ -1,14 +1,7 @@
-//! Minimal safe wrapper over Linux `epoll`, `eventfd`, and `timerfd`.
-//!
-//! All `unsafe` in the control-transport rewrite lives here (MAJ-15). The
-//! wrapper exposes owned file descriptors and plain event values so the rest of
-//! `control/` is safe Rust.
-
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::Duration;
 
-/// One ready event returned by [`Epoll::wait`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EpollEvent {
     pub token: u64,
@@ -18,19 +11,16 @@ pub struct EpollEvent {
     pub hangup: bool,
 }
 
-/// An `epoll` instance.
 pub struct Epoll {
     fd: OwnedFd,
 }
 
 impl Epoll {
     pub fn new() -> io::Result<Self> {
-        // SAFETY: `epoll_create1` returns a new owned fd or -1.
         let fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: `fd` is a fresh owned descriptor.
         Ok(Self {
             fd: unsafe { OwnedFd::from_raw_fd(fd) },
         })
@@ -51,8 +41,6 @@ impl Epoll {
     }
 
     pub fn delete(&self, fd: RawFd) -> io::Result<()> {
-        // SAFETY: `epoll_ctl(DEL)` requires a valid epoll fd and target fd; the
-        // kernel ignores a null event for DEL.
         let rc = unsafe {
             libc::epoll_ctl(
                 self.fd.as_raw_fd(),
@@ -86,8 +74,6 @@ impl Epoll {
             events,
             u64: token,
         };
-        // SAFETY: `event` is a valid epoll_event; the epoll and target fds are
-        // valid for the call.
         let rc = unsafe { libc::epoll_ctl(self.fd.as_raw_fd(), op, fd, &mut event) };
         if rc < 0 {
             return Err(io::Error::last_os_error());
@@ -95,7 +81,6 @@ impl Epoll {
         Ok(())
     }
 
-    /// Wait for ready events. `timeout=None` blocks indefinitely.
     pub fn wait(
         &self,
         events: &mut [EpollEvent],
@@ -112,8 +97,6 @@ impl Epoll {
             None => -1,
             Some(duration) => duration.as_millis().min(i32::MAX as u128) as i32,
         };
-        // SAFETY: `raw` is a writable slice of `events.len()` entries; the fd is
-        // a live epoll descriptor.
         let count = unsafe {
             libc::epoll_wait(
                 self.fd.as_raw_fd(),
@@ -144,19 +127,16 @@ impl Epoll {
     }
 }
 
-/// A non-blocking `eventfd` used as a wake-up notifier.
 pub struct EventFd {
     fd: OwnedFd,
 }
 
 impl EventFd {
     pub fn new() -> io::Result<Self> {
-        // SAFETY: `eventfd` returns a new owned fd or -1.
         let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: `fd` is a fresh owned descriptor.
         Ok(Self {
             fd: unsafe { OwnedFd::from_raw_fd(fd) },
         })
@@ -164,8 +144,6 @@ impl EventFd {
 
     pub fn notify(&self) {
         let value: u64 = 1;
-        // SAFETY: pointer to a u64 and the fd are valid; a failed non-blocking
-        // write means the counter is already saturated, which is still "awake".
         unsafe {
             libc::write(
                 self.fd.as_raw_fd(),
@@ -175,10 +153,8 @@ impl EventFd {
         }
     }
 
-    /// Drain the counter. Returns `WouldBlock` when it was not signalled.
     pub fn drain(&self) -> io::Result<()> {
         let mut value: u64 = 0;
-        // SAFETY: writable u64 pointer and a live fd.
         let rc = unsafe {
             libc::read(
                 self.fd.as_raw_fd(),
@@ -199,25 +175,21 @@ impl AsRawFd for EventFd {
     }
 }
 
-/// A non-blocking one-shot/periodic `timerfd`.
 pub struct TimerFd {
     fd: OwnedFd,
 }
 
 impl TimerFd {
     pub fn new() -> io::Result<Self> {
-        // SAFETY: `timerfd_create` returns a new owned fd or -1.
         let fd = unsafe { libc::timerfd_create(libc::CLOCK_MONOTONIC, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: `fd` is a fresh owned descriptor.
         Ok(Self {
             fd: unsafe { OwnedFd::from_raw_fd(fd) },
         })
     }
 
-    /// Arm the timer to fire once after `delay` (zero fires immediately).
     pub fn arm(&self, delay: Duration) -> io::Result<()> {
         let spec = libc::itimerspec {
             it_interval: libc::timespec {
@@ -229,7 +201,6 @@ impl TimerFd {
                 tv_nsec: delay.subsec_nanos() as libc::c_long,
             },
         };
-        // SAFETY: `spec` is a valid itimerspec and the fd is live.
         let rc = unsafe { libc::timerfd_settime(self.fd.as_raw_fd(), 0, &spec, std::ptr::null_mut()) };
         if rc < 0 {
             return Err(io::Error::last_os_error());
@@ -241,10 +212,8 @@ impl TimerFd {
         self.arm(Duration::ZERO)
     }
 
-    /// Consume an expiration. Returns `WouldBlock` when not expired.
     pub fn drain(&self) -> io::Result<()> {
         let mut value: u64 = 0;
-        // SAFETY: writable u64 pointer and a live fd.
         let rc = unsafe {
             libc::read(
                 self.fd.as_raw_fd(),

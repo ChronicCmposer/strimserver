@@ -1,10 +1,3 @@
-//! D120: an accepted SRT publisher is continuously drained while egress is
-//! stopped, then the same connection is handed to the media consumer.
-//!
-//! The real libsrt test drives the production listener path
-//! (`run_srt_listener` → `InputDemuxer::open_srt` → `SessionSource`); the fake
-//! tests exercise override and bounded shutdown deterministically.
-
 use std::mem::size_of;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -20,6 +13,10 @@ use strimserver_v2::ffi::av::{
     AVFMT_FLAG_DISCARD_CORRUPT, AVFMT_FLAG_GENPTS, AVFMT_FLAG_NOBUFFER,
 };
 use strimserver_v2::media::av::{InputDemuxer, Packet};
+use strimserver_v2::media::source::{
+    open_offline_demux, ActiveRead, ActiveSource, PacketSource, ProductionSourceFactory,
+    SourceFactory, TaggedDemuxer,
+};
 use strimserver_v2::media::demux::{DemuxError, DemuxedPacket, PacketKind};
 use strimserver_v2::media::ingest_srt::{ListenerConfig, PBKEYLEN, SEND_TIMEOUT_MS};
 use strimserver_v2::media::session_source::{
@@ -29,10 +26,6 @@ use strimserver_v2::media::session_source::{
 
 const PASSPHRASE: &str = "test-passphrase";
 const INGEST_TS: &[u8] = include_bytes!("data/ingest_fixture.ts");
-/// More than libsrt's default `SRTO_FC` flow-control window (~25600 packets),
-/// not just its 8192-packet receive buffer. Below the flow window the sender
-/// never blocks, so a parked/undrained session still lets this test pass; above
-/// it the sender stalls unless production keeps draining (D121).
 const BACKLOG_PACKETS: usize = 60_000;
 const SEND_CHUNK: usize = 1_024;
 
@@ -46,8 +39,18 @@ fn listener(port: u16) -> SrtListener {
     SrtListener::bind(&config).expect("real libsrt listener binds")
 }
 
+fn write_fixture(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    static FIXTURE_SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = FIXTURE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "strimserver-{name}-{}-{seq}.ts",
+        std::process::id()
+    ));
+    std::fs::write(&path, bytes).expect("write fixture");
+    path
+}
+
 unsafe fn set_int(socket: i32, option: i32, value: i32) {
-    // SAFETY: `value` is a live i32 and `socket` is an owned SRT socket.
     let rc = unsafe {
         srt_setsockflag(
             socket,
@@ -60,7 +63,6 @@ unsafe fn set_int(socket: i32, option: i32, value: i32) {
 }
 
 unsafe fn set_str(socket: i32, option: i32, value: &str) {
-    // SAFETY: the bytes outlive the call; SRT copies them.
     let rc = unsafe {
         srt_setsockflag(socket, option, value.as_ptr().cast(), value.len() as i32)
     };
@@ -72,7 +74,6 @@ struct SenderResult {
     failed: bool,
 }
 
-/// Stream repeated MPEG-TS bytes until `stop`, recording send failures.
 fn streaming_client(
     port: u16,
     stop: Arc<AtomicBool>,
@@ -81,6 +82,7 @@ fn streaming_client(
 ) -> SenderResult {
     streaming_client_observed(
         port,
+        INGEST_TS,
         stop,
         sent_target,
         reached_target,
@@ -88,11 +90,9 @@ fn streaming_client(
     )
 }
 
-/// Like [`streaming_client`], also publishing the live sent count so a test can
-/// prove an already-connected publisher keeps streaming through an egress
-/// boundary (D132).
 fn streaming_client_observed(
     port: u16,
+    fixture: &'static [u8],
     stop: Arc<AtomicBool>,
     sent_target: usize,
     reached_target: Arc<AtomicBool>,
@@ -100,7 +100,6 @@ fn streaming_client_observed(
 ) -> SenderResult {
     let mut sent = 0usize;
     let mut failed = false;
-    // SAFETY: SRT sockets are created and closed on this thread.
     unsafe {
         let socket = srt_create_socket();
         assert_ne!(socket, SRT_INVALID_SOCK, "srt_create_socket failed");
@@ -127,9 +126,9 @@ fn streaming_client_observed(
 
         let mut offset = 0usize;
         while !stop.load(Ordering::Acquire) {
-            let end = (offset + SEND_CHUNK).min(INGEST_TS.len());
-            let chunk = &INGEST_TS[offset..end];
-            offset = if end == INGEST_TS.len() { 0 } else { end };
+            let end = (offset + SEND_CHUNK).min(fixture.len());
+            let chunk = &fixture[offset..end];
+            offset = if end == fixture.len() { 0 } else { end };
             let rc = srt_sendmsg2(
                 socket,
                 chunk.as_ptr().cast(),
@@ -145,9 +144,6 @@ fn streaming_client_observed(
             if sent >= sent_target {
                 reached_target.store(true, Ordering::Release);
             }
-            // Approximate a real publisher's pacing so the unbounded test
-            // loop cannot outrun the receiver's flow-control window and turn a
-            // healthy connection into a send timeout.
             if sent % 16 == 0 {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -157,10 +153,6 @@ fn streaming_client_observed(
     SenderResult { sent, failed }
 }
 
-/// Start sending fixture bytes on an already-connected SRT socket.
-///
-/// Used to release a publisher whose probe was deliberately kept silent, so
-/// its probe can complete *after* a newer publisher has been installed.
 fn send_fixture_bytes(socket: i32, chunks: usize, delay: Duration) -> usize {
     let mut sent = 0usize;
     let mut offset = 0usize;
@@ -168,7 +160,6 @@ fn send_fixture_bytes(socket: i32, chunks: usize, delay: Duration) -> usize {
         let end = (offset + SEND_CHUNK).min(INGEST_TS.len());
         let chunk = &INGEST_TS[offset..end];
         offset = if end == INGEST_TS.len() { 0 } else { end };
-        // SAFETY: `socket` is a live SRT socket owned by the caller.
         let rc = unsafe {
             srt_sendmsg2(socket, chunk.as_ptr().cast(), chunk.len() as i32, std::ptr::null_mut())
         };
@@ -198,7 +189,7 @@ fn wait_for<F: Fn() -> bool>(timeout: Duration, condition: F) -> bool {
 fn live_publisher_is_drained_then_handed_off_without_reconnect() {
     let port = free_port();
     let listener = listener(port);
-    let source: Arc<SessionSource<InputDemuxer>> = Arc::new(SessionSource::new());
+    let source: Arc<SessionSource<TaggedDemuxer<InputDemuxer>>> = Arc::new(SessionSource::new());
     let listener_cancel = Arc::new(AtomicBool::new(false));
     let listener_thread = {
         let source = source.clone();
@@ -229,23 +220,17 @@ fn live_publisher_is_drained_then_handed_off_without_reconnect() {
         wait_for(Duration::from_secs(10), || source.len() == 1),
         "the accepted publisher must be installed in the drain source"
     );
-    // More than libsrt's flow-control window must flow while egress is
-    // stopped. If the listener parked the raw session, the sender blocks and
-    // this bound expires (D121).
     assert!(
         wait_for(Duration::from_secs(20), || reached_target.load(Ordering::Acquire)),
         "the publisher must stream past the SRT buffer while egress is stopped"
     );
 
-    // Egress starts: hand off the already-open, continuously drained demuxer.
     let media_cancel = Arc::new(AtomicBool::new(false));
     let mut demux = source
         .take(media_cancel, Duration::from_secs(5))
         .expect("the drained session must hand off to the media consumer");
 
-    // D128: the SRT custom-IO open must carry the same input `fflags` as the
-    // generic open and `core/transcode.sh`.
-    let input_flags = demux.input_flags();
+    let input_flags = demux.demux().input_flags();
     assert_ne!(input_flags & AVFMT_FLAG_NOBUFFER, 0, "SRT nobuffer missing");
     assert_ne!(
         input_flags & AVFMT_FLAG_DISCARD_CORRUPT,
@@ -254,13 +239,10 @@ fn live_publisher_is_drained_then_handed_off_without_reconnect() {
     );
     assert_ne!(input_flags & AVFMT_FLAG_GENPTS, 0, "SRT genpts missing");
 
-    // Consume for a fixed window while the publisher keeps streaming. An
-    // undrained handoff hits the 8192-packet backlog and libsrt's sequence
-    // discrepancy inside this window; a drained one simply keeps reading.
     let mut packets = 0usize;
     let read_until = Instant::now() + Duration::from_millis(1_500);
     while Instant::now() < read_until {
-        match demux.next_packet() {
+        match PacketSource::next_packet(&mut demux) {
             Ok(Some(_)) => packets += 1,
             Ok(None) => break,
             Err(error) => panic!("handoff must not see a sequence gap: {error}"),
@@ -285,15 +267,93 @@ fn live_publisher_is_drained_then_handed_off_without_reconnect() {
     source.shutdown(Duration::from_secs(2));
 }
 
-/// D132: ending egress returns the live demuxer to the listener-owned drain on
-/// the SAME SRT connection. The publisher must keep streaming past the SRT
-/// flow window while egress is stopped, and a restart must reuse the session
-/// without the sender reconnecting.
+fn assert_listener_refuses(fixture: &'static [u8], label: &str) {
+    let port = free_port();
+    let listener = listener(port);
+    let source: Arc<SessionSource<TaggedDemuxer<InputDemuxer>>> = Arc::new(SessionSource::new());
+    let observer = Arc::new(ListenerObserver::new());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let handle = {
+        let source = source.clone();
+        let cancel = cancel.clone();
+        let observer = observer.clone();
+        std::thread::spawn(move || {
+            run_srt_listener(
+                listener,
+                source,
+                cancel,
+                Duration::from_secs(15),
+                Duration::from_secs(2),
+                Some(observer),
+            )
+        })
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let reached = Arc::new(AtomicBool::new(false));
+    let sender = {
+        let stop = stop.clone();
+        let reached = reached.clone();
+        std::thread::spawn(move || {
+            streaming_client_observed(
+                port,
+                fixture,
+                stop,
+                256,
+                reached,
+                Arc::new(AtomicUsize::new(0)),
+            )
+        })
+    };
+
+    assert!(
+        wait_for(Duration::from_secs(25), || observer.probes_finished() >= 1),
+        "{label}: the publisher's probe must finish (and be rejected)"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        observer.offers_installed(),
+        0,
+        "{label}: a violating publisher must never be installed"
+    );
+    assert!(
+        !source.has_current(),
+        "{label}: a violating publisher must not become the drain owner"
+    );
+    assert_eq!(
+        source.authority_sequence(),
+        None,
+        "{label}: rejection happens before any media authority is confirmed"
+    );
+
+    stop.store(true, Ordering::Release);
+    let _ = sender.join();
+    cancel.store(true, Ordering::Release);
+    handle.join().expect("listener thread exits");
+    source.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn listener_refuses_a_video_only_publisher_before_authority() {
+    assert_listener_refuses(
+        include_bytes!("data/video_only_fixture.ts"),
+        "video-only",
+    );
+}
+
+#[test]
+fn listener_refuses_a_multi_audio_publisher_before_authority() {
+    assert_listener_refuses(
+        include_bytes!("data/multi_audio_fixture.ts"),
+        "multi-audio",
+    );
+}
+
 #[test]
 fn live_publisher_survives_egress_end_and_resumes_on_the_same_connection() {
     let port = free_port();
     let listener = listener(port);
-    let source: Arc<SessionSource<InputDemuxer>> = Arc::new(SessionSource::new());
+    let source: Arc<SessionSource<TaggedDemuxer<InputDemuxer>>> = Arc::new(SessionSource::new());
     let listener_cancel = Arc::new(AtomicBool::new(false));
     let listener_thread = {
         let source = source.clone();
@@ -320,6 +380,7 @@ fn live_publisher_survives_egress_end_and_resumes_on_the_same_connection() {
         std::thread::spawn(move || {
             streaming_client_observed(
                 port,
+                INGEST_TS,
                 stop,
                 BACKLOG_PACKETS,
                 reached_target,
@@ -337,7 +398,6 @@ fn live_publisher_survives_egress_end_and_resumes_on_the_same_connection() {
         "the publisher must stream past the SRT buffer while egress is stopped"
     );
 
-    // Egress starts: claim the already-drained demuxer.
     let (mut demux, sequence) = source
         .take_with_sequence(
             Arc::new(AtomicBool::new(false)),
@@ -347,7 +407,7 @@ fn live_publisher_survives_egress_end_and_resumes_on_the_same_connection() {
     let mut packets = 0usize;
     let read_until = Instant::now() + Duration::from_millis(500);
     while Instant::now() < read_until {
-        match demux.next_packet() {
+        match PacketSource::next_packet(&mut demux) {
             Ok(Some(_)) => packets += 1,
             Ok(None) => break,
             Err(error) => panic!("handoff must not see a sequence gap: {error}"),
@@ -355,8 +415,6 @@ fn live_publisher_survives_egress_end_and_resumes_on_the_same_connection() {
     }
     assert!(packets > 0, "the handed-off connection must produce packets");
 
-    // Egress ends: return the SAME demuxer to the listener-owned Discard drain
-    // with a fresh cancel flag; it must NOT be dropped/closed.
     let after_return = sent_counter.load(Ordering::Acquire);
     let mut live = LiveSessionGuard::new(source.as_ref());
     live.install(LiveSession::new(demux, sequence));
@@ -370,9 +428,6 @@ fn live_publisher_survives_egress_end_and_resumes_on_the_same_connection() {
         "the current publisher must be retained, not rejected as stale"
     );
 
-    // While egress is stopped the returned session must keep draining. The
-    // sender proves it by pushing more than the SRT flow window again with no
-    // reconnect; a closed socket would fail the send immediately.
     assert!(
         wait_for(Duration::from_secs(20), || {
             sent_counter.load(Ordering::Acquire) > after_return + BACKLOG_PACKETS
@@ -380,7 +435,6 @@ fn live_publisher_survives_egress_end_and_resumes_on_the_same_connection() {
         "the retained publisher must keep streaming past the SRT flow window while egress is stopped"
     );
 
-    // Egress restarts: the same accepted session hands off again.
     let (mut resumed, resumed_sequence) = source
         .take_with_sequence(
             Arc::new(AtomicBool::new(false)),
@@ -394,7 +448,7 @@ fn live_publisher_survives_egress_end_and_resumes_on_the_same_connection() {
     let mut resumed_packets = 0usize;
     let read_until = Instant::now() + Duration::from_millis(1_000);
     while Instant::now() < read_until {
-        match resumed.next_packet() {
+        match PacketSource::next_packet(&mut resumed) {
             Ok(Some(_)) => resumed_packets += 1,
             Ok(None) => break,
             Err(error) => panic!("the retained session must stay healthy: {error}"),
@@ -419,14 +473,11 @@ fn live_publisher_survives_egress_end_and_resumes_on_the_same_connection() {
     source.shutdown(Duration::from_secs(2));
 }
 
-/// D134: a live read interrupted by the media task's cancellation flag is a
-/// graceful egress stop, not publisher loss. The same open connection must be
-/// retained and reusable.
 #[test]
 fn cancelled_live_read_is_graceful_and_retains_the_publisher() {
     let port = free_port();
     let listener = listener(port);
-    let source: Arc<SessionSource<InputDemuxer>> = Arc::new(SessionSource::new());
+    let source: Arc<SessionSource<TaggedDemuxer<InputDemuxer>>> = Arc::new(SessionSource::new());
     let listener_cancel = Arc::new(AtomicBool::new(false));
     let listener_thread = {
         let source = source.clone();
@@ -455,20 +506,16 @@ fn cancelled_live_read_is_graceful_and_retains_the_publisher() {
         "the accepted publisher must be installed"
     );
 
-    // The media task claims the live demuxer, installing its shutdown token.
     let media_cancel = Arc::new(AtomicBool::new(false));
     let (mut demux, sequence) = source
         .take_with_sequence(media_cancel.clone(), Duration::from_secs(5))
         .expect("the publisher must hand off");
 
-    // StopEgress sets the same flag the live demuxer observes.
     media_cancel.store(true, Ordering::Release);
 
-    // A read that observes cancellation surfaces as Err (Cancelled ->
-    // AVERROR_EIO), never Ok(None).
     let mut read_error = None;
-    for _ in 0..10_000 {
-        match demux.next_packet() {
+    for _ in 0..200_000 {
+        match PacketSource::next_packet(&mut demux) {
             Ok(Some(_)) => continue,
             Ok(None) => break,
             Err(error) => {
@@ -494,7 +541,6 @@ fn cancelled_live_read_is_graceful_and_retains_the_publisher() {
         "a graceful stop must retain the live demuxer and its accept sequence"
     );
 
-    // End of run: the same seam production uses re-arms the Discard drain.
     live.return_to_drain();
     assert!(!live.is_live());
     assert!(
@@ -502,7 +548,6 @@ fn cancelled_live_read_is_graceful_and_retains_the_publisher() {
         "the graceful stop must retain the publisher in the drain"
     );
 
-    // A later egress start reuses the same accepted connection.
     let (mut resumed, resumed_sequence) = source
         .take_with_sequence(
             Arc::new(AtomicBool::new(false)),
@@ -516,7 +561,7 @@ fn cancelled_live_read_is_graceful_and_retains_the_publisher() {
     let read_until = Instant::now() + Duration::from_millis(1_000);
     let mut packets = 0usize;
     while Instant::now() < read_until {
-        match resumed.next_packet() {
+        match PacketSource::next_packet(&mut resumed) {
             Ok(Some(_)) => packets += 1,
             Ok(None) => break,
             Err(error) => panic!("the retained publisher must stay healthy: {error}"),
@@ -538,8 +583,6 @@ fn cancelled_live_read_is_graceful_and_retains_the_publisher() {
     source.shutdown(Duration::from_secs(2));
 }
 
-/// D134: the handoff can complete after the stop token was set (take began
-/// before cancellation). The already-cancelled source must still be retained.
 #[test]
 fn handoff_completed_after_cancellation_retains_the_publisher() {
     let source: Arc<SessionSource<GatedSource>> = Arc::new(SessionSource::new());
@@ -573,8 +616,6 @@ fn handoff_completed_after_cancellation_retains_the_publisher() {
         "the handoff must begin before cancellation"
     );
 
-    // Cancellation lands while take is waiting; the handoff then completes
-    // with an already-set token installed on the source.
     media_cancel.store(true, Ordering::Release);
     gate.release();
     let (demux, sequence) = taker
@@ -609,9 +650,6 @@ fn handoff_completed_after_cancellation_retains_the_publisher() {
     source.shutdown(Duration::from_secs(1));
 }
 
-/// D135: a local validate/install/reset failure after a handoff must retain the
-/// publisher in the Discard drain instead of dropping and closing it. The
-/// rejected accept is also not re-claimed until a newer publisher arrives.
 #[test]
 fn local_live_reconfigure_failures_retain_the_publisher() {
     for failure in ["validate", "install", "reset"] {
@@ -635,9 +673,6 @@ fn local_live_reconfigure_failures_retain_the_publisher() {
             )
             .expect("the publisher must hand off");
 
-        // Production owns the handoff through this guard from the moment it is
-        // taken; a failed validate/install/reset just drops it, and `Drop`
-        // returns the publisher as rejected.
         drop(HandoffGuard::new(
             source.as_ref(),
             LiveSession::new(demux, sequence),
@@ -657,7 +692,6 @@ fn local_live_reconfigure_failures_retain_the_publisher() {
             "{failure} failure must not busy-loop on the same rejected accept"
         );
 
-        // A newer accepted publisher still takes authority.
         let newer_drained = Arc::new(AtomicUsize::new(0));
         source
             .offer(
@@ -685,9 +719,6 @@ fn local_live_reconfigure_failures_retain_the_publisher() {
     }
 }
 
-/// D138: `LiveSessionGuard::Drop` is the undefeatable retention backstop. A
-/// non-empty guard dropped WITHOUT calling `return_to_drain` must retain and
-/// reuse the publisher; deleting `impl Drop` makes the second take fail.
 #[test]
 fn dropping_a_non_empty_live_guard_retains_the_publisher() {
     let source: Arc<SessionSource<FakeSource>> = Arc::new(SessionSource::new());
@@ -712,7 +743,6 @@ fn dropping_a_non_empty_live_guard_retains_the_publisher() {
     {
         let mut live = LiveSessionGuard::new(source.as_ref());
         live.install(LiveSession::new(demux, sequence));
-        // Deliberately no `return_to_drain`; only `Drop` can retain it.
     }
 
     assert_eq!(
@@ -734,9 +764,6 @@ fn dropping_a_non_empty_live_guard_retains_the_publisher() {
     assert_eq!(source.len(), 0, "shutdown must retire every worker");
 }
 
-/// D138: a non-empty `HandoffGuard` that is dropped without being installed into
-/// the live guard retains the publisher as rejected. Removing `impl Drop` for
-/// `HandoffGuard` makes the publisher vanish instead of staying in the drain.
 #[test]
 fn dropping_a_non_empty_handoff_guard_retains_the_publisher_as_rejected() {
     let source: Arc<SessionSource<FakeSource>> = Arc::new(SessionSource::new());
@@ -758,8 +785,6 @@ fn dropping_a_non_empty_handoff_guard_retains_the_publisher_as_rejected() {
         )
         .expect("the publisher must hand off");
 
-    // Simulates a validate/install/reset branch that drops the handoff instead
-    // of moving it into `live`.
     drop(HandoffGuard::new(
         source.as_ref(),
         LiveSession::new(demux, sequence),
@@ -784,8 +809,6 @@ fn dropping_a_non_empty_handoff_guard_retains_the_publisher_as_rejected() {
     assert_eq!(source.len(), 0, "shutdown must retire every worker");
 }
 
-/// D136: a detached media task that returns a session after shutdown must not
-/// re-arm a drain worker past the shutdown bound; the source is dropped/closed.
 #[test]
 fn return_after_shutdown_drops_the_source_instead_of_rearming() {
     let source: Arc<SessionSource<DroppingSource>> = Arc::new(SessionSource::new());
@@ -824,17 +847,10 @@ fn return_after_shutdown_drops_the_source_instead_of_rearming() {
     );
 }
 
-/// D136: force the exact return-vs-shutdown window. A return blocks in
-/// `set_cancel` after passing the early latch check; shutdown drains and its
-/// slow join keeps it busy; the return is then released. A correct
-/// lock-scoped latch makes the return observe `stopped` and drop the source, so
-/// no drain worker exists after shutdown returns. Removing the re-check under
-/// `inner`, or moving the latch after the join, installs a worker and fails.
 #[test]
 fn return_racing_shutdown_never_installs_a_drain_worker() {
     let source: Arc<SessionSource<RaceSource>> = Arc::new(SessionSource::new());
 
-    // A is the publisher egress owns; it is the newest accept.
     let a_block = Arc::new(AtomicBool::new(false));
     let a_gate = Gate::new();
     let a_sequence = source.accept();
@@ -859,10 +875,6 @@ fn return_racing_shutdown_never_installs_a_drain_worker() {
         .expect("A hands off to egress");
     assert_eq!(taken_sequence, a_sequence);
 
-    // A slow worker with the same (newest) accept order stays current so
-    // shutdown's join is open while the late return is released. It is not
-    // cancelled by an override here, so its first observed cancellation is
-    // shutdown's.
     let slow_cancel_seen = Arc::new(AtomicBool::new(false));
     let slow_release = Arc::new(AtomicBool::new(false));
     let slow_entered = Arc::new(AtomicUsize::new(0));
@@ -885,7 +897,6 @@ fn return_racing_shutdown_never_installs_a_drain_worker() {
         "the slow worker must be tracked and blocked in its read"
     );
 
-    // Arm the return to block in `set_cancel` before it takes `inner`.
     a_block.store(true, Ordering::Release);
     let returner = {
         let source: Arc<SessionSource<RaceSource>> = source.clone();
@@ -907,7 +918,6 @@ fn return_racing_shutdown_never_installs_a_drain_worker() {
         "shutdown must release `inner` and start joining the slow worker"
     );
 
-    // Shutdown has drained `inner`; release the late return now.
     a_gate.release();
     let accepted = returner
         .join()
@@ -927,9 +937,6 @@ fn return_racing_shutdown_never_installs_a_drain_worker() {
     );
 }
 
-/// D140: a healthy publisher rejected by a local reconfigure is re-claimed when
-/// the newer accept fails to materialize, and the rejected state survives a
-/// `run_media` restart because it lives in `SessionSource`, not a run local.
 #[test]
 fn rejected_publisher_is_reclaimed_when_the_newer_probe_fails() {
     let source: Arc<SessionSource<FakeSource>> = Arc::new(SessionSource::new());
@@ -955,7 +962,6 @@ fn rejected_publisher_is_reclaimed_when_the_newer_probe_fails() {
         .expect("A hands off");
     assert_eq!(taken_a, sequence_a);
 
-    // A is healthy but its local reconfigure failed: return it as rejected.
     let live = LiveSessionGuard::new(source.as_ref());
     live.reject_for_retry(LiveSession::new(a, sequence_a));
     assert_eq!(source.len(), 1, "A must be retained in the drain");
@@ -969,7 +975,6 @@ fn rejected_publisher_is_reclaimed_when_the_newer_probe_fails() {
         "A must not be re-claimed before a newer accept resolves"
     );
 
-    // A newer accept B is reserved but its probe never installs.
     let sequence_b = source.accept();
     assert!(sequence_b > sequence_a);
     assert!(
@@ -982,8 +987,6 @@ fn rejected_publisher_is_reclaimed_when_the_newer_probe_fails() {
         "A must stay rejected while B's probe is still in flight"
     );
 
-    // B's probe fails to materialize: A becomes claimable again without a new
-    // accept or a `run_media` restart.
     source.probe_failed(sequence_b);
     let (reclaimed, reclaimed_sequence) = source
         .take_with_sequence(
@@ -993,8 +996,6 @@ fn rejected_publisher_is_reclaimed_when_the_newer_probe_fails() {
         .expect("A must be re-claimed after B fails");
     assert_eq!(reclaimed.id, 1);
     assert_eq!(reclaimed_sequence, sequence_a);
-    // The re-claimed publisher must also be retentable at egress end: a failed
-    // newer accept must not leave it permanently stale (D140).
     assert!(
         source
             .return_source(reclaimed, reclaimed_sequence, Arc::new(AtomicBool::new(false)))
@@ -1007,9 +1008,6 @@ fn rejected_publisher_is_reclaimed_when_the_newer_probe_fails() {
     assert_eq!(source.len(), 0, "shutdown must retire every worker");
 }
 
-/// D141: a newer publisher B that was only accepted (never installed) must not
-/// make the live publisher A stale at egress end. A is retained on its existing
-/// connection; B's accept alone never takes authority.
 #[test]
 fn a_live_b_accepted_not_installed_egress_end_retains_a() {
     let source: Arc<SessionSource<FakeSource>> = Arc::new(SessionSource::new());
@@ -1034,7 +1032,6 @@ fn a_live_b_accepted_not_installed_egress_end_retains_a() {
         .expect("A hands off to egress");
     assert_eq!(taken_a, sequence_a);
 
-    // B is merely accepted; its probe never installs.
     let sequence_b = source.accept();
     assert!(sequence_b > sequence_a);
 
@@ -1059,8 +1056,6 @@ fn a_live_b_accepted_not_installed_egress_end_retains_a() {
     source.shutdown(Duration::from_secs(1));
 }
 
-/// D141: once a newer publisher B is media-confirmed, it is authority; A is
-/// superseded and closed at egress end.
 #[test]
 fn a_live_b_media_installed_egress_end_closes_a() {
     let source: Arc<SessionSource<DroppingSource>> = Arc::new(SessionSource::new());
@@ -1082,8 +1077,6 @@ fn a_live_b_media_installed_egress_end_closes_a() {
         .expect("A hands off to egress");
     source.confirm_authority(sequence_a);
 
-    // B is probe-installed into the drain and then confirmed by the media task
-    // while A is still held by egress.
     let sequence_b = source.accept();
     source
         .offer_sequenced(
@@ -1112,14 +1105,10 @@ fn a_live_b_media_installed_egress_end_closes_a() {
     assert_eq!(source.len(), 0, "shutdown must retire every worker");
 }
 
-/// D141: a newer publisher B that probe-installs and is then taken by the media
-/// task but fails validate/install/reset must not supersede live A. A stays
-/// authoritative and reusable; B is retained as rejected.
 #[test]
 fn a_live_b_materialized_then_validate_failed_retains_a() {
     let source: Arc<SessionSource<FakeSource>> = Arc::new(SessionSource::new());
 
-    // A is accepted, probe-installed, taken, and confirmed by the media task.
     let sequence_a = source.accept();
     source
         .offer_sequenced(
@@ -1142,8 +1131,6 @@ fn a_live_b_materialized_then_validate_failed_retains_a() {
     assert_eq!(taken_a, sequence_a);
     source.confirm_authority(sequence_a);
 
-    // B is accepted and probe-installs into the drain while A is live, then the
-    // media task takes B ...
     let sequence_b = source.accept();
     source
         .offer_sequenced(
@@ -1165,8 +1152,6 @@ fn a_live_b_materialized_then_validate_failed_retains_a() {
         .expect("B hands off to the media task");
     assert_eq!(taken_b, sequence_b);
 
-    // ... and fails validate/install/reset, so the handoff guard returns it as
-    // rejected. This must not make the still-serving A stale.
     source
         .return_rejected(b, sequence_b, Arc::new(AtomicBool::new(false)))
         .expect("B is retained as rejected");
@@ -1195,8 +1180,6 @@ fn a_live_b_materialized_then_validate_failed_retains_a() {
     assert_eq!(source.len(), 0, "shutdown must retire every worker");
 }
 
-/// D141/D140: B's probe failing while healthy A is live in the guard restores A
-/// as the accept high-water mark, so A remains authoritative and retentable.
 #[test]
 fn a_live_b_probe_failed_remains_authority_and_retentable() {
     let source: Arc<SessionSource<FakeSource>> = Arc::new(SessionSource::new());
@@ -1221,8 +1204,6 @@ fn a_live_b_probe_failed_remains_authority_and_retentable() {
         .expect("A hands off to egress");
     assert_eq!(taken_a, sequence_a);
 
-    // B is accepted but its probe fails; there is no rejected publisher in the
-    // drain because healthy A is live in the guard.
     let sequence_b = source.accept();
     assert!(sequence_b > sequence_a);
     source.probe_failed(sequence_b);
@@ -1246,12 +1227,9 @@ fn a_live_b_probe_failed_remains_authority_and_retentable() {
     source.shutdown(Duration::from_secs(1));
 }
 
-/// D139: the demuxer and its accept sequence are one value, and retention
-/// preserves both. A non-zero sequence makes a lost/replaced sequence visible.
 #[test]
 fn live_session_retains_its_sequence_as_one_unit() {
     let source: Arc<SessionSource<FakeSource>> = Arc::new(SessionSource::new());
-    // Burn sequence 0 so the retained publisher's sequence is non-zero.
     let _ = source.accept();
     let sequence = source.accept();
     assert!(sequence > 0);
@@ -1306,131 +1284,238 @@ fn live_session_retains_its_sequence_as_one_unit() {
     assert_eq!(source.len(), 0, "shutdown must retire every worker");
 }
 
-/// Strip Rust line/block comments (string-literal aware) so a decoy comment
-/// cannot satisfy a production-shape pin.
-fn code_without_comments(source: &str) -> String {
-    #[derive(Clone, Copy, PartialEq)]
-    enum State {
-        Code,
-        Line,
-        Block,
-        Str,
-    }
-    let mut out = String::with_capacity(source.len());
-    let mut chars = source.chars().peekable();
-    let mut state = State::Code;
-    while let Some(c) = chars.next() {
-        match state {
-            State::Code => {
-                if c == '/' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    state = State::Line;
-                } else if c == '/' && chars.peek() == Some(&'*') {
-                    chars.next();
-                    state = State::Block;
-                } else {
-                    out.push(c);
-                    if c == '"' {
-                        state = State::Str;
-                    }
-                }
+#[test]
+fn cancel_vs_loss_classification_is_the_guards_side_effect() {
+    let source: Arc<SessionSource<FakeSource>> = Arc::new(SessionSource::new());
+    source
+        .offer(
+            FakeSource {
+                id: 11,
+                drained: Arc::new(AtomicUsize::new(0)),
+                cancel: Arc::new(AtomicBool::new(false)),
+                block_until_cancel: false,
+            },
+            Arc::new(AtomicBool::new(false)),
+        )
+        .expect("drain worker spawns");
+    let (demux, sequence) = source
+        .take_with_sequence(
+            Arc::new(AtomicBool::new(false)),
+            Duration::from_secs(2),
+        )
+        .expect("the publisher must hand off");
+
+    let mut live = LiveSessionGuard::new(source.as_ref());
+    live.install(LiveSession::new(demux, sequence));
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(
+        live.end_read_on_error(&cancelled),
+        LiveReadEnd::GracefulStop,
+        "cancellation must classify the read as a graceful stop"
+    );
+    assert!(
+        live.is_live(),
+        "a graceful stop must keep the session retained in the guard"
+    );
+    live.return_to_drain();
+    assert_eq!(
+        source.len(),
+        1,
+        "the graceful stop must return the publisher to the drain, not close it"
+    );
+    drop(live);
+
+    let (demux, sequence) = source
+        .take_with_sequence(
+            Arc::new(AtomicBool::new(false)),
+            Duration::from_secs(2),
+        )
+        .expect("the retained publisher must hand off again");
+    let mut live = LiveSessionGuard::new(source.as_ref());
+    live.install(LiveSession::new(demux, sequence));
+    let not_cancelled = AtomicBool::new(false);
+    assert_eq!(
+        live.end_read_on_error(&not_cancelled),
+        LiveReadEnd::PublisherLost,
+        "a failed read without cancellation is publisher loss"
+    );
+    assert!(
+        !live.is_live(),
+        "publisher loss must clear the guard so Drop closes the socket"
+    );
+    drop(live);
+    assert_eq!(
+        source.len(),
+        0,
+        "publisher loss must close the publisher instead of retaining it"
+    );
+
+    source.shutdown(Duration::from_secs(1));
+}
+
+#[test]
+fn active_source_reports_live_stopped_on_a_cancelled_read() {
+    let port = free_port();
+    let listener = listener(port);
+    let source: Arc<SessionSource<TaggedDemuxer<InputDemuxer>>> = Arc::new(SessionSource::new());
+    let listener_cancel = Arc::new(AtomicBool::new(false));
+    let listener_thread = {
+        let source = source.clone();
+        let cancel = listener_cancel.clone();
+        std::thread::spawn(move || {
+            run_srt_listener(
+                listener,
+                source,
+                cancel,
+                Duration::from_millis(5_000),
+                Duration::from_secs(2),
+                None,
+            )
+        })
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let reached_target = Arc::new(AtomicBool::new(false));
+    let sender = {
+        let stop = stop.clone();
+        let reached_target = reached_target.clone();
+        std::thread::spawn(move || streaming_client(port, stop, BACKLOG_PACKETS, reached_target))
+    };
+    assert!(
+        wait_for(Duration::from_secs(10), || source.len() == 1),
+        "the accepted publisher must be installed"
+    );
+
+    let offline_path = write_fixture("active-source-offline", INGEST_TS);
+    let mut slot = Some(
+        open_offline_demux(offline_path.to_str().expect("utf8 fixture path"))
+            .expect("the offline fixture opens"),
+    );
+    let factory = ProductionSourceFactory::new();
+    let offline = match factory.open_offline(&mut slot) {
+        Ok(offline) => offline,
+        Err(error) => panic!("the offline fixture must pass the strict invariant: {error}"),
+    };
+    let mut active = ActiveSource::new(offline);
+
+    let media_cancel = Arc::new(AtomicBool::new(false));
+    let (demux, sequence) = source
+        .take_with_sequence(media_cancel.clone(), Duration::from_secs(5))
+        .expect("the publisher must hand off");
+    let live = match factory.adopt_live(
+        source.as_ref(),
+        HandoffGuard::new(source.as_ref(), LiveSession::new(demux, sequence)),
+    ) {
+        Ok(live) => live,
+        Err(error) => panic!("the live fixture must pass the strict invariant: {error}"),
+    };
+    active.install_live(live);
+
+    media_cancel.store(true, Ordering::Release);
+
+    let mut stopped = false;
+    for _ in 0..200_000 {
+        match active.next_packet(media_cancel.as_ref()) {
+            Ok(ActiveRead::Packet(_)) => continue,
+            Ok(ActiveRead::LiveStopped) => {
+                stopped = true;
+                break;
             }
-            State::Line => {
-                if c == '\n' {
-                    out.push(c);
-                    state = State::Code;
-                }
+            Ok(ActiveRead::OfflineEof) => {
+                panic!("a cancelled live read must not fall through to offline EOF")
             }
-            State::Block => {
-                if c == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    state = State::Code;
-                } else if c == '\n' {
-                    out.push(c);
-                }
-            }
-            State::Str => {
-                out.push(c);
-                if c == '\\' {
-                    if let Some(escaped) = chars.next() {
-                        out.push(escaped);
-                    }
-                } else if c == '"' {
-                    state = State::Code;
-                }
+            Err(error) => {
+                panic!("the live read must classify cancellation, not surface an error: {error}")
             }
         }
     }
-    out
-}
+    assert!(
+        stopped,
+        "a cancelled live read must yield ActiveRead::LiveStopped"
+    );
+    assert!(
+        active.is_live(),
+        "a graceful stop must keep the publisher in the active source"
+    );
 
-/// D132/D133/D138: `run_media` owns the live session through the RAII guard, so
-/// end-of-run retention happens in `Drop` even if the explicit call is removed.
-/// The explicit transfer is still pinned so the drain is re-armed promptly
-/// before the tail drain rather than at function exit (mutation M2).
-#[test]
-fn d133_run_media_end_of_run_return_is_pinned() {
-    let source = code_without_comments(include_str!("../src/runtime.rs"));
-    assert!(
-        source.contains("LiveSessionGuard::new(sessions.as_ref())"),
-        "run_media must own the live session through the RAII guard (D132/D133)"
-    );
-    assert!(
-        source.contains("live.return_to_drain();"),
-        "run_media must transfer the live session before the tail drain (D132/D133)"
-    );
-}
-
-/// D138: the cancel-vs-loss classification is the guard's authoritative side
-/// effect; the only explicit close is the clean end-of-stream path.
-#[test]
-fn d134_run_media_cancel_classification_is_pinned() {
-    let source = code_without_comments(include_str!("../src/runtime.rs"));
-    assert!(
-        source.contains("Some(Err(error)) => match live.end_read_on_error(&cancelled)"),
-        "run_media must classify a live read error through the guard seam (D134)"
-    );
+    active.return_to_drain();
     assert_eq!(
-        source.matches("live.publisher_ended()").count(),
+        source.len(),
         1,
-        "only the clean end-of-stream branch may close a session; a cancel must retain it (D134)"
+        "the graceful stop must retain the publisher in the drain"
     );
-}
-
-/// D138: `run_media` owns every taken handoff through `HandoffGuard`, so a
-/// local failure branch retains the publisher by dropping the guard rather than
-/// calling an explicit retain that a refactor could make unreachable. The
-/// rejected accept is tracked in `SessionSource` (D135/D140). Comments are
-/// stripped first so a decoy comment cannot satisfy the pin. The behavioural
-/// authority is the `HandoffGuard` drop tests below; this pin is secondary.
-#[test]
-fn d135_run_media_local_failure_retention_is_pinned() {
-    let source = code_without_comments(include_str!("../src/runtime.rs"));
-    assert!(
-        source.contains("HandoffGuard::new(sessions.as_ref(), LiveSession::new(demux, sequence))"),
-        "run_media must wrap every handoff in the RAII guard immediately (D138)"
-    );
-    assert!(
-        source.contains("handoff.install_into(&mut live)"),
-        "a successful handoff must move into the live guard (D138)"
-    );
+    let (retained, retained_sequence) = source
+        .take_with_sequence(
+            Arc::new(AtomicBool::new(false)),
+            Duration::from_secs(5),
+        )
+        .expect("the retained publisher must be reusable");
     assert_eq!(
-        source.matches("live.reject_for_retry(").count(),
-        0,
-        "retention must come from HandoffGuard's Drop, not an evadable explicit call (D138)"
+        retained_sequence, sequence,
+        "retention must preserve the original accept sequence"
     );
+    drop(retained);
+    drop(active);
+    drop(slot);
+
+    stop.store(true, Ordering::Release);
+    let _ = sender.join();
+    listener_cancel.store(true, Ordering::Release);
+    let _ = listener_thread.join();
+    source.shutdown(Duration::from_secs(2));
+    std::fs::remove_file(&offline_path).ok();
+}
+
+#[test]
+fn production_factory_open_offline_enforces_the_strict_invariant() {
+    let factory = ProductionSourceFactory::new();
+
+    let valid = write_fixture("factory-valid", INGEST_TS);
+    let mut slot = Some(
+        open_offline_demux(valid.to_str().expect("utf8 fixture path"))
+            .expect("the valid fixture opens"),
+    );
+    match factory.open_offline(&mut slot) {
+        Ok(source) => drop(source),
+        Err(error) => panic!("a one-video/one-AAC clip must open through the factory: {error}"),
+    }
+    drop(slot);
+    std::fs::remove_file(&valid).ok();
+
+    for (name, bytes) in [
+        (
+            "factory-video-only",
+            &include_bytes!("data/video_only_fixture.ts")[..],
+        ),
+        (
+            "factory-multi-audio",
+            &include_bytes!("data/multi_audio_fixture.ts")[..],
+        ),
+    ] {
+        let path = write_fixture(name, bytes);
+        let mut slot = Some(
+            open_offline_demux(path.to_str().expect("utf8 fixture path"))
+                .expect("the violating fixture still opens"),
+        );
+        assert!(
+            factory.open_offline(&mut slot).is_err(),
+            "{name} must fail the strict invariant at the factory boundary"
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    let mut empty: Option<InputDemuxer> = None;
     assert!(
-        source.contains("sessions.take_with_sequence(cancelled.clone(), SRT_HANDOFF_TIMEOUT)"),
-        "the rejected accept must be skipped by SessionSource state, not a run local (D135/D140)"
+        factory.open_offline(&mut empty).is_err(),
+        "an empty offline slot must fail closed"
     );
 }
 
-/// D132: a retained publisher is still closed by process shutdown.
 #[test]
 fn shutdown_closes_a_publisher_retained_across_egress() {
     let port = free_port();
     let listener = listener(port);
-    let source: Arc<SessionSource<InputDemuxer>> = Arc::new(SessionSource::new());
+    let source: Arc<SessionSource<TaggedDemuxer<InputDemuxer>>> = Arc::new(SessionSource::new());
     let listener_cancel = Arc::new(AtomicBool::new(false));
     let listener_thread = {
         let source = source.clone();
@@ -1487,13 +1572,11 @@ fn shutdown_closes_a_publisher_retained_across_egress() {
     let _ = listener_thread.join();
 }
 
-/// D132: override still closes the previous publisher while the newer one is
-/// retained and keeps draining.
 #[test]
 fn override_closes_the_previous_publisher_and_keeps_the_new_one() {
     let port = free_port();
     let listener = listener(port);
-    let source: Arc<SessionSource<InputDemuxer>> = Arc::new(SessionSource::new());
+    let source: Arc<SessionSource<TaggedDemuxer<InputDemuxer>>> = Arc::new(SessionSource::new());
     let listener_cancel = Arc::new(AtomicBool::new(false));
     let listener_thread = {
         let source = source.clone();
@@ -1552,8 +1635,6 @@ fn override_closes_the_previous_publisher_and_keeps_the_new_one() {
     source.shutdown(Duration::from_secs(2));
 }
 
-/// D132/D130: a newer publisher accepted while egress owns the old session must
-/// not be displaced when the old session is returned at egress end.
 #[test]
 fn stale_returned_session_cannot_displace_a_newer_publisher() {
     let source: Arc<SessionSource<FakeSource>> = Arc::new(SessionSource::new());
@@ -1579,8 +1660,6 @@ fn stale_returned_session_cannot_displace_a_newer_publisher() {
         )
         .expect("the old publisher hands off to egress");
 
-    // Egress owns the old session; a newer publisher is accepted, probe-installs
-    // into the drain, and is then confirmed by the media task.
     let new_sequence = source.accept();
     source
         .offer_sequenced(
@@ -1596,8 +1675,6 @@ fn stale_returned_session_cannot_displace_a_newer_publisher() {
         .expect("newer drain worker spawns");
     source.confirm_authority(new_sequence);
 
-    // Egress ends: returning the old session must be rejected, not installed
-    // over the newer media-installed publisher (D130/D141).
     assert!(
         !source
             .return_source(old, old_sequence, Arc::new(AtomicBool::new(false)))
@@ -1615,8 +1692,6 @@ fn stale_returned_session_cannot_displace_a_newer_publisher() {
     assert_eq!(source.len(), 0, "shutdown must retire every worker");
 }
 
-/// Fake source that reads forever until cancelled. Packets are empty libav
-/// packets; the worker validates/discards them through the real router.
 struct FakeSource {
     id: usize,
     drained: Arc<AtomicUsize>,
@@ -1645,8 +1720,6 @@ impl DrainSource for FakeSource {
     }
 }
 
-/// Fake source that records whether its socket-equivalent was dropped, used to
-/// prove the post-shutdown latch closes instead of re-arming (D136).
 struct DroppingSource {
     dropped: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
@@ -1675,10 +1748,6 @@ impl Drop for DroppingSource {
     }
 }
 
-/// One configurable source used to force the return-vs-shutdown interleaving
-/// (D136). A normal source can gate its `set_cancel`; a slow source records
-/// that shutdown cancelled it and keeps its read blocked until released, so
-/// shutdown's join stays open while the test releases a late return.
 struct RaceSource {
     cancel: Arc<AtomicBool>,
     block_set_cancel: Arc<AtomicBool>,
@@ -1773,12 +1842,9 @@ fn stale_probe_offer_cannot_displace_a_newer_publisher() {
     let older_drained = Arc::new(AtomicUsize::new(0));
     let newer_drained = Arc::new(AtomicUsize::new(0));
 
-    // The listener stamps accept order before probing: older accepted first,
-    // newer second.
     let older_sequence = source.accept();
     let newer_sequence = source.accept();
 
-    // The newer probe finishes first and becomes current.
     assert!(
         source
             .offer_sequenced(
@@ -1799,8 +1865,6 @@ fn stale_probe_offer_cannot_displace_a_newer_publisher() {
         "the newer publisher must start draining"
     );
 
-    // The older probe finishes later: its offer must be rejected and its
-    // demuxer dropped (closing the socket) instead of displacing the newer.
     assert!(
         !source
             .offer_sequenced(
@@ -1861,11 +1925,7 @@ fn shutdown_stops_blocked_drain_workers_within_the_bound() {
     assert_eq!(source.len(), 0, "all workers must be retired");
 }
 
-
-/// Connect a publisher that sends nothing, so its server-side open/probe blocks
-/// in `find_stream_info` until it is cancelled (D122/D123).
 unsafe fn connect_silent_publisher(port: u16) -> i32 {
-    // SAFETY: SRT sockets are created and closed on this thread.
     unsafe {
         let socket = srt_create_socket();
         assert_ne!(socket, SRT_INVALID_SOCK, "srt_create_socket failed");
@@ -1886,8 +1946,6 @@ unsafe fn connect_silent_publisher(port: u16) -> i32 {
     }
 }
 
-/// A source whose `next_packet` blocks until `release`, so handoff timing is
-/// deterministic (D124/D126).
 struct Gate {
     open: AtomicBool,
     entered: AtomicUsize,
@@ -1945,7 +2003,7 @@ impl DrainSource for GatedSource {
 fn shutdown_cancels_a_blocked_probe_within_the_bound() {
     let port = free_port();
     let listener = listener(port);
-    let source: Arc<SessionSource<InputDemuxer>> = Arc::new(SessionSource::new());
+    let source: Arc<SessionSource<TaggedDemuxer<InputDemuxer>>> = Arc::new(SessionSource::new());
     let observer = Arc::new(ListenerObserver::new());
     let cancel = Arc::new(AtomicBool::new(false));
     let handle = {
@@ -1964,7 +2022,6 @@ fn shutdown_cancels_a_blocked_probe_within_the_bound() {
         })
     };
 
-    // SAFETY: closing the publisher socket created above.
     let publisher = unsafe { connect_silent_publisher(port) };
     assert!(
         wait_for(Duration::from_secs(3), || observer.probes_started() >= 1),
@@ -1992,17 +2049,16 @@ fn shutdown_cancels_a_blocked_probe_within_the_bound() {
         "the blocked probe must observe cancellation and close its SRT socket"
     );
 
-    // SAFETY: `publisher` is a live SRT socket owned by this test.
     unsafe { srt_close(publisher) };
     source.shutdown(Duration::from_secs(1));
 }
 
 #[test]
 fn stalled_probe_does_not_block_a_newer_publisher() {
-    const DRAIN_PROOF_PACKETS: usize = 30_000; // above SRTO_FC (~25600)
+    const DRAIN_PROOF_PACKETS: usize = 30_000;
     let port = free_port();
     let listener = listener(port);
-    let source: Arc<SessionSource<InputDemuxer>> = Arc::new(SessionSource::new());
+    let source: Arc<SessionSource<TaggedDemuxer<InputDemuxer>>> = Arc::new(SessionSource::new());
     let observer = Arc::new(ListenerObserver::new());
     let cancel = Arc::new(AtomicBool::new(false));
     let handle = {
@@ -2021,7 +2077,6 @@ fn stalled_probe_does_not_block_a_newer_publisher() {
         })
     };
 
-    // Publisher A connects but sends nothing: its probe blocks for 30 s.
     let stalled = unsafe { connect_silent_publisher(port) };
     assert!(
         wait_for(Duration::from_secs(3), || observer.probes_started() >= 1),
@@ -2030,9 +2085,6 @@ fn stalled_probe_does_not_block_a_newer_publisher() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(observer.probes_finished(), 0, "A must still be blocked");
 
-    // Publisher B streams real TS while A's probe is still blocked. It must be
-    // accepted/probed/drained; a blocking accept-thread probe would leave B in
-    // the listen backlog until A's 30 s timeout.
     let stop = Arc::new(AtomicBool::new(false));
     let reached_target = Arc::new(AtomicBool::new(false));
     let sender = {
@@ -2056,7 +2108,6 @@ fn stalled_probe_does_not_block_a_newer_publisher() {
     let result = sender.join().expect("B sender exits");
     assert!(!result.failed, "B must not hit the sequence/buffer failure");
 
-    // SAFETY: `stalled` and the listener are live; closing A ends its probe.
     unsafe { srt_close(stalled) };
     cancel.store(true, Ordering::Release);
     handle.join().expect("listener thread exits");
@@ -2067,7 +2118,7 @@ fn stalled_probe_does_not_block_a_newer_publisher() {
 fn older_probe_completing_after_a_newer_publisher_is_rejected() {
     let port = free_port();
     let listener = listener(port);
-    let source: Arc<SessionSource<InputDemuxer>> = Arc::new(SessionSource::new());
+    let source: Arc<SessionSource<TaggedDemuxer<InputDemuxer>>> = Arc::new(SessionSource::new());
     let observer = Arc::new(ListenerObserver::new());
     let cancel = Arc::new(AtomicBool::new(false));
     let handle = {
@@ -2086,7 +2137,6 @@ fn older_probe_completing_after_a_newer_publisher_is_rejected() {
         })
     };
 
-    // A is accepted first but stays silent, so its probe stays blocked.
     let stalled = unsafe { connect_silent_publisher(port) };
     assert!(
         wait_for(Duration::from_secs(3), || observer.probes_started() >= 1),
@@ -2094,8 +2144,6 @@ fn older_probe_completing_after_a_newer_publisher_is_rejected() {
     );
     std::thread::sleep(Duration::from_millis(100));
 
-    // B is accepted later and streams immediately, so its probe completes and
-    // it becomes current while A is still blocked.
     let stop = Arc::new(AtomicBool::new(false));
     let reached_target = Arc::new(AtomicBool::new(false));
     let sender = {
@@ -2109,9 +2157,6 @@ fn older_probe_completing_after_a_newer_publisher_is_rejected() {
         wait_for(Duration::from_secs(5), || observer.probes_started() >= 2),
         "publisher B must be accepted while A is blocked"
     );
-    // D137: a full-suite parallel compile can starve these real socket/worker
-    // threads; keep a generous but still bounded drain budget with headroom
-    // above the 60k-packet (above SRTO_FC) backlog.
     assert!(
         wait_for(Duration::from_secs(30), || observer.offers_installed() >= 1),
         "publisher B must be probed and installed"
@@ -2121,9 +2166,6 @@ fn older_probe_completing_after_a_newer_publisher_is_rejected() {
         "publisher B must be drained"
     );
 
-    // Now release A's probe *after* B is current. A must be rejected, not
-    // displace B (D130). Stream until A's probe completes; find_stream_info
-    // only finishes once it has seen enough of the fixture.
     let send_until = Instant::now() + Duration::from_secs(15);
     let mut a_chunks = 0usize;
     while Instant::now() < send_until && observer.probes_finished() < 2 {
@@ -2153,14 +2195,13 @@ fn older_probe_completing_after_a_newer_publisher_is_rejected() {
         "the newer publisher must remain the single current owner"
     );
 
-    // B is still the current, drainable publisher.
     let mut demux = source
         .take(Arc::new(AtomicBool::new(false)), Duration::from_secs(5))
         .expect("the newer publisher must remain current after A's late probe");
     let read_until = Instant::now() + Duration::from_millis(1_000);
     let mut packets = 0usize;
     while Instant::now() < read_until {
-        match demux.next_packet() {
+        match PacketSource::next_packet(&mut demux) {
             Ok(Some(_)) => packets += 1,
             Ok(None) => break,
             Err(error) => panic!("B must stay healthy after A's rejection: {error}"),
@@ -2173,7 +2214,6 @@ fn older_probe_completing_after_a_newer_publisher_is_rejected() {
     let result = sender.join().expect("B sender exits");
     assert!(!result.failed, "B must stay healthy after A's rejection");
 
-    // SAFETY: `stalled` is a live SRT socket owned by this test.
     unsafe { srt_close(stalled) };
     cancel.store(true, Ordering::Release);
     handle.join().expect("listener thread exits");
@@ -2213,8 +2253,6 @@ fn timed_out_take_keeps_draining_then_claims_later() {
         started.elapsed()
     );
 
-    // After the timeout the session must keep being drained, not be parked in
-    // the handoff channel until the next media iteration (D124).
     let before = drained.load(Ordering::Acquire);
     gate.release();
     assert!(
@@ -2268,8 +2306,6 @@ fn take_race_with_override_retries_the_winner() {
         "the take must arm A's handoff request"
     );
 
-    // B overrides A while the take is still waiting; A's completed read then
-    // hands off a stale source that must be dropped before B is retried.
     let gate_b = Gate::released();
     source
         .offer(

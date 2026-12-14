@@ -1,132 +1,676 @@
-//! Run-scoped state and the per-packet dispatch seam.
-//!
-//! [`MediaRun`] groups the state a single media run threads through its
-//! stages so the dispatch seam has one owner instead of a dozen `&mut`
-//! parameters. It borrows the runtime's owned resources; it never owns libav
-//! state itself.
-
 use super::*;
+use strimserver_v2::media::av::VideoFrame;
 
-/// Mutable run-scoped state shared by the epoch/drain helpers.
-pub(super) struct EpochState<'a> {
-    pub(super) rebaser: &'a mut OutputRebaser,
-    pub(super) audio_packet_clock: &'a mut AudioPacketClock,
-    pub(super) audio_samples: &'a mut i64,
-    pub(super) video_sink_tb: &'a mut AVRational,
-    pub(super) force_idr: &'a mut bool,
-    pub(super) video_tracker: &'a mut DecodeErrorTracker,
-    pub(super) audio_tracker: &'a mut DecodeErrorTracker,
-    pub(super) generation: &'a mut u64,
+struct DecodeStamps {
+    enter_ns: u64,
+    exit_ns: u64,
+    wait_ns: u64,
 }
 
-/// The owned pipeline resources a drain needs to flush.
-pub(super) struct DrainTargets<'a, S> {
-    pub(super) video_filter: &'a mut FilterGraph,
-    pub(super) audio_filter: Option<&'a mut FilterGraph>,
-    pub(super) video_encoder: &'a mut Encoder,
-    pub(super) audio_encoder: &'a mut Encoder,
-    pub(super) mux: &'a mut S,
-    pub(super) telemetry: &'a strimserver_v2::telemetry::TelemetryHandle,
-    pub(super) pending_encode: Option<&'a mut BTreeMap<i64, FrameTrace>>,
-    pub(super) pending_audio_encode: Option<&'a mut BTreeMap<i64, FrameTrace>>,
-    pub(super) trace_source: u8,
+struct DecodedFrames {
+    frames: Vec<VideoFrame>,
+    stamps: DecodeStamps,
 }
 
-/// A borrowed view of one media run's state, used to keep the per-packet
-/// seam narrow instead of threading a dozen `&mut` arguments.
-pub(super) struct MediaRun<'a, S, C, P>
-where
-    C: MonotonicClock,
-    P: PacerSleeper,
-{
-    pub(super) resources: &'a mut StartupResources,
-    pub(super) mux: &'a mut S,
-    pub(super) video_tracker: &'a mut DecodeErrorTracker,
-    pub(super) audio_tracker: &'a mut DecodeErrorTracker,
-    pub(super) generation: u64,
-    pub(super) rebaser: &'a mut OutputRebaser,
-    pub(super) video_sink_tb: AVRational,
-    pub(super) force_idr: &'a mut bool,
-    pub(super) audio_packet_clock: &'a mut AudioPacketClock,
-    pub(super) audio_samples: &'a mut i64,
-    pub(super) last_video_output: &'a mut i64,
-    pub(super) silence: &'a mut SilenceGenerator,
-    pub(super) pacing: &'a mut PacingController<C, P>,
-    pub(super) cancelled: &'a AtomicBool,
-    pub(super) timer: &'a mut MediaTimerRun,
-    /// Reused packet-span buffer; cleared by each drain.
-    pub(super) packet_spans: Vec<PacketSpan>,
+enum FrameFlow {
+    Continue,
+    Stop,
 }
 
+fn stamp_decode_filter(
+    trace: &mut FrameTrace,
+    stamps: &DecodeStamps,
+    filter_enter_ns: u64,
+    filter_gpu_start: Option<u64>,
+) {
+    trace
+        .stage_mut(STAGE_DECODE)
+        .mark(stamps.enter_ns, stamps.exit_ns);
+    trace.stages[STAGE_DECODE].wait_ns = stamps.wait_ns;
+    trace
+        .stage_mut(STAGE_FILTER)
+        .mark(filter_enter_ns, trace::monotonic_ns());
+    trace.stages[STAGE_FILTER].gpu_start_event = filter_gpu_start.unwrap_or(0);
+}
 
-    
-impl<S: RtmpSession, C: MonotonicClock, P: PacerSleeper> MediaRun<'_, S, C, P> {
-        /// Route one demultiplexed packet to the video or audio stage.
-        pub(super) fn process_item(
-            &mut self,
-            item: &DemuxedPacket,
-            item_from_live: bool,
-        ) -> Result<(), TaskError> {
-            // The pacer is consulted only for offline-sourced video.  Live SRT
-            // frames carry the publisher's own real-time pacing.
-            let video_source = if item_from_live {
-                VideoSource::Live
-            } else {
-                VideoSource::Offline
-            };
-            match item.kind {
-                PacketKind::Video => {
-                    process_video(
-                        self.resources,
-                        &item.packet,
-                        item.timing,
-                        self.mux,
-                        self.video_tracker,
-                        self.generation,
-                        self.rebaser,
-                        self.video_sink_tb,
-                        self.force_idr,
-                        video_source,
-                        self.last_video_output,
-                        self.pacing,
-                        self.cancelled,
-                        self.timer,
-                        &mut self.packet_spans,
-                    )?;
-                    if self.resources.source.audio_decoder.is_none() {
-                        emit_silence_until(
-                            self.resources,
-                            self.mux,
-                            self.rebaser,
-                            self.audio_packet_clock,
-                            self.audio_samples,
-                            self.silence,
-                            *self.last_video_output,
-                            trace_source(video_source),
-                            self.generation,
-                            &mut self.packet_spans,
-                        )?;
-                    }
-                    Ok(())
+impl<S: RtmpSession> MediaRun<'_, S> {
+    fn record_gpu_event(&self) -> Option<u64> {
+        self.resources.hw.as_ref().and_then(|hw| hw.record_gpu_event())
+    }
+
+    fn record_gpu_event_or_zero(&self) -> u64 {
+        self.record_gpu_event().unwrap_or(0)
+    }
+
+    pub(super) fn process_item(&mut self, item: &DemuxedPacket) -> Result<(), TaskError> {
+        let media_time_us = packet_media_time_us(&item.packet);
+        let time_base = item.packet.time_base();
+        let media_time_is_known = time_base.num > 0 && time_base.den > 0;
+        let source = item.source().unwrap_or(SourceId::Offline);
+        let outcome = match item.kind {
+            PacketKind::Video => self.process_video(&item.packet, item.timing, source),
+            PacketKind::Audio => self.process_audio(&item.packet, item.timing, source),
+            PacketKind::Other => Ok(()),
+        };
+        if media_time_is_known && outcome.is_ok() {
+            self.observe_audio_liveness(media_time_us, source)?;
+        }
+        outcome
+    }
+
+    fn observe_audio_liveness(
+        &mut self,
+        media_time_us: i64,
+        source: SourceId,
+    ) -> Result<(), TaskError> {
+        match self.audio_liveness.observe_media(media_time_us) {
+            Liveness::Alive => {
+                if *self.audio_presence == AudioPresence::Absent {
+                    self.fill_silence_to(*self.last_video_output, source)?;
                 }
-                PacketKind::Audio => process_audio(
-                    self.resources,
-                    &item.packet,
-                    item.timing,
-                    if item_from_live { SOURCE_LIVE } else { SOURCE_OFFLINE },
-                    self.generation,
-                    self.mux,
-                    self.rebaser,
-                    self.audio_packet_clock,
-                    self.audio_samples,
-                    self.audio_tracker,
-                    self.timer.tail_cut_pts(),
-                    self.timer.offset,
-                    &mut self.packet_spans,
-                ),
-                PacketKind::Other => Ok(()),
+                Ok(())
+            }
+            Liveness::Stalled { silent_for_us } => {
+                *self.audio_presence = AudioPresence::Absent;
+                self.resources.metrics.inc_audio_liveness_stalls();
+                log::warn!(
+                    target: "media",
+                    "audio liveness stalled: no audio frame for {} us of media time",
+                    silent_for_us
+                );
+                self.fill_silence_to(*self.last_video_output, source)?;
+                if *self.audio_stall_recoveries == 0 {
+                    return Err(restartable(RestartableError::DecodeDied(format!(
+                        "audio stalled for {silent_for_us} us of media time after \
+                         {MAX_AUDIO_STALL_RECOVERIES} in-run recoveries"
+                    ))));
+                }
+                *self.audio_stall_recoveries -= 1;
+                self.recover_audio_stall(silent_for_us)
             }
         }
     }
 
-    
+    pub(super) fn fill_silence_to(
+        &mut self,
+        target_output_90k: i64,
+        source: SourceId,
+    ) -> Result<(), TaskError> {
+        if *self.audio_presence == AudioPresence::Present {
+            return Ok(());
+        }
+        let generator = SilenceGenerator::new();
+        let mut emitted = 0usize;
+        while self.rebaser.next_audio_out() < target_output_90k
+            && emitted < MAX_SILENCE_FRAMES_PER_OBSERVATION
+        {
+            let frame = generator.next_frame().map_err(|error| {
+                restartable(RestartableError::EncodeDied(error.description()))
+            })?;
+            let trace = FrameTrace::new(
+                MEDIA_AUDIO,
+                trace_source_id(source),
+                *self.generation,
+            );
+            if let FrameEmit::AtBoundary =
+                self.emit_pcm_frame(frame, AAC_FRAME_SAMPLES as i64, trace)?
+            {
+                break;
+            }
+            emitted += 1;
+        }
+        Ok(())
+    }
+
+    fn recover_audio_stall(&mut self, silent_for_us: i64) -> Result<(), TaskError> {
+        self.resources.reset_epoch().map_err(|error| {
+            restartable(RestartableError::DecodeDied(format!(
+                "audio stall recovery epoch reset: {error}"
+            )))
+        })?;
+        log::warn!(
+            target: "media",
+            "audio stall recovery: resetting source epoch after {} us without audio ({}) attempts left",
+            silent_for_us,
+            *self.audio_stall_recoveries
+        );
+        begin_source_epoch(
+            &mut *self.resources,
+            &mut EpochState {
+                rebaser: &mut *self.rebaser,
+                audio_packet_clock: &mut *self.audio_packet_clock,
+                audio_samples: &mut *self.audio_samples,
+                video_sink_tb: &mut *self.video_sink_tb,
+                force_idr: &mut *self.force_idr,
+                video_tracker: &mut *self.video_tracker,
+                audio_tracker: &mut *self.audio_tracker,
+                generation: &mut *self.generation,
+                audio_presence: *self.audio_presence,
+            },
+            &mut *self.audio_liveness,
+            &mut *self.audio_presence,
+        );
+        *self.audio_presence = AudioPresence::Absent;
+        Ok(())
+    }
+
+    pub(super) fn process_audio(
+        &mut self,
+        packet: &Packet,
+        timing: PacketTiming,
+        source: SourceId,
+    ) -> Result<(), TaskError> {
+        let media_time_us = packet_media_time_us(packet);
+        let decode = self.audio_send_packet(packet, timing, source, media_time_us)?;
+        while let Some(frame) = self.audio_next_decoded_frame(media_time_us)? {
+            let filter_enter_ns = trace::monotonic_ns();
+            match self.audio_emit_frame(
+                frame,
+                packet,
+                timing,
+                source,
+                decode,
+                filter_enter_ns,
+                media_time_us,
+            )? {
+                FrameEmit::Continue => {}
+                FrameEmit::StopPacket => return Ok(()),
+                FrameEmit::AtBoundary => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn audio_send_packet(
+        &mut self,
+        packet: &Packet,
+        timing: PacketTiming,
+        source: SourceId,
+        media_time_us: i64,
+    ) -> Result<DecodeSpan, TaskError> {
+        let source = trace_source_id(source);
+        let decode_enter_ns = trace::monotonic_ns();
+        let send_result = self.resources.source.audio_decoder.send_packet(packet);
+        let decode_exit_ns = trace::monotonic_ns();
+        if let Err(error) = send_result {
+            if error.code != AVERROR_EAGAIN {
+                self.resources.metrics.inc_audio_frames_dropped("decode");
+                let mut failed =
+                    trace_base(timing, MEDIA_AUDIO, source, *self.generation, packet);
+                failed
+                    .stage_mut(STAGE_DECODE)
+                    .mark(decode_enter_ns, decode_exit_ns);
+                failed.mark_drop(STAGE_DECODE, DROP_DECODE_ERROR);
+                self.resources.telemetry.record(failed);
+                tolerate_audio_decode_error(
+                    self.audio_tracker,
+                    media_time_us,
+                    "send_packet",
+                    &error.description(),
+                )?;
+            }
+        }
+        Ok(DecodeSpan {
+            enter_ns: decode_enter_ns,
+            exit_ns: decode_exit_ns,
+        })
+    }
+
+    pub(super) fn audio_next_decoded_frame(
+        &mut self,
+        media_time_us: i64,
+    ) -> Result<Option<Frame>, TaskError> {
+        match self.resources.source.audio_decoder.receive_frame() {
+            Ok(Some(frame)) => {
+                self.audio_tracker.record_success();
+                self.audio_liveness.note_frame(media_time_us);
+                *self.audio_presence = AudioPresence::Present;
+                *self.audio_stall_recoveries = MAX_AUDIO_STALL_RECOVERIES;
+                Ok(Some(frame))
+            }
+            Ok(None) => Ok(None),
+            Err(error) => {
+                if error.code == AVERROR_EAGAIN || error.code == AVERROR_EOF {
+                    return Ok(None);
+                }
+                self.resources.metrics.inc_audio_frames_dropped("decode");
+                tolerate_audio_decode_error(
+                    self.audio_tracker,
+                    media_time_us,
+                    "receive_frame",
+                    &error.description(),
+                )?;
+                Ok(None)
+            }
+        }
+    }
+
+    pub(super) fn audio_emit_frame(
+        &mut self,
+        mut frame: Frame,
+        packet: &Packet,
+        timing: PacketTiming,
+        source: SourceId,
+        decode: DecodeSpan,
+        filter_enter_ns: u64,
+        media_time_us: i64,
+    ) -> Result<FrameEmit, TaskError> {
+        if let Err(error) = self.resources.source.audio_filter.push_frame(&mut frame) {
+            self.resources.metrics.inc_audio_frames_dropped("filter");
+            tolerate_audio_decode_error(
+                self.audio_tracker,
+                media_time_us,
+                "filter push_frame",
+                &error.description(),
+            )?;
+            return Ok(FrameEmit::StopPacket);
+        }
+        loop {
+            let pulled = self.resources.source.audio_filter.pull_frame();
+            match pulled {
+                Ok(Some(filtered)) => {
+                    let samples = filtered.nb_samples().max(0) as i64;
+                    if let FrameEmit::AtBoundary = self.audio_emit_filtered(
+                        filtered,
+                        samples,
+                        packet,
+                        timing,
+                        source,
+                        decode,
+                        filter_enter_ns,
+                        media_time_us,
+                    )? {
+                        return Ok(FrameEmit::AtBoundary);
+                    }
+                }
+                Ok(None) => return Ok(FrameEmit::Continue),
+                Err(error) => {
+                    self.resources.metrics.inc_audio_frames_dropped("filter");
+                    tolerate_audio_decode_error(
+                        self.audio_tracker,
+                        media_time_us,
+                        "filter pull_frame",
+                        &error.description(),
+                    )?;
+                    return Ok(FrameEmit::Continue);
+                }
+            }
+        }
+    }
+
+    pub(super) fn audio_emit_filtered(
+        &mut self,
+        filtered: Frame,
+        samples: i64,
+        packet: &Packet,
+        timing: PacketTiming,
+        source: SourceId,
+        decode: DecodeSpan,
+        filter_enter_ns: u64,
+        _media_time_us: i64,
+    ) -> Result<FrameEmit, TaskError> {
+        let mut audio_trace = trace_base(
+            timing,
+            MEDIA_AUDIO,
+            trace_source_id(source),
+            *self.generation,
+            packet,
+        );
+        audio_trace
+            .stage_mut(STAGE_DECODE)
+            .mark(decode.enter_ns, decode.exit_ns);
+        audio_trace
+            .stage_mut(STAGE_FILTER)
+            .mark(filter_enter_ns, trace::monotonic_ns());
+        self.emit_pcm_frame(filtered, samples, audio_trace)
+    }
+
+    fn emit_pcm_frame(
+        &mut self,
+        mut frame: Frame,
+        samples: i64,
+        mut audio_trace: FrameTrace,
+    ) -> Result<FrameEmit, TaskError> {
+        let output = self.rebaser.rebase_audio(*self.audio_samples, samples);
+        *self.audio_samples = self.audio_samples.saturating_add(samples);
+        if self
+            .timer
+            .tail_cut_pts()
+            .is_some_and(|cut| self.timer.offset.saturating_add(output) >= cut)
+        {
+            return Ok(FrameEmit::AtBoundary);
+        }
+        let pts = rescale(output, OUTPUT_90K, AUDIO_ENCODER_TIME_BASE).unwrap_or(output);
+        frame.set_pts(pts);
+        let encode_enter_ns = trace::monotonic_ns();
+        self.resources
+            .audio_encoder
+            .send_frame(Some(&frame))
+            .map_err(|error| {
+                restartable(RestartableError::EncodeDied(error.description()))
+            })?;
+        let encode_submit_exit_ns = trace::monotonic_ns();
+        self.resources.metrics.inc_audio_frames_encoded();
+        audio_trace
+            .stage_mut(STAGE_ENCODE)
+            .mark(encode_enter_ns, encode_submit_exit_ns);
+        let packet_pts = self.audio_packet_clock.next_out().max(pts);
+        let trace_source = audio_trace.source;
+        stash_pending_audio(
+            &mut self.resources.pending_audio_encode,
+            &self.resources.telemetry,
+            packet_pts,
+            audio_trace,
+        );
+        drain_encoded_limited(
+            &mut self.resources.audio_encoder,
+            self.mux,
+            PacketTimestamps::audio(self.audio_packet_clock, pts, samples),
+            usize::MAX,
+            DrainBoundary::None,
+            &mut *self.packet_spans,
+        )?;
+        let telemetry = &self.resources.telemetry;
+        attribute_audio_spans(
+            self.packet_spans.as_slice(),
+            &mut self.resources.pending_audio_encode,
+            trace_source,
+            *self.generation,
+            |trace| telemetry.record(trace),
+        );
+        Ok(FrameEmit::Continue)
+    }
+
+    fn decode_video_frames(
+        &mut self,
+        packet: &Packet,
+        timing: PacketTiming,
+        source: SourceId,
+    ) -> Result<DecodedFrames, TaskError> {
+        let source_id = source;
+        let source_label = match source_id {
+            SourceId::Live => "live",
+            SourceId::Offline => "offline",
+        };
+        let decode_errors_before = self.video_tracker.total_errors();
+        let mut frames = Vec::new();
+        let mut decode_timing = DecodeTiming::default();
+        let action = decode_packet_timed(
+            &mut self.resources.source.video_decoder,
+            packet,
+            source_id,
+            *self.generation,
+            self.video_tracker,
+            &mut frames,
+            &mut decode_timing,
+            &mut trace::monotonic_ns,
+        );
+        let stamps = DecodeStamps {
+            enter_ns: decode_timing.decode_enter_ns(),
+            exit_ns: decode_timing.decode_exit_ns(),
+            wait_ns: decode_timing.wait_ns(),
+        };
+        let decode_errors = self
+            .video_tracker
+            .total_errors()
+            .saturating_sub(decode_errors_before);
+        for _ in 0..decode_errors {
+            self.resources
+                .metrics
+                .inc_video_frames_dropped("decode", "decode-error");
+            let mut failed = trace_base(
+                timing,
+                MEDIA_VIDEO,
+                trace_source_id(source),
+                *self.generation,
+                packet,
+            );
+            failed
+                .stage_mut(STAGE_DECODE)
+                .mark(stamps.enter_ns, stamps.exit_ns);
+            failed.stages[STAGE_DECODE].wait_ns = stamps.wait_ns;
+            failed.mark_drop(STAGE_DECODE, DROP_DECODE_ERROR);
+            self.resources.telemetry.record(failed);
+        }
+        if action == DecodeAction::Restart {
+            self.resources.metrics.inc_video_decode_errors(source_label);
+            return Err(restartable(RestartableError::DecodeDied(
+                "decode error window exceeded".to_owned(),
+            )));
+        }
+        for _ in &frames {
+            self.resources
+                .metrics
+                .inc_video_frames_decoded(source_label);
+        }
+        Ok(DecodedFrames { frames, stamps })
+    }
+
+    fn push_frame_to_filter(
+        &mut self,
+        mut frame: VideoFrame,
+        packet: &Packet,
+        timing: PacketTiming,
+        source: SourceId,
+        stamps: &DecodeStamps,
+        filter_enter_ns: u64,
+        filter_gpu_start: Option<u64>,
+    ) -> Result<(), TaskError> {
+        self.resources
+            .source
+            .video_filter
+            .push_frame(frame.frame_mut())
+            .map_err(|error| {
+                self.resources
+                    .metrics
+                    .inc_video_frames_dropped("filter", "filter-error");
+                let mut failed = trace_base(
+                    timing,
+                    MEDIA_VIDEO,
+                    trace_source_id(source),
+                    *self.generation,
+                    packet,
+                );
+                stamp_decode_filter(&mut failed, stamps, filter_enter_ns, filter_gpu_start);
+                failed.mark_drop(STAGE_FILTER, DROP_FILTER_ERROR);
+                self.resources.telemetry.record(failed);
+                restartable(RestartableError::DecodeDied(error.description()))
+            })
+    }
+
+    fn process_filtered_frame(
+        &mut self,
+        mut filtered: Frame,
+        packet: &Packet,
+        timing: PacketTiming,
+        source: SourceId,
+        stamps: &DecodeStamps,
+        filter_enter_ns: u64,
+        filter_gpu_start: Option<u64>,
+    ) -> Result<FrameFlow, TaskError> {
+        let input = rescale(filtered.pts(), *self.video_sink_tb, OUTPUT_90K).unwrap_or(0);
+        let output = self.rebaser.rebase_video(input);
+        *self.last_video_output = output;
+        let frame_is_key = filtered.is_key() || *self.force_idr;
+        let gate = self
+            .timer
+            .before_submit(self.timer.media_pts(output), frame_is_key);
+        if gate == VideoGate::StopBeforeSubmit {
+            let mut failed = trace_base(
+                timing,
+                MEDIA_VIDEO,
+                trace_source_id(source),
+                *self.generation,
+                packet,
+            );
+            stamp_decode_filter(&mut failed, stamps, filter_enter_ns, filter_gpu_start);
+            failed.mark_drop(STAGE_ENCODE, DROP_BOUNDARY);
+            self.resources.telemetry.record(failed);
+            return Ok(FrameFlow::Stop);
+        }
+        let boundary = if gate == VideoGate::SubmitBoundary {
+            DrainBoundary::StopAtNextKeyframe
+        } else {
+            DrainBoundary::None
+        };
+        let mut frame_trace = trace_base(
+            timing,
+            MEDIA_VIDEO,
+            trace_source_id(source),
+            *self.generation,
+            packet,
+        );
+        stamp_decode_filter(&mut frame_trace, stamps, filter_enter_ns, filter_gpu_start);
+        frame_trace.stages[STAGE_FILTER].gpu_end_event = self.record_gpu_event_or_zero();
+        if self.pace_video(output) {
+            return Ok(FrameFlow::Stop);
+        }
+        let pts = rescale(output, OUTPUT_90K, VIDEO_ENCODER_TIME_BASE).unwrap_or(output);
+        filtered.set_pts(pts);
+        if *self.force_idr {
+            self.resources.metrics.inc_force_idr("reconnect");
+        }
+        apply_forced_idr(&mut filtered, self.force_idr);
+        let encode_enter_ns = trace::monotonic_ns();
+        let encode_gpu_start = self.record_gpu_event();
+        self.resources
+            .video_encoder
+            .send_frame(Some(&filtered))
+            .map_err(|error| {
+                restartable(RestartableError::EncodeDied(error.description()))
+            })?;
+        let encode_submit_exit_ns = trace::monotonic_ns();
+        self.resources.metrics.inc_video_frames_encoded();
+        frame_trace
+            .stage_mut(STAGE_ENCODE)
+            .mark(encode_enter_ns, encode_submit_exit_ns);
+        frame_trace.stages[STAGE_ENCODE].gpu_start_event = encode_gpu_start.unwrap_or(0);
+        frame_trace.stages[STAGE_ENCODE].gpu_end_event = self.record_gpu_event_or_zero();
+        self.resources.stash_pending_encode(pts, frame_trace);
+        if self.drain_video_encoder(boundary, source)? {
+            self.timer.note_boundary();
+            return Ok(FrameFlow::Stop);
+        }
+        Ok(FrameFlow::Continue)
+    }
+
+    fn pace_video(&mut self, output: i64) -> bool {
+        match self.pacer.pace(output, self.cancelled) {
+            PaceResult::Cancelled { .. } => return true,
+            PaceResult::Behind { lag, warned: true } => log::warn!(
+                target: "media",
+                "offline pacing is behind real time by {} ms; not sleeping",
+                lag.as_millis()
+            ),
+            PaceResult::Reanchored { requested } => log::warn!(
+                target: "media",
+                "offline pacing re-anchored: a {} ms wait exceeded the sanity bound",
+                requested.as_millis()
+            ),
+            PaceResult::NotPaced
+            | PaceResult::OnTime
+            | PaceResult::Anchored
+            | PaceResult::Slept(_)
+            | PaceResult::Behind { warned: false, .. } => {}
+        }
+        false
+    }
+
+    fn drain_video_encoder(
+        &mut self,
+        boundary: DrainBoundary,
+        source: SourceId,
+    ) -> Result<bool, TaskError> {
+        let before = self.resources.video_encoder.video_ledger_counters();
+        let outcome = drain_encoded_limited(
+            &mut self.resources.video_encoder,
+            self.mux,
+            PacketTimestamps::video(),
+            usize::MAX,
+            boundary,
+            &mut *self.packet_spans,
+        )?;
+        let telemetry = &self.resources.telemetry;
+        attribute_packet_spans_split(
+            self.packet_spans.as_slice(),
+            &mut self.resources.pending_encode,
+            None,
+            trace_source_id(source),
+            *self.generation,
+            |trace| telemetry.record(trace),
+        );
+        let after = self.resources.video_encoder.video_ledger_counters();
+        let ledger_dropped = (after
+            .dropped_empty
+            .saturating_sub(before.dropped_empty)
+            + after
+                .dropped_duplicate
+                .saturating_sub(before.dropped_duplicate)
+            + after
+                .dropped_stale
+                .saturating_sub(before.dropped_stale)
+            + after.expired.saturating_sub(before.expired)) as u64;
+        if ledger_dropped > 0 {
+            self.resources.metrics.add_video_frames_dropped(
+                "encoder",
+                "ledger",
+                ledger_dropped,
+            );
+        }
+        if outcome.request_idr {
+            self.resources.metrics.inc_drop_windows();
+            *self.force_idr = true;
+        }
+        Ok(outcome.boundary_keyframe)
+    }
+
+    pub(super) fn process_video(
+        &mut self,
+        packet: &Packet,
+        timing: PacketTiming,
+        source: SourceId,
+    ) -> Result<(), TaskError> {
+        let DecodedFrames { frames, stamps } = self.decode_video_frames(packet, timing, source)?;
+        for frame in frames {
+            let filter_enter_ns = trace::monotonic_ns();
+            let filter_gpu_start = self.record_gpu_event();
+            self.push_frame_to_filter(
+                frame,
+                packet,
+                timing,
+                source,
+                &stamps,
+                filter_enter_ns,
+                filter_gpu_start,
+            )?;
+            loop {
+                match self.resources.source.video_filter.pull_frame() {
+                    Ok(Some(filtered)) => {
+                        match self.process_filtered_frame(
+                            filtered,
+                            packet,
+                            timing,
+                            source,
+                            &stamps,
+                            filter_enter_ns,
+                            filter_gpu_start,
+                        )? {
+                            FrameFlow::Continue => {}
+                            FrameFlow::Stop => return Ok(()),
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        self.resources
+                            .metrics
+                            .inc_video_frames_dropped("filter", "filter-error");
+                        return Err(restartable(RestartableError::DecodeDied(
+                            error.description(),
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

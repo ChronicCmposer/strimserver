@@ -1,57 +1,21 @@
-//! App-authoritative video packet identity (D92).
-//!
-//! The video encoder's reported packet PTS is not trustworthy: the pinned
-//! NVENC can return an extra/empty/mis-stamped packet with return code 0 (D89
-//! `pts 0 < dts 32`, D92 `generated video dts 0 does not increase over 709`).
-//! The pipeline therefore owns the authoritative display-order identity of
-//! every frame it submits and only forwards a packet whose PTS is currently
-//! outstanding.
-//!
-//! Lifecycle: one ledger lives next to the encoder's [`VideoDtsGen`] and is
-//! reset only by the run-start function (a fresh `OutputRebaser` clock).  It
-//! must **not** be reset at an in-run epoch boundary, because the rebased input
-//! timeline is continuous there (D91).
-//!
-//! Memory bound: outstanding PTS entries are expired once they fall more than
-//! [`DEFAULT_HORIZON_FRAMES`] behind the newest accepted PTS.  That comfortably
-//! covers NVENC's 64 output surfaces plus its reorder depth, so a genuinely
-//! delayed packet is still accepted, while a lost/mis-stamped picture cannot
-//! pin memory forever.
-//!
-//! [`VideoDtsGen`]: crate::media::dts_gen::VideoDtsGen
-
 use std::collections::{BTreeSet, VecDeque};
 
-/// libav's `AV_NOPTS_VALUE`.
 const AV_NOPTS_VALUE: i64 = i64::MIN;
 
-/// Outstanding entries older than this many frames behind the newest accepted
-/// PTS are expired.
 pub const DEFAULT_HORIZON_FRAMES: i64 = 256;
 
-/// More than this many unknown non-empty drops inside
-/// [`DESYNC_ACCEPT_WINDOW`] accepted packets means the encoder's timestamp
-/// mapping has desynchronised; the caller must restart instead of streaming
-/// garbage.
 pub const DESYNC_DROP_LIMIT: usize = 8;
 
-/// Sliding window (in accepted packets) for [`DESYNC_DROP_LIMIT`].
 pub const DESYNC_ACCEPT_WINDOW: u64 = 600;
 
-/// Why a video packet was not written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropReason {
-    /// The encoder returned a zero-sized packet.
     Empty,
-    /// The PTS was already accepted and written in this run.
     Duplicate,
-    /// The PTS was never submitted in this run, was already emitted/expired,
-    /// or is `AV_NOPTS_VALUE`.
     StaleOrUnknown,
 }
 
 impl DropReason {
-    /// Stable label for the one-shot diagnostic log.
     pub fn label(self) -> &'static str {
         match self {
             Self::Empty => "empty",
@@ -60,21 +24,17 @@ impl DropReason {
         }
     }
 
-    /// Whether the drop may have been a reference picture and therefore needs
-    /// an IDR on the next submitted frame.
     pub fn is_non_empty(self) -> bool {
         !matches!(self, Self::Empty)
     }
 }
 
-/// The ledger's decision for one encoded video packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerDecision {
     Accept,
     Drop(DropReason),
 }
 
-/// Cumulative ledger counters, logged when the pipeline stops.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VideoLedgerCounters {
     pub submitted: u64,
@@ -85,7 +45,6 @@ pub struct VideoLedgerCounters {
     pub expired: u64,
 }
 
-/// A violation of the pre-mux video timestamp invariant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DtsViolation {
     pub dts: i64,
@@ -93,20 +52,15 @@ pub struct DtsViolation {
     pub previous_dts: Option<i64>,
 }
 
-/// Authoritative submitted/outstanding/accepted PTS ledger for video packets.
 #[derive(Debug)]
 pub struct VideoPacketLedger {
     horizon: i64,
-    /// PTS submitted but not yet accepted.
     outstanding: BTreeSet<i64>,
-    /// Recently accepted PTS, retained only long enough to classify a
-    /// duplicate that arrives soon after the original (bounded by `horizon`).
     emitted: BTreeSet<i64>,
     newest_accepted: Option<i64>,
     last_written_dts: Option<i64>,
     counters: VideoLedgerCounters,
     drop_log_emitted: bool,
-    /// Accepted-counter values at which recent unknown non-empty drops arrived.
     recent_unknown_drop_accept_counts: VecDeque<u64>,
 }
 
@@ -121,7 +75,6 @@ impl VideoPacketLedger {
         Self::with_horizon(DEFAULT_HORIZON_FRAMES)
     }
 
-    /// Construct with an explicit expiry horizon (tests use small values).
     pub fn with_horizon(horizon: i64) -> Self {
         Self {
             horizon: horizon.max(0),
@@ -135,8 +88,6 @@ impl VideoPacketLedger {
         }
     }
 
-    /// Record a frame PTS at submission time.  `AV_NOPTS_VALUE` is ignored,
-    /// matching the DTS generator's contract.
     pub fn submit(&mut self, pts: i64) {
         if pts == AV_NOPTS_VALUE {
             return;
@@ -145,11 +96,6 @@ impl VideoPacketLedger {
         self.outstanding.insert(pts);
     }
 
-    /// Classify one encoder packet.  An accepted PTS leaves the outstanding
-    /// set, so a later duplicate is reported as [`DropReason::Duplicate`].
-    ///
-    /// `is_key` is accepted for the diagnostic contract; identity depends only
-    /// on the PTS and size.
     pub fn classify(&mut self, pts: i64, size: usize, _is_key: bool) -> LedgerDecision {
         if size == 0 {
             self.counters.dropped_empty += 1;
@@ -171,7 +117,6 @@ impl VideoPacketLedger {
         LedgerDecision::Drop(DropReason::StaleOrUnknown)
     }
 
-    /// Expire outstanding and emitted PTS entries older than the horizon.
     fn expire(&mut self, newest: i64) {
         let cutoff = newest.saturating_sub(self.horizon);
         let expired: Vec<i64> = self.outstanding.range(..cutoff).copied().collect();
@@ -196,10 +141,6 @@ impl VideoPacketLedger {
         }
     }
 
-    /// Check the pre-mux invariant and, on success, remember the written DTS.
-    ///
-    /// Every accepted video packet must satisfy `dts <= pts` and strictly
-    /// increase over the previous written video DTS.  No clamping.
     pub fn accept_written_dts(&mut self, dts: i64, pts: i64) -> Result<(), DtsViolation> {
         let violation = if dts > pts {
             Some(DtsViolation {
@@ -223,8 +164,6 @@ impl VideoPacketLedger {
         Ok(())
     }
 
-    /// Count an unknown non-empty drop and report whether the encoder's
-    /// timestamp mapping has crossed the desync bound.
     pub fn note_unknown_nonempty_drop(&mut self) -> bool {
         self.recent_unknown_drop_accept_counts
             .push_back(self.counters.accepted);
@@ -239,8 +178,6 @@ impl VideoPacketLedger {
         self.recent_unknown_drop_accept_counts.len() > DESYNC_DROP_LIMIT
     }
 
-    /// Take the one-shot permission to log the first drop.  Subsequent drops
-    /// are only counted.
     pub fn take_drop_log_permit(&mut self) -> bool {
         if self.drop_log_emitted {
             return false;
@@ -267,8 +204,6 @@ impl VideoPacketLedger {
         self.last_written_dts
     }
 
-    /// Drop the recorded timeline and counters.  Called only by the run-start
-    /// function, together with the DTS generator reset.
     pub fn reset(&mut self) {
         self.outstanding.clear();
         self.emitted.clear();
@@ -303,7 +238,6 @@ mod tests {
             LedgerDecision::Drop(DropReason::Empty)
         );
         assert_eq!(ledger.counters().dropped_empty, 1);
-        // The empty packet did not consume the outstanding submission.
         assert_eq!(ledger.outstanding_len(), 1);
         assert_eq!(ledger.classify(10, 100, true), LedgerDecision::Accept);
     }
@@ -317,7 +251,6 @@ mod tests {
             LedgerDecision::Drop(DropReason::StaleOrUnknown)
         );
         assert_eq!(ledger.counters().dropped_stale, 1);
-        // The bogus packet did not consume the real outstanding submission.
         assert_eq!(ledger.outstanding_len(), 1);
     }
 
@@ -349,13 +282,10 @@ mod tests {
         ledger.submit(100);
         assert_eq!(ledger.classify(100, 100, true), LedgerDecision::Accept);
         ledger.reset();
-        // A packet from the previous run is neither outstanding nor recently
-        // emitted after the reset.
         assert_eq!(
             ledger.classify(100, 100, false),
             LedgerDecision::Drop(DropReason::StaleOrUnknown)
         );
-        // A packet the new run submits is accepted.
         ledger.submit(0);
         assert_eq!(ledger.classify(0, 100, true), LedgerDecision::Accept);
     }
@@ -364,8 +294,6 @@ mod tests {
     fn expires_outstanding_entries_beyond_the_horizon() {
         let mut ledger = VideoPacketLedger::with_horizon(4);
         ledger.submit(0);
-        // Accept a far-ahead PTS; the old outstanding entry is now stale and
-        // must be expired rather than retained forever.
         ledger.submit(100);
         assert_eq!(ledger.classify(100, 100, true), LedgerDecision::Accept);
         assert_eq!(ledger.outstanding_len(), 0);
@@ -382,11 +310,8 @@ mod tests {
         for _ in 0..DESYNC_DROP_LIMIT {
             assert!(!ledger.note_unknown_nonempty_drop());
         }
-        // The next one crosses the bound.
         assert!(ledger.note_unknown_nonempty_drop());
 
-        // Once enough real packets are accepted, the old unknown drops fall
-        // out of the sliding window.
         ledger.reset();
         ledger.submit(0);
         assert_eq!(ledger.classify(0, 100, false), LedgerDecision::Accept);
@@ -398,7 +323,6 @@ mod tests {
             ledger.submit(pts);
             assert_eq!(ledger.classify(pts, 100, false), LedgerDecision::Accept);
         }
-        // The nine old drops now sit outside the last 600 accepted packets.
         assert!(!ledger.note_unknown_nonempty_drop());
     }
 

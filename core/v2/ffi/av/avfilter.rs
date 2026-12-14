@@ -1,8 +1,3 @@
-//! `libavfilter` extern surface plus the filter-device shims.
-//!
-//! GPU binding goes through `av_shim.c`: Rust never reads
-//! `AVFilterContext.hw_device_ctx` or `AVFilterGraph` layout.
-
 use core::ffi::{c_char, c_int, c_uint, c_void};
 
 use super::abi::{
@@ -67,8 +62,6 @@ unsafe extern "C" {
     pub fn av_buffersink_set_frame_size(ctx: *mut AVFilterContext, frame_size: c_uint);
     pub fn av_buffersink_get_hw_frames_ctx(ctx: *const AVFilterContext) -> *mut AVBufferRef;
 
-    // Layout-confined filter device binding.  Buffer setters take a borrowed
-    // reference and add their own; NULL clears.
     pub fn strim_filtergraph_set_filter_hw_device(
         graph: *mut AVFilterGraph,
         ref_: *mut AVBufferRef,

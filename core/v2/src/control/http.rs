@@ -1,14 +1,3 @@
-//! Minimal HTTP/1.1 request reader and response writer (design §6.1).
-//!
-//! One request per connection, `Connection: close`, except the `/subscribe`
-//! upgrade which is handed to [`super::ws`]. Header parsing is `httparse`;
-//! bodies are read with a 1 MiB cap and no chunked transfer support. Every
-//! response carries the two build headers.
-//!
-//! Header/URI overflow is not conflated (R28): a request target that alone
-//! cannot fit the 32 KiB header buffer is 414; any other header overflow is
-//! 431.
-
 use std::io::{self, Write};
 use std::net::TcpStream;
 
@@ -16,14 +5,11 @@ use crate::control::auth;
 use crate::control::routes::Route;
 use crate::control::ControlContext;
 
-/// 32 KiB header buffer ceiling (design §6.1).
 pub const MAX_HEADER_BYTES: usize = 32 * 1024;
-/// 1 MiB request body ceiling (design §6.1).
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 const HEADER_COUNT: usize = 64;
 
-/// Why a request could not be read. Each variant maps to one status code.
 #[derive(Debug)]
 pub enum RequestError {
     Io(io::Error),
@@ -63,22 +49,14 @@ impl From<io::Error> for RequestError {
     }
 }
 
-/// A parsed request plus any bytes read past the body (WS early frames).
 #[derive(Debug)]
 pub struct ParsedRequest {
     pub request: Request,
-    /// Bytes after the request body (e.g. WebSocket frames coalesced with the
-    /// upgrade request).
     pub leftover: Vec<u8>,
-    /// The exact request bytes (headers + body) consumed from the socket. The
-    /// WebSocket handshake must replay these because `tungstenite` parses the
-    /// HTTP upgrade itself.
     pub replay: Vec<u8>,
 }
 
 impl ParsedRequest {
-    /// Request bytes plus any coalesced trailing bytes, ready to replay into a
-    /// downstream WebSocket handshake.
     pub fn replay_bytes(&self) -> Vec<u8> {
         let mut bytes = self.replay.clone();
         bytes.extend_from_slice(&self.leftover);
@@ -99,12 +77,10 @@ impl Request {
         &self.method
     }
 
-    /// The raw request target, including any `?query`.
     pub fn target(&self) -> &str {
         &self.target
     }
 
-    /// The path portion of the target (no query).
     pub fn path(&self) -> &str {
         match self.target.split_once('?') {
             Some((path, _)) => path,
@@ -166,17 +142,10 @@ fn parse_header(buffer: &[u8]) -> HeaderParse {
         }
         Ok(httparse::Status::Partial) => HeaderParse::Partial,
         Err(httparse::Error::TooManyHeaders) => HeaderParse::TooManyHeaders,
-        // A non-retryable syntax error is a 400, not a request that will ever
-        // complete (MIN-08).
         Err(_) => HeaderParse::Malformed,
     }
 }
 
-/// Incrementally parse a buffered request without blocking.
-///
-/// Returns `Ok(None)` when more bytes are needed, `Ok(Some(request))` once the
-/// headers and the declared body are complete, or a mapped error. The caller
-/// owns the read buffer and `MAX_HEADER_BYTES`/`MAX_BODY_BYTES` caps.
 pub fn parse_buffered(buffer: &[u8]) -> Result<Option<ParsedRequest>, RequestError> {
     let (method, target, headers, header_len) = match parse_header(buffer) {
         HeaderParse::Complete {
@@ -193,18 +162,12 @@ pub fn parse_buffered(buffer: &[u8]) -> Result<Option<ParsedRequest>, RequestErr
         HeaderParse::TooManyHeaders => return Err(RequestError::TooLargeHeaders),
         HeaderParse::Malformed => return Err(RequestError::Malformed),
         HeaderParse::Partial => {
-            // A partial request that already fills the header buffer can never
-            // complete: classify it as 414/431 here instead of letting the
-            // caller's header+body cap turn it into a misleading 413.
             if buffer.len() >= MAX_HEADER_BYTES {
                 return Err(classify_header_overflow(buffer));
             }
             return Ok(None);
         }
     };
-    // Reject chunked framing before consulting `Content-Length`: a chunked
-    // request with a large/valid-looking length must be 400 (unsupported),
-    // not a misleading 413.
     if headers.iter().any(|(name, value)| {
         name.eq_ignore_ascii_case("transfer-encoding")
             && value.to_ascii_lowercase().contains("chunked")
@@ -232,9 +195,6 @@ pub fn parse_buffered(buffer: &[u8]) -> Result<Option<ParsedRequest>, RequestErr
 }
 
 fn content_length(headers: &[(String, String)]) -> Result<usize, RequestError> {
-    // Duplicate `Content-Length` headers make framing depend on header order
-    // (request-smuggling shape); reject any ambiguity instead of using the
-    // first value.
     let mut values = headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
@@ -255,7 +215,6 @@ fn content_length(headers: &[(String, String)]) -> Result<usize, RequestError> {
     Ok(length)
 }
 
-/// If the header buffer filled without completing, decide 414 vs 431.
 fn classify_header_overflow(buffer: &[u8]) -> RequestError {
     let first_line_end = buffer
         .iter()
@@ -268,7 +227,6 @@ fn classify_header_overflow(buffer: &[u8]) -> RequestError {
     }
 }
 
-/// The reason phrase for the statuses this server emits.
 pub fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
@@ -286,7 +244,6 @@ pub fn reason(status: u16) -> &'static str {
     }
 }
 
-/// Build one complete response with the build headers and `Connection: close`.
 pub fn build_response(
     context: &ControlContext,
     status: u16,
@@ -326,9 +283,6 @@ pub fn build_response(
     bytes
 }
 
-/// Build a close-delimited `text/event-stream` response head.  There is no
-/// `Content-Length`; the connection stays open until the client goes away or
-/// the server shuts down.
 pub fn build_stream_head(context: &ControlContext) -> Vec<u8> {
     let mut head = String::with_capacity(256);
     head.push_str("HTTP/1.1 200 OK\r\n");
@@ -345,7 +299,6 @@ pub fn build_stream_head(context: &ControlContext) -> Vec<u8> {
     head.into_bytes()
 }
 
-/// Write one complete response with the build headers and `Connection: close`.
 pub fn write_response(
     stream: &mut TcpStream,
     context: &ControlContext,
@@ -359,8 +312,6 @@ pub fn write_response(
     stream.flush()
 }
 
-/// Authentication result for the route; `/subscribe` may carry a negotiated
-/// subprotocol to echo in the 101 response.
 pub(crate) enum AuthOutcome {
     Allowed {
         selected_subprotocol: Option<String>,

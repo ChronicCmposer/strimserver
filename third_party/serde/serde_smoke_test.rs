@@ -1,8 +1,3 @@
-// Smoke test: proves the vendored serde derive macro and both Rust rlibs build
-// and link together. A small struct derives Serialize/Deserialize, round-trips
-// through serde_json::to_string/from_str, and compares equal. This is the
-// end-to-end check that the skipped build scripts (private.rs overlay +
-// include! patches) reproduce enough of the crate to derive and serialize.
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]

@@ -1,14 +1,3 @@
-//! Authoritative control state and the `/status` wire snapshot.
-//!
-//! The control thread is the only writer of [`ControllerState`] (design §4.1).
-//! HTTP/WS readers consume a published [`StatusSnapshot`] from an
-//! `Arc<RwLock<StatusSnapshot>>`; they never touch the live state or timer.
-//!
-//! The JSON shape is frozen by design §3.2 and Appendix B: `paths`, `stages`,
-//! `timer`, plus the additive `single_stage_egress` counters and a top-level
-//! `health` object. `timer.remainingSec` is computed by the control thread
-//! from the shared media clock and stored in the snapshot (R6).
-
 use std::time::Duration;
 
 use serde::Serialize;
@@ -16,7 +5,6 @@ use serde::Serialize;
 use super::timer::{TimerError, TimerModel, TimerSnapshot, TimerState};
 use crate::media::timer_clock::{AnchorPolicy, MediaTimerClock};
 
-/// `PathStatus` domain (design §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PathStatus {
@@ -25,7 +13,6 @@ pub enum PathStatus {
     NotReady,
 }
 
-/// Serialized stage state; the `NoTarget` sentinel is never serialized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StageState {
@@ -33,14 +20,11 @@ pub enum StageState {
     Stopped,
 }
 
-// D4: `crate::health` is the single health model. The control layer re-exports
-// those types so the `/status.health` projection cannot drift from `/healthz`.
 pub use crate::health::{
     ControlHealth, GpuHealth, HealthReason, HealthSnapshot, HealthStatus, SrtHealth,
     SupervisorHealth,
 };
 
-/// `paths` object (design §3.2, Appendix B).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PathsStatus {
     pub ingress0: PathStatus,
@@ -56,15 +40,12 @@ impl Default for PathsStatus {
     }
 }
 
-/// A listener-owned path-readiness update published to the control thread
-/// over its own channel (MAJ-04). `/event` never produces one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PathEvent {
     pub ingress0: Option<PathStatus>,
     pub normalized: Option<PathStatus>,
 }
 
-/// A legacy `{desired,actual}` stage pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct StageStatus {
     pub desired: StageState,
@@ -93,7 +74,6 @@ fn stage_state(running: bool) -> StageState {
     }
 }
 
-/// `stages.single_stage_egress` plus the additive-only v2 fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EgressStageStatus {
     pub desired: StageState,
@@ -110,7 +90,6 @@ pub struct EgressStageStatus {
     pub reconnect_count: i64,
 }
 
-/// `stages` object (design §3.2, Appendix B).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StagesStatus {
     pub mediamtx: StageStatus,
@@ -119,7 +98,6 @@ pub struct StagesStatus {
     pub single_stage_egress: EgressStageStatus,
 }
 
-/// The value published to `Arc<RwLock<StatusSnapshot>>` and WS subscribers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatusSnapshot {
     pub paths: PathsStatus,
@@ -128,10 +106,6 @@ pub struct StatusSnapshot {
     pub health: HealthSnapshot,
 }
 
-/// The single-writer control core state.
-///
-/// Not `Sync` by design: exactly one `control` thread owns it and publishes
-/// immutable [`StatusSnapshot`] values for readers.
 #[derive(Debug, Clone)]
 pub struct ControllerState {
     paths: PathsStatus,
@@ -148,17 +122,10 @@ pub struct ControllerState {
 }
 
 impl ControllerState {
-    /// Create with the seeded timer default (`STREAM_TARGET_DURATION`) and the
-    /// v1 startup path values (`unknown`/`unknown`).
-    ///
-    /// Tests and standalone users get a private media clock. The production
-    /// wiring calls [`Self::with_timer_clock`] with the clock shared with the
-    /// media thread.
     pub fn new(default_target: Duration) -> Self {
         Self::with_timer_clock(default_target, MediaTimerClock::new())
     }
 
-    /// Create bound to the media thread's shared timer clock.
     pub fn with_timer_clock(default_target: Duration, clock: MediaTimerClock) -> Self {
         Self {
             paths: PathsStatus::default(),
@@ -179,9 +146,6 @@ impl ControllerState {
         &self.clock
     }
 
-    /// Publish the timer program for the current model state with a new
-    /// generation. `rearmed_while_running` selects the next-keyframe anchor for
-    /// a re-arm of a live countdown.
     fn publish_timer_program(&mut self, rearmed_while_running: bool) {
         self.timer.generation = self.timer.generation.wrapping_add(1);
         let generation = self.timer.generation;
@@ -225,34 +189,24 @@ impl ControllerState {
         self.egress_actual
     }
 
-    /// Adopt the supervisor's authoritative desired-egress bit.
-    ///
-    /// This is the reconciliation seam for terminal supervisor states: when the
-    /// supervisor stops wanting egress (fatal, exhaustion, spawn failure),
-    /// `/status` must not keep projecting the stale local intent.
     pub fn set_egress_desired(&mut self, desired: bool) {
         self.egress_desired = desired;
     }
 
-    /// Terminal stop: desired becomes stopped and the timer is settled.
     pub fn reconcile_terminal_stopped(&mut self) {
         self.egress_desired = false;
         self.timer.stop();
         self.publish_timer_program(false);
     }
 
-    /// Publisher/validation event for `paths.ingress0` (design §3.2, §3.10).
     pub fn set_ingress0(&mut self, status: PathStatus) {
         self.paths.ingress0 = status;
     }
 
-    /// `paths.normalized` is always `unknown` in v2.0, but the setter exists
-    /// for completeness and tests.
     pub fn set_normalized(&mut self, status: PathStatus) {
         self.paths.normalized = status;
     }
 
-    /// Apply `timer.arm` (design §3.3, Appendix C).
     pub fn arm_timer(&mut self, duration_secs: i64) -> Result<(), TimerError> {
         let was_running = self.timer.state == TimerState::Running;
         self.timer.arm(duration_secs, self.egress_actual)?;
@@ -260,14 +214,11 @@ impl ControllerState {
         Ok(())
     }
 
-    /// Apply `timer.clear` (design §3.3, Appendix C).
     pub fn clear_timer(&mut self) {
         self.timer.clear();
         self.publish_timer_program(false);
     }
 
-    /// Apply `egress.start`: arm/validate first, then desired running
-    /// (design §3.3). The timer transition is not applied if validation fails.
     pub fn start_egress(&mut self, duration_secs: Option<i64>) -> Result<(), TimerError> {
         let was_running = self.timer.state == TimerState::Running;
         self.timer.start(duration_secs, self.egress_actual)?;
@@ -276,18 +227,12 @@ impl ControllerState {
         Ok(())
     }
 
-    /// Apply `egress.stop`: desired stopped plus `clearTimer` semantics
-    /// (design §3.3, Appendix C).
     pub fn stop_egress(&mut self) {
         self.egress_desired = false;
         self.timer.stop();
         self.publish_timer_program(false);
     }
 
-    /// Fold `onActual(actual=running)` into the timer and stage state.
-    ///
-    /// A transition into `running` is a fresh media-time start, so it publishes
-    /// a `FirstFrame` program generation.
     pub fn set_egress_actual_running(&mut self) {
         let was_running = self.timer.state == TimerState::Running;
         self.egress_actual = true;
@@ -297,7 +242,6 @@ impl ControllerState {
         }
     }
 
-    /// Fold `onActual(actual=stopped)` into the timer and stage state.
     pub fn set_egress_actual_stopped(&mut self) {
         self.egress_actual = false;
         let changed = self.timer.on_actual_stopped();
@@ -306,7 +250,6 @@ impl ControllerState {
         }
     }
 
-    /// Set actual directly (convenience for `ActualState` folding).
     pub fn set_egress_actual(&mut self, running: bool) {
         if running {
             self.set_egress_actual_running();
@@ -315,12 +258,6 @@ impl ControllerState {
         }
     }
 
-    /// Commit a media-time expiry delivered by the terminal supervisor event.
-    ///
-    /// Only the media thread decides *when* the timer expires; control merely
-    /// reflects it. A stale generation is ignored: after a re-arm the newer
-    /// timer stays `Running` with actual egress stopped (a paused countdown)
-    /// until the next explicit start, matching Q4a pause semantics.
     pub fn expire(&mut self, generation: u64) -> bool {
         let expired = self.timer.expire(generation);
         if expired {
@@ -330,10 +267,6 @@ impl ControllerState {
         expired
     }
 
-    /// Fold a restartable task failure into the additive status counters.
-    ///
-    /// `lastError` is observable through `/status`, so it is redacted at the
-    /// writer: callers may pass the rendered task error verbatim.
     pub fn record_restart(&mut self, last_error: Option<String>, last_exit: Option<String>) {
         self.restart_count = self.restart_count.saturating_add(1);
         self.last_error = redact_last_error(last_error);
@@ -364,8 +297,6 @@ impl ControllerState {
         self.reconnect_count = self.reconnect_count.saturating_add(1);
     }
 
-    /// Materialize an immutable snapshot. The timer's `remainingSec` is
-    /// computed here from the shared media clock and stored.
     pub fn snapshot(&self) -> StatusSnapshot {
         StatusSnapshot {
             paths: self.paths.clone(),
@@ -390,21 +321,14 @@ impl ControllerState {
 
 }
 
-/// Redact a `lastError` value at the writer through the shared log redactor.
-///
-/// `redact_error` scrubs installed secrets and the rtmp user/path component, so
-/// no observer of `/status` can receive a raw credential even when a caller
-/// forgot to pre-redact. `None` stays `None`.
 fn redact_last_error(last_error: Option<String>) -> Option<String> {
     last_error.map(|error| crate::logging::redact_error(&error))
 }
 
-/// Convenience: the seeded `armed`/`idle` state after startup (design §3.7).
 pub fn seeded_state(default_target: Duration) -> ControllerState {
     ControllerState::new(default_target)
 }
 
-/// Seed a controller bound to the media thread's shared timer clock.
 pub fn seeded_state_with_clock(
     default_target: Duration,
     clock: MediaTimerClock,
@@ -416,8 +340,6 @@ pub fn seeded_state_with_clock(
 mod tests {
     use super::*;
 
-    /// A uniquely tagged secret so this module's global redactor mutation
-    /// cannot collide with another test's assertions.
     const CANARY_SECRET: &str = "w7-redaction-bridge-canary";
 
     fn last_error(state: &ControllerState) -> Option<String> {
@@ -427,8 +349,6 @@ mod tests {
     #[test]
     fn record_restart_redacts_rtmp_credentials_at_the_writer() {
         let mut state = ControllerState::new(Duration::from_secs(3_600));
-        // The production bridge forwards the rendered task error verbatim; the
-        // writer, not the caller, must scrub the rtmp userinfo and stream path.
         state.record_restart(
             Some(
                 "rtmp://publisher:hunter2@ingest.example.test/live/stream-key failed"

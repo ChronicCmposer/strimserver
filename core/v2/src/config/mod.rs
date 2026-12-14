@@ -1,23 +1,3 @@
-//! v2 configuration: env-file loading, typed parsing, and collected validation.
-//!
-//! Contract (`CONTRACT.md` §2): [`Config`] exposes `load_from_env()` and
-//! `validate()`, plus env-example generation. The binding semantics live in
-//! the design §3.8 (env-file), §5.6 (NVENC overrides), §7.1–§7.5 (loading,
-//! precedence, dispositions, new vars, validation, CLI) and §3.7 (timer seed).
-//!
-//! Loading is two-stage so every error can be reported together, matching v1
-//! `LoadConfig` (`core/controller/main.go:147-161`):
-//!
-//! 1. [`load_from_env`] resolves process environment plus the env file (file
-//!    wins), parses every value into [`Config`], runs [`Config::validate`] and
-//!    joins **all** parse and validation errors.
-//! 2. [`Config::from_map`] is the same parse without reading process state, so
-//!    tests can supply a map without mutating the environment.
-//!
-//! Secrets are held as plain `String` but the manual [`Debug`] impl redacts
-//! them; the logging layer (`logging::Redactor`) performs the same redaction at
-//! the output boundary.
-
 pub mod bitrate;
 pub mod duration;
 pub mod envfile;
@@ -37,15 +17,10 @@ pub use bitrate::{parse_bitrate, BitrateError};
 pub use duration::{parse_go_duration, parse_timer_duration, DurationError};
 pub use envfile::{load_env_file, parse_env_file, EnvFileError};
 
-/// Default env-file path when `STRIMSERVER_ENV_FILE` is unset (`design §3.8`).
 pub const DEFAULT_ENV_FILE: &str = "/strimserver.env";
-/// Default SRT passphrase fallback file (`design §7.3`).
 pub const DEFAULT_SRT_PASSPHRASE_FILE: &str = "/run/secrets/srt-passphrase";
-/// Default baked offline clip (`design §7.3`).
 pub const DEFAULT_OFFLINE_FILE: &str = "/video-files/strimserver-offline-2160p60.mp4";
-/// Default egress video bitrate family (`design §5.6`).
 pub const DEFAULT_EGRESS_VIDEO_BITRATE: u64 = 2_500_000;
-/// Default egress audio bitrate (`design §5.6`).
 pub const DEFAULT_EGRESS_AUDIO_BITRATE: u64 = 160_000;
 
 const NVENC_PRESETS: &[&str] = &[
@@ -55,7 +30,6 @@ const NVENC_PRESETS: &[&str] = &[
 const NVENC_TUNES: &[&str] = &["hq", "ll", "ull", "lossless"];
 const NVENC_MULTIPASS: &[&str] = &["disabled", "qres", "fullres"];
 
-/// Ignored-variable warnings are emitted once per present variable.
 const IGNORED_VARS: &[&str] = &[
     "CONTAINERD_SOCKET",
     "CONTAINERD_NAMESPACE",
@@ -78,14 +52,11 @@ const IGNORED_VARS: &[&str] = &[
     "NORMALIZED_MPEGTS_SOCKET",
     "MEDIAMTX_READ_TIMEOUT_DURATION",
     "EGRESS_TIMEOUT_FILE",
-    // Removed controller knobs: the server uses fixed documented bounds, so a
-    // deployment that still sets them must see a warning rather than silence.
     "CONTROLLER_INFLIGHT_TIMEOUT",
     "CONTROLLER_SHUTDOWN_TIMEOUT",
     "WEBSOCKET_WRITE_TIMEOUT",
 ];
 
-/// `NORMALIZED_*` vars are validated for format, then ignored (`design §7.2`).
 const NORMALIZED_BITRATE_VARS: &[&str] = &[
     "NORMALIZED_VIDEO_BITRATE",
     "NORMALIZED_VIDEO_MAXRATE",
@@ -94,7 +65,6 @@ const NORMALIZED_BITRATE_VARS: &[&str] = &[
     "NORMALIZED_AUDIO_BITRATE",
 ];
 
-/// One collected configuration error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
     pub variable: Option<String>,
@@ -128,7 +98,6 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// A joined list of configuration errors, reported together at startup.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigErrors {
     errors: Vec<ConfigError>,
@@ -184,24 +153,16 @@ impl fmt::Display for ConfigErrors {
 
 impl std::error::Error for ConfigErrors {}
 
-/// The complete, parsed v2 configuration.
-///
-/// Field names are the lowercased env-var names, flat so consumers can read a
-/// single value without navigating groups. Secrets are redacted by the manual
-/// `Debug` impl.
 pub struct Config {
-    // --- Control plane ---
     pub controller_http_port: u16,
     pub controller_bind_addr: IpAddr,
     pub controller_auth_token: Option<String>,
     pub controller_reconcile_interval: Duration,
     pub controller_actions_buffer_size: u8,
 
-    // --- Timer seed (§3.7 / §6.4) ---
     pub stream_target_duration: Duration,
     pub stream_target_duration_secs: u64,
 
-    // --- Media / encode ---
     pub ffmpeg_nice: i32,
     pub ffmpeg_log_level: String,
     pub scaled_video_height_pixels: u32,
@@ -211,7 +172,6 @@ pub struct Config {
     pub egress_video_bufsize: u64,
     pub egress_audio_bitrate: u64,
 
-    // --- H.264 NVENC overrides (§5.6) ---
     pub egress_nvenc_preset: String,
     pub egress_nvenc_tune: String,
     pub egress_nvenc_gop: u32,
@@ -221,16 +181,13 @@ pub struct Config {
     pub egress_nvenc_aq_strength: u8,
     pub egress_nvenc_temporal_aq: bool,
 
-    // --- SRT / ingest ---
     pub srt_port: u16,
     pub srt_latency_ms: u32,
     pub srt_publish_passphrase: SecretString,
     pub srt_publish_passphrase_file: PathBuf,
 
-    // --- Pipeline timers ---
     pub rtmp_write_stall_ms: u64,
 
-    // --- Telemetry (always on) ---
     pub telemetry_dir: PathBuf,
     pub telemetry_rotate_seconds: u64,
     pub telemetry_file_max_bytes: u64,
@@ -239,15 +196,12 @@ pub struct Config {
     pub telemetry_buffer_seconds: u64,
     pub telemetry_sse_max_clients: u32,
 
-    // --- Twitch / egress ---
     pub twitch_ingest_server: String,
     pub twitch_stream_key: SecretString,
     pub bandwidth_test: bool,
 
-    // --- Offline source ---
     pub offline_file: PathBuf,
 
-    // --- Loader bookkeeping ---
     pub env_file: PathBuf,
     pub warnings: Vec<String>,
     present: HashSet<String>,
@@ -369,12 +323,10 @@ impl fmt::Debug for Config {
 }
 
 impl Config {
-    /// Load and validate from the process environment plus the env file.
     pub fn load_from_env() -> Result<Config, ConfigErrors> {
         load_from_env()
     }
 
-    /// Parse a supplied environment map without touching process state.
     pub fn from_map(environment: &HashMap<String, String>) -> Result<Config, ConfigErrors> {
         let (config, errors) = parse_map(environment);
         if errors.is_empty() {
@@ -384,7 +336,6 @@ impl Config {
         }
     }
 
-    /// Validate required values and numeric bounds. Collects all failures.
     pub fn validate(&self) -> Result<(), ConfigErrors> {
         let errors = self.validate_collected();
         if errors.is_empty() {
@@ -394,14 +345,6 @@ impl Config {
         }
     }
 
-    /// Derived bound for every graceful-shutdown join.
-    ///
-    /// A stop must let the media loop finish the current output GOP before it
-    /// is hard-cancelled, so the bound is the GOP duration at 60 fps plus a
-    /// 64-packet (~1 s) tail allowance plus the SRT receive timeout that bounds
-    /// each blocking read. This replaces the old operator-tunable
-    /// `STAGE_STOP_TIMEOUT`; the deadline is a function of real work, not a
-    /// free-floating constant.
     pub fn derived_shutdown_bound(&self) -> Duration {
         const FPS: u64 = 60;
         const TAIL_ALLOWANCE: Duration = Duration::from_secs(1);
@@ -415,13 +358,10 @@ impl Config {
             .saturating_add(recv_timeout)
     }
 
-    /// Auth is enabled iff `CONTROLLER_AUTH_TOKEN` is present (`design §6.3`).
     pub fn auth_enabled(&self) -> bool {
         self.controller_auth_token.is_some()
     }
 
-    /// Fail-fast startup check for the offline clip (§7.4, not part of the
-    /// collected validation list).
     pub fn check_offline_file(&self) -> Result<(), ConfigError> {
         match fs::File::open(&self.offline_file) {
             Ok(_) => Ok(()),
@@ -432,7 +372,6 @@ impl Config {
         }
     }
 
-    /// Render the v2 `.env.example` (legacy + new groups, secrets empty).
     pub fn env_example() -> String {
         env_example()
     }
@@ -440,7 +379,6 @@ impl Config {
     fn validate_collected(&self) -> ConfigErrors {
         let mut errors = ConfigErrors::new();
 
-        // Required at run time (§7.4 / Appendix A).
         require_non_empty(
             &mut errors,
             "TWITCH_INGEST_SERVER",
@@ -467,8 +405,6 @@ impl Config {
             }
         }
 
-        // Controller reconcile cadence: 50 ms - 60 s (timer-expiry latency is
-        // expressed in terms of this interval).
         if !(Duration::from_millis(50)..=Duration::from_secs(60))
             .contains(&self.controller_reconcile_interval)
         {
@@ -478,7 +414,6 @@ impl Config {
             ));
         }
 
-        // Ports.
         if self.controller_http_port == 0 {
             errors.push(ConfigError::new(
                 "CONTROLLER_HTTP_PORT",
@@ -495,7 +430,6 @@ impl Config {
             ));
         }
 
-        // Media / encode.
         in_range(&mut errors, "FFMPEG_NICE", self.ffmpeg_nice, -20, 19);
         if self.scaled_video_height_pixels == 0 || self.scaled_video_height_pixels % 2 != 0 {
             errors.push(ConfigError::new(
@@ -529,9 +463,6 @@ impl Config {
             self.egress_audio_bitrate,
         );
 
-        // A zero-capacity actions channel is a rendezvous channel: `try_send`
-        // from `/control` then only succeeds when the control thread is already
-        // blocked in `recv`, turning ordinary requests into spurious 503s.
         in_range(
             &mut errors,
             "CONTROLLER_ACTIONS_BUFFER_SIZE",
@@ -540,7 +471,6 @@ impl Config {
             u8::MAX,
         );
 
-        // NVENC overrides (§5.6).
         require_choice(
             &mut errors,
             "EGRESS_NVENC_PRESET",
@@ -575,9 +505,7 @@ impl Config {
             15,
         );
 
-        // SRT / discontinuity (§7.3).
         in_range(&mut errors, "SRT_LATENCY_MS", self.srt_latency_ms, 1, 8000);
-        // Pipeline timers.
         in_range(
             &mut errors,
             "RTMP_WRITE_STALL_MS",
@@ -586,8 +514,6 @@ impl Config {
             60_000,
         );
 
-        // Telemetry (always on). The bounds keep a misconfiguration from
-        // filling the disk or starving the writer's summary cadence.
         if self.telemetry_dir.as_os_str().is_empty() {
             errors.push(ConfigError::new("TELEMETRY_DIR", "must not be empty"));
         }
@@ -627,7 +553,6 @@ impl Config {
             64,
         );
 
-        // Timer seed (§3.7): whole seconds, 0 disables, max seven days.
         in_range(
             &mut errors,
             "STREAM_TARGET_DURATION",
@@ -640,7 +565,6 @@ impl Config {
     }
 }
 
-/// Load and validate from the process environment plus the env file.
 pub fn load_from_env() -> Result<Config, ConfigErrors> {
     let environment = environment_map()?;
     let (config, mut errors) = parse_map(&environment);
@@ -652,16 +576,13 @@ pub fn load_from_env() -> Result<Config, ConfigErrors> {
     }
 }
 
-/// `--check-env`: load and validate, returning the loaded config on success.
 pub fn check_env() -> Result<Config, ConfigErrors> {
     load_from_env()
 }
 
-/// Build the effective environment: process env overlaid by env-file entries.
 fn environment_map() -> Result<HashMap<String, String>, ConfigErrors> {
     let mut environment: HashMap<String, String> = std::env::vars().collect();
 
-    // STRIMSERVER_ENV_FILE is read before sourcing (§3.8 precedence exception).
     let path = std::env::var("STRIMSERVER_ENV_FILE")
         .ok()
         .filter(|value| !value.is_empty())
@@ -670,7 +591,6 @@ fn environment_map() -> Result<HashMap<String, String>, ConfigErrors> {
     match load_env_file(std::path::Path::new(&path)) {
         Ok(Some(entries)) => {
             for (key, value) in entries {
-                // File assignment overrides the inherited process environment.
                 environment.insert(key, value);
             }
         }
@@ -695,7 +615,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
             .unwrap_or_else(|| DEFAULT_ENV_FILE.to_string()),
     );
 
-    // --- Control plane ---
     config.controller_http_port = parse_num(
         environment,
         "CONTROLLER_HTTP_PORT",
@@ -729,7 +648,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         &mut errors,
     );
 
-    // --- Timer seed ---
     match environment.get("STREAM_TARGET_DURATION") {
         Some(raw) => match parse_timer_duration(raw) {
             Ok(duration) => {
@@ -744,7 +662,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         None => {}
     }
 
-    // --- Media / encode ---
     config.ffmpeg_nice = parse_num(environment, "FFMPEG_NICE", config.ffmpeg_nice, &mut errors);
     config.ffmpeg_log_level = environment
         .get("FFMPEG_LOG_LEVEL")
@@ -787,7 +704,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         &mut errors,
     );
 
-    // --- H.264 NVENC overrides (§5.6) ---
     config.egress_nvenc_preset = parse_string(
         environment,
         "EGRESS_NVENC_PRESET",
@@ -831,7 +747,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         &mut errors,
     );
 
-    // --- SRT / ingest ---
     config.srt_port = parse_num(
         environment,
         "STRIMSERVER_SRT_PORT",
@@ -844,7 +759,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         config.srt_latency_ms,
         &mut errors,
     );
-    // --- Pipeline timers ---
     config.rtmp_write_stall_ms = parse_num(
         environment,
         "RTMP_WRITE_STALL_MS",
@@ -852,7 +766,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         &mut errors,
     );
 
-    // --- Telemetry (always on) ---
     config.telemetry_dir = PathBuf::from(
         environment
             .get("TELEMETRY_DIR")
@@ -897,7 +810,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         &mut errors,
     );
 
-    // --- Twitch / egress ---
     config.twitch_ingest_server = environment
         .get("TWITCH_INGEST_SERVER")
         .cloned()
@@ -922,14 +834,12 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         }
     }
 
-    // --- Offline source ---
     if let Some(raw) = environment.get("OFFLINE_FILE") {
         if !raw.trim().is_empty() {
             config.offline_file = PathBuf::from(raw);
         }
     }
 
-    // --- SRT passphrase with file fallback (§7.3) ---
     config.srt_publish_passphrase_file = PathBuf::from(
         environment
             .get("SRT_PUBLISH_PASSPHRASE_FILE")
@@ -960,7 +870,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
     }
     config.srt_publish_passphrase = SecretString::new(passphrase);
 
-    // --- Accepted-but-ignored vars: warn once each (§7.2) ---
     for key in IGNORED_VARS {
         if environment.contains_key(*key) {
             config
@@ -968,7 +877,6 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
                 .push(format!("ignoring unsupported environment variable {key}"));
         }
     }
-    // NORMALIZED_* are validated for format, then ignored (decision 25b).
     for key in NORMALIZED_BITRATE_VARS {
         if let Some(raw) = environment.get(*key) {
             if let Err(error) = parse_bitrate(raw) {
@@ -1042,9 +950,6 @@ fn parse_bitrate_value(
 }
 
 fn parse_string(environment: &HashMap<String, String>, key: &str, default: &str) -> String {
-    // Values are validated in trimmed form (`require_choice` trims), so the
-    // stored value must be trimmed too: otherwise `" p7 "` validates but is
-    // later handed to ffmpeg with embedded whitespace.
     environment
         .get(key)
         .map(|raw| raw.trim().to_string())
@@ -1117,10 +1022,7 @@ where
     }
 }
 
-/// Render the v2 `.env.example`: legacy groups plus the new v2 groups, with
-/// secrets left empty (`design §7.5`).
 pub fn env_example() -> String {
-    // (group, optional comment, key, example value)
     let entries: &[(&str, Option<&str>, &str, &str)] = &[
         (
             "Controller",

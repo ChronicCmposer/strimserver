@@ -1,12 +1,3 @@
-//! Single-thread epoll control transport (MAJ-15, decision C).
-//!
-//! One dedicated thread owns the listener, every HTTP connection, every
-//! WebSocket, status fan-out, and all connection deadlines. There are no
-//! per-connection threads and no command worker: `/control` uses the
-//! non-blocking [`ControlHandle::try_submit`] and the loop writes the reply when
-//! it arrives (5 s deadline). WebSocket handshakes are driven through
-//! `MidHandshake`, and outbound snapshots coalesce to the latest value.
-
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -30,7 +21,6 @@ use super::ws::{self, close_frame, is_would_block, PrefixedStream};
 use super::{CommandResult, ControlContext, CONTROLLER_SHUTDOWN_TIMEOUT, HTTP_IO_TIMEOUT};
 use crate::supervisor::lifecycle::{BoundedJoin, DrainOutcome};
 
-/// Hard cap on concurrent control connections (documented constant, MAJ-15).
 pub const MAX_CONNECTIONS: usize = 64;
 
 const TOKEN_LISTENER: u64 = 1;
@@ -40,11 +30,8 @@ const TOKEN_WAKE: u64 = 4;
 const TOKEN_TELEMETRY: u64 = 5;
 const FIRST_CONNECTION_TOKEN: u64 = 16;
 
-/// Telemetry drain budget per epoll iteration.
 const TELEMETRY_DRAIN_BUDGET_BYTES: usize = 64 * 1024;
-/// Per-SSE-connection pending buffer cap; a slower client is closed.
 const SSE_PENDING_CAP_BYTES: usize = 1024 * 1024;
-/// Per-connection write budget per epoll iteration.
 const SSE_WRITE_BUDGET_BYTES: usize = 64 * 1024;
 
 type ServerHs = ServerHandshake<PrefixedStream, ws::NamedCallback>;
@@ -56,17 +43,11 @@ enum Phase {
     WsHandshake { handshake: Option<MidHandshake<ServerHs>> },
     Ws {
         socket: WebSocket<PrefixedStream>,
-        /// Latest serialized snapshot not yet queued/flushed.
         pending: Option<String>,
         close_after_flush: bool,
-        /// Tungstenite has buffered bytes that still need `flush()` even when
-        /// `pending` is empty (decision 27a; D-03). The socket stays
-        /// `EPOLLOUT`-registered until a flush succeeds.
         need_flush: bool,
     },
-    /// Server-Sent Events stream (close-delimited, no Content-Length).
     Sse {
-        /// Serialized bytes waiting to be written; `offset` is the write mark.
         pending: Vec<u8>,
         offset: usize,
     },
@@ -80,11 +61,7 @@ struct Connection {
     phase: Phase,
     deadline: Option<Instant>,
     ws_blocked_since: Option<Instant>,
-    /// Stop servicing this connection but keep its phase (and any socket it
-    /// owns) alive until the reap step deletes the epoll entry and drops it.
     closing: bool,
-    /// The socket was already dropped inside event processing, so `fd` may
-    /// have been reused. The reap must not call `epoll.delete` on it (D-04).
     fd_closed: bool,
 }
 
@@ -98,8 +75,6 @@ enum Decision {
     StreamHead(Vec<u8>),
 }
 
-/// A running control server. Dropping it without [`shutdown`] leaves the loop
-/// running; callers should always shut it down explicitly.
 pub struct ControlServer {
     local_addr: SocketAddr,
     shutdown: Arc<AtomicBool>,
@@ -108,14 +83,10 @@ pub struct ControlServer {
 }
 
 impl ControlServer {
-    /// Bind `addr`, spawn the epoll loop, and return the handle.
     pub fn start(addr: SocketAddr, context: Arc<ControlContext>) -> io::Result<Self> {
         Self::start_with_send_buffer(addr, context, None)
     }
 
-    /// Test hook: bind as [`Self::start`] but cap each accepted socket's
-    /// `SO_SNDBUF`. A tiny buffer makes a non-reading client hit `WouldBlock`
-    /// deterministically, so the D-16 no-duplicate behavior is observable.
     #[doc(hidden)]
     pub fn start_with_send_buffer(
         addr: SocketAddr,
@@ -137,7 +108,6 @@ impl ControlServer {
         let telemetry_fd = Arc::new(crate::ffi::epoll::EventFd::new()?);
         epoll.add(telemetry_fd.as_raw_fd(), TOKEN_TELEMETRY, true, false)?;
 
-        // The bus notifier is the same fd registered above.
         context.control.set_status_notifier(status_fd.clone());
         context.telemetry.set_notifier(telemetry_fd.clone());
 
@@ -179,7 +149,6 @@ impl ControlServer {
         self.shutdown.load(Ordering::SeqCst)
     }
 
-    /// Stop the loop, close every WS with 1001, and join within the bound.
     pub fn shutdown(&mut self) {
         if self.shutdown.swap(true, Ordering::SeqCst) {
             return;
@@ -276,9 +245,6 @@ fn run_loop(
         expire_deadlines(&mut connections, &context);
         refresh_interests(&epoll, &mut connections);
 
-        // Reap closed connections. Remove the map entry before dropping the
-        // socket; skip `epoll.delete` when the fd was already closed inside
-        // event processing, since the kernel may have reused the number (D-04).
         let closed: Vec<u64> = connections
             .iter()
             .filter(|(_, conn)| conn.closing || conn.fd_closed)
@@ -361,7 +327,6 @@ fn reject_over_capacity(mut stream: TcpStream, context: &ControlContext) {
         &[],
         b"service unavailable\n",
     );
-    // The socket is still blocking here; try one bounded write, then close.
     let _ = stream.set_nonblocking(true);
     let _ = stream.write(&bytes);
 }
@@ -410,7 +375,6 @@ fn service_connection(
     }
 }
 
-/// Flush up to [`SSE_WRITE_BUDGET_BYTES`] of queued SSE bytes.
 fn flush_sse(conn: &mut Connection) {
     let phase = std::mem::replace(&mut conn.phase, Phase::Closed);
     let Phase::Sse {
@@ -464,7 +428,6 @@ fn flush_sse(conn: &mut Connection) {
     }
 }
 
-/// Drain the telemetry bus into every SSE client under a per-loop byte budget.
 fn drain_telemetry(connections: &mut HashMap<u64, Connection>, context: &ControlContext) {
     let mut budget = TELEMETRY_DRAIN_BUDGET_BYTES;
     while budget > 0 {
@@ -688,8 +651,6 @@ fn decide(parsed: &ParsedRequest, context: &ControlContext) -> Decision {
     }
 }
 
-
-
 fn start_write(conn: &mut Connection, bytes: Vec<u8>) {
     conn.phase = Phase::HttpWrite { bytes, offset: 0 };
     conn.deadline = Some(Instant::now() + HTTP_IO_TIMEOUT);
@@ -731,9 +692,6 @@ fn write_http(conn: &mut Connection) {
             conn.closing = true;
         }
         Err(()) => {
-            // Still pending (WouldBlock) or a hard error. Distinguish by
-            // whether the socket is still present and writable progress may
-            // continue; a hard error closes on the next writable event.
             conn.phase = Phase::HttpWrite { bytes, offset };
         }
     }
@@ -791,8 +749,6 @@ fn drive_handshake(conn: &mut Connection, context: &ControlContext) {
         }
         Err(HandshakeError::Failure(error)) => {
             log::debug!(target: "control", "websocket handshake failed: {error}");
-            // tungstenite consumed and dropped the prefixed stream, closing the
-            // fd. Mark it so the reap never deletes a possibly-reused number.
             conn.phase = Phase::Closed;
             conn.fd_closed = true;
             conn.closing = true;
@@ -818,26 +774,17 @@ fn drive_ws_read(conn: &mut Connection) {
             Ok(Message::Close(_)) => {
                 let _ = socket.close(None);
                 close_after_flush = true;
-                // The close frame may be buffered; keep EPOLLOUT and re-drive
-                // the flush on writability with the 5 s deadline (D-03).
                 need_flush = true;
                 conn.deadline = Some(Instant::now() + HTTP_IO_TIMEOUT);
                 break;
             }
             Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => {
-                // tungstenite queues an automatic Pong in its write buffer, but
-                // it is only written when EPOLLOUT is armed. Without this a
-                // keepalive Pong would wait for the next status fan-out (up to
-                // CONTROLLER_RECONCILE_INTERVAL) and the client could time out.
                 need_flush = true;
                 continue;
             }
             Ok(_) => continue,
             Err(error) if is_would_block(&error) => break,
             Err(WsError::ConnectionClosed) | Err(WsError::AlreadyClosed) => {
-                // Keep the socket (and its fd) owned until the reap step; a
-                // drop here could close an fd the kernel reuses for a later
-                // accept in the same event batch (D-04).
                 conn.phase = Phase::Ws {
                     socket,
                     pending,
@@ -896,11 +843,6 @@ fn drive_ws_write(conn: &mut Connection) {
         match socket.write(Message::text(text)) {
             Ok(()) => need_flush = true,
             Err(error) if is_would_block(&error) => {
-                // Tungstenite consumed the message into its internal write
-                // buffer before the stream write blocked. Re-queuing the text
-                // here would append a duplicate frame on the next writable
-                // event, so leave `pending` empty and flush the buffered frame
-                // instead (D-16).
                 blocked = true;
                 need_flush = true;
             }
@@ -924,7 +866,6 @@ fn drive_ws_write(conn: &mut Connection) {
         }
     }
     if failed {
-        // Retain the socket until the reap step deletes the epoll entry.
         conn.phase = Phase::Ws {
             socket,
             pending,
@@ -977,8 +918,6 @@ fn close_ws(conn: &mut Connection, code: CloseCode) {
         is_ws = true;
     }
     if is_ws {
-        // The close frame may still be buffered; give it the same 5 s deadline
-        // and keep EPOLLOUT registered so it is driven on writability (D-03).
         conn.deadline = Some(Instant::now() + HTTP_IO_TIMEOUT);
     } else {
         conn.closing = true;
@@ -1013,15 +952,11 @@ fn expire_deadlines(
             continue;
         }
         if matches!(conn.phase, Phase::PendingCommand { .. }) {
-            // A reply that missed its 5 s deadline is a 500 (decision 23a).
             start_write(conn, error_status(context, 500));
         } else if matches!(conn.phase, Phase::Ws { .. }) {
-            // A client that stayed unwritable past the bound is force-closed;
-            // do not let the close frame re-arm the same deadline forever.
             close_ws(conn, CloseCode::Policy);
             conn.closing = true;
         } else if matches!(conn.phase, Phase::Sse { .. }) {
-            // Slow SSE consumer: drop it. The bus stays best-effort.
             conn.closing = true;
         } else {
             conn.closing = true;
@@ -1089,7 +1024,6 @@ fn close_all_websockets(
                 let _ = socket.flush();
             }
             Phase::Sse { .. } => {
-                // A close-delimited stream ends by closing the connection.
                 context.telemetry.release_client();
                 conn.closing = true;
             }

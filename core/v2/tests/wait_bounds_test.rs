@@ -1,9 +1,3 @@
-//! EF5 bound proof for the control/SRT/RTMP waits (D10).
-//!
-//! The RTMP write-stall domain is asserted here; the header/trailer deadline
-//! arming is covered against the real `RtmpMuxer` in its unit tests (the old
-//! `MuxWriter` harness was retired with MAJ-06).
-
 use strimserver_v2::control::{
     COMMAND_TIMEOUT, CONTROLLER_SHUTDOWN_TIMEOUT, HTTP_IO_TIMEOUT,
 };

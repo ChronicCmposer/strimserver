@@ -314,6 +314,13 @@ func TestExtractVendoredPinsRealRepo(t *testing.T) {
 		"unicode_ident":        "1.0.27",
 		"memchr":               "2.8.3",
 		"zmij":                 "1.0.23",
+		"flate2":               "1.1.4",
+		"miniz_oxide":          "0.8.9",
+		"crc32fast":            "1.5.0",
+		"adler2":               "2.0.1",
+		"ra_ap_rustc_lexer":    "0.100.0",
+		"unicode_properties":   "0.1.5",
+		"unicode_xid":          "0.2.6",
 	}
 	got := make(map[string]string, len(deps))
 	for _, dep := range deps {

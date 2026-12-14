@@ -1,28 +1,10 @@
-//! Optional bearer authentication (design §6.3).
-//!
-//! On/off rule: auth is **off** when `CONTROLLER_AUTH_TOKEN` is unset. An
-//! explicitly set empty or whitespace-only value is a startup error. There is
-//! no "set but disabled" state.
-//!
-//! When enabled, `/status`, `/control`, `/event`, and `/metrics` require
-//! `Authorization: Bearer <token>`; `/subscribe` additionally accepts
-//! `?token=<token>` or `Sec-WebSocket-Protocol: bearer.<token>`; `/healthz`
-//! is always unauthenticated.
-//!
-//! The token is never logged or serialized and is zeroized on drop. Comparison
-//! is constant-time over the full length with the length mismatch folded in, so
-//! a missing and a malformed token are indistinguishable.
-
 use std::fmt;
 
 use zeroize::Zeroize;
 
-/// `WWW-Authenticate` value for a 401 (design §6.3).
 pub const WWW_AUTHENTICATE: &str = "Bearer";
-/// 401 response body (design §6.3).
 pub const UNAUTHORIZED_BODY: &str = "unauthorized\n";
 
-/// Startup configuration error: a present-but-empty token (§6.3, §7.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmptyToken;
 
@@ -34,8 +16,6 @@ impl fmt::Display for EmptyToken {
 
 impl std::error::Error for EmptyToken {}
 
-/// Authentication failure. Deliberately carries no detail: missing vs
-/// malformed token are indistinguishable (§6.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unauthorized;
 
@@ -47,12 +27,10 @@ impl fmt::Display for Unauthorized {
 
 impl std::error::Error for Unauthorized {}
 
-/// The 401 challenge pieces an HTTP server must send.
 pub fn challenge() -> (&'static str, &'static str) {
     (WWW_AUTHENTICATE, UNAUTHORIZED_BODY)
 }
 
-/// A zeroizing, non-serializable auth token.
 struct AuthToken {
     bytes: Vec<u8>,
 }
@@ -81,7 +59,6 @@ impl Drop for AuthToken {
     }
 }
 
-/// The auth policy for the control server.
 pub struct Auth {
     token: Option<AuthToken>,
 }
@@ -94,24 +71,17 @@ impl fmt::Debug for Auth {
     }
 }
 
-/// Result of a successful WebSocket auth check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WsDecision {
-    /// The subprotocol the server must select in the 101 response, if any.
     pub selected_subprotocol: Option<String>,
 }
 
 impl Auth {
-    /// Build the policy from `CONTROLLER_AUTH_TOKEN`.
-    ///
-    /// `None` => off. `Some("")`/`Some("  ")` => [`EmptyToken`]. Otherwise on.
     pub fn from_token(value: Option<&str>) -> Result<Self, EmptyToken> {
         match value {
             None => Ok(Self { token: None }),
             Some(text) if text.trim().is_empty() => Err(EmptyToken),
             Some(text) => Ok(Self {
-                // Normalize once at the boundary: an env value with a trailing
-                // newline/space must compare equal to the trimmed header token.
                 token: Some(AuthToken::new(text.trim())),
             }),
         }
@@ -121,8 +91,6 @@ impl Auth {
         self.token.is_some()
     }
 
-    /// Check `Authorization: Bearer <token>` for `/status`, `/control`,
-    /// `/event`, `/metrics`, and (optionally) `/subscribe`.
     pub fn check_bearer(&self, authorization: Option<&str>) -> Result<(), Unauthorized> {
         let Some(token) = self.token.as_ref() else {
             return Ok(());
@@ -133,10 +101,6 @@ impl Auth {
         }
     }
 
-    /// Check a WebSocket upgrade. Accepts, in order, a matching `?token=`, a
-    /// matching `Authorization: Bearer`, or an offered `bearer.<token>`
-    /// subprotocol. On success the returned [`WsDecision`] names the
-    /// subprotocol the server must echo (only when a subprotocol was used).
     pub fn check_ws(
         &self,
         query_token: Option<&str>,
@@ -179,11 +143,6 @@ impl Auth {
     }
 }
 
-/// Extract and percent-decode the `token` query parameter value.
-///
-/// `+` is treated as a space (form-encoding convention) and malformed `%`
-/// escapes are left verbatim rather than silently dropped, so a token that
-/// legitimately contains `%` still authenticates.
 pub fn query_token(query: Option<&str>) -> Option<String> {
     let query = query?;
     for pair in query.split('&') {
@@ -240,11 +199,6 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Constant-time equality over the full maximum length.
-///
-/// Manual byte loop with no early exit. The length difference is folded into
-/// the result so a length mismatch is not a separate branch; missing bytes are
-/// treated as zero.
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     let mut difference = left.len() ^ right.len();
     let max = left.len().max(right.len());

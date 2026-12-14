@@ -1,17 +1,3 @@
-//! Supervisor lifecycle: task registry, restart/fatal/tolerated handling,
-//! aggregate state, and the §4.7 shutdown/drain ordering.
-//!
-//! The registry and aggregate state are pure logic so they are exhaustively
-//! testable.  The shutdown drain is expressed over [`DrainHooks`]: the real
-//! implementation drives the single media task's libav state and bounded
-//! thread joins, while a unit test implementation records the call order.  The ordering itself lives in
-//! [`DrainCoordinator::run`], not in the hooks, so no caller can reorder the
-//! EOS/drain/join sequence by accident.
-//!
-//! Shutdown runs with desired-state convergence suspended: the coordinator
-//! publishes `desired=stopped` only after the filter/encoder/mux drain and
-//! before the bounded joins (§4.7 step 6, N10).
-
 use std::collections::HashMap;
 use std::fmt;
 use std::thread::{self, JoinHandle};
@@ -23,18 +9,14 @@ use super::task::{
     SupervisorState,
 };
 
-/// Fallback bound for a drain constructed without the runtime's derived
-/// shutdown bound. Production always supplies `Config::derived_shutdown_bound`.
 pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// One registered task plus its runtime counters.
 #[derive(Debug, Clone)]
 pub struct RegisteredTask {
     pub spec: TaskSpec,
     pub runtime: TaskRuntime,
 }
 
-/// Lifecycle errors are programming errors surfaced at the registry boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LifecycleError {
     UnknownTask(&'static str),
@@ -52,27 +34,19 @@ impl fmt::Display for LifecycleError {
 
 impl std::error::Error for LifecycleError {}
 
-/// What the supervisor must do after folding a task result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SupervisorAction {
-    /// Restart the task after `delay` (attempt `attempt` in the window).
     Restart {
         name: &'static str,
         attempt: u32,
         delay: Duration,
     },
-    /// A fatal failure: run the §4.7 drain and exit nonzero.
     Fatal { name: &'static str, error: String },
-    /// A restartable task exhausted its 5/60 s window. The control server stays
-    /// up; egress converges to stopped and health is `failed` (§8.1).
     Exhausted { name: &'static str, error: String },
-    /// A tolerated condition surfaced to the supervisor: log once, no budget.
     Tolerated { name: &'static str, error: String },
-    /// Nothing to do (e.g. an already-stopped task during shutdown).
     None,
 }
 
-/// The supervisor registry and aggregate state (§8.1).
 pub struct Supervisor {
     tasks: Vec<RegisteredTask>,
     backoff: HashMap<&'static str, Backoff>,
@@ -85,7 +59,6 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    /// Build a registry from task specs; duplicate names are rejected.
     pub fn new(specs: impl IntoIterator<Item = TaskSpec>) -> Result<Self, LifecycleError> {
         let mut supervisor = Self {
             tasks: Vec::new(),
@@ -103,7 +76,6 @@ impl Supervisor {
         Ok(supervisor)
     }
 
-    /// Register one task.
     pub fn register(&mut self, spec: TaskSpec) -> Result<(), LifecycleError> {
         if self.tasks.iter().any(|task| task.spec.name == spec.name) {
             return Err(LifecycleError::DuplicateTask(spec.name));
@@ -117,38 +89,30 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Current aggregate state.
     pub fn state(&self) -> SupervisorState {
         self.state
     }
 
-    /// Actual egress stage last published to `control`.
     pub fn actual_egress(&self) -> ActualEgress {
         self.egress
     }
 
-    /// Desired egress stage. During shutdown this stays `true` until the drain
-    /// publishes `desired=stopped` (§4.7 step 6, N10).
     pub fn egress_desired(&self) -> bool {
         self.egress_desired
     }
 
-    /// True while the §4.7 drain owns the pipeline group.
     pub fn convergence_suspended(&self) -> bool {
         self.convergence_suspended
     }
 
-    /// True once the drain has published `desired=stopped`.
     pub fn desired_stopped_published(&self) -> bool {
         self.desired_stopped_published
     }
 
-    /// True once a fatal failure or an explicit shutdown started the drain.
     pub fn is_shutting_down(&self) -> bool {
         self.shutting_down
     }
 
-    /// Read a task's runtime counters.
     pub fn runtime(&self, name: &'static str) -> Option<&TaskRuntime> {
         self.tasks
             .iter()
@@ -156,15 +120,11 @@ impl Supervisor {
             .map(|task| &task.runtime)
     }
 
-    /// All tasks in registration order.
     pub fn tasks(&self) -> &[RegisteredTask] {
         &self.tasks
     }
 
-    /// Fold a task's successful start.
     pub fn on_task_started(&mut self, name: &'static str) -> Result<(), LifecycleError> {
-        // Starting a task is a fresh start: a previously terminal `Failed`
-        // aggregate must never be able to poison this run (MAJ-09).
         self.clear_failure();
         let runtime = self.runtime_mut(name)?;
         runtime.state = TaskState::Running;
@@ -172,11 +132,6 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Clear a terminal `Failed` aggregate and any per-task `Failed` marker.
-    ///
-    /// A later explicit start (or an observed task start) makes the failure
-    /// recoverable instead of permanent. `last_error`/`last_exit` are kept as
-    /// diagnostic history; only the terminal state is cleared.
     fn clear_failure(&mut self) {
         if self.state != SupervisorState::Failed {
             return;
@@ -190,7 +145,6 @@ impl Supervisor {
         }
     }
 
-    /// Fold a `Running` observation and maintain the 60 s healthy clock.
     pub fn on_task_running(
         &mut self,
         name: &'static str,
@@ -206,7 +160,6 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Fold one task exit result, applying the §8.1/§8.2 policy.
     pub fn on_task_exit(
         &mut self,
         name: &'static str,
@@ -219,13 +172,8 @@ impl Supervisor {
             .position(|task| task.spec.name == name)
             .ok_or(LifecycleError::UnknownTask(name))?;
         let class = self.tasks[index].spec.class;
-        // This rendered error reaches `TaskRuntime::last_error`, the source of
-        // `/status.lastError`; redact at the supervisor writer so a raw rtmp
-        // URL or passphrase can never be stored or returned.
         let rendered = crate::logging::redact_error(&error.to_string());
 
-        // A fatal error is fatal regardless of the declared class; a tolerated
-        // error never consumes budget. Otherwise the spec class decides.
         let effective = match error {
             TaskError::Fatal(_) => RestartClass::Fatal,
             TaskError::Tolerated(_) => RestartClass::Tolerated,
@@ -275,9 +223,6 @@ impl Supervisor {
                             Some(format!("restart window exhausted after {attempts} attempts"));
                         self.state = SupervisorState::Failed;
                         self.egress = ActualEgress::Stopped;
-                        // Exhaustion is terminal and there is no drain: the
-                        // supervisor no longer wants egress, so `/status` must
-                        // not keep showing `desired=running`.
                         self.egress_desired = false;
                         self.convergence_suspended = true;
                         Ok(SupervisorAction::Exhausted {
@@ -290,20 +235,13 @@ impl Supervisor {
         }
     }
 
-    /// Apply a `control → supervisor` desired command.
-    ///
-    /// `Shutdown` starts the explicit drain; `StopEgress`/`StartEgress` only
-    /// change the desired stage, never the process lifecycle.
     pub fn apply_desired(&mut self, command: DesiredCommand) -> SupervisorAction {
         match command {
             DesiredCommand::Shutdown => {
-                // Do not publish desired=stopped here: the drain does that.
                 self.begin_shutdown();
                 SupervisorAction::None
             }
             DesiredCommand::StartEgress => {
-                // An explicit operator start recovers a terminal failure and
-                // grants a fresh backoff window (MAJ-09).
                 self.clear_failure();
                 for backoff in self.backoff.values_mut() {
                     backoff.reset();
@@ -318,15 +256,10 @@ impl Supervisor {
         }
     }
 
-    /// Record the actual egress stage observed after convergence.
     pub fn set_actual_egress(&mut self, egress: ActualEgress) {
         self.egress = egress;
     }
 
-    /// Reconcile desired/actual after the media thread failed to spawn.
-    ///
-    /// A spawn failure is terminal for this attempt and there is no task to
-    /// drain, so desired must converge to stopped immediately.
     pub fn note_spawn_failed(&mut self) {
         self.egress_desired = false;
         self.egress = ActualEgress::Stopped;
@@ -334,16 +267,11 @@ impl Supervisor {
         self.desired_stopped_published = true;
     }
 
-    /// Suspend normal desired-state convergence for the whole drain (§4.7.3).
     pub fn begin_shutdown(&mut self) {
         self.shutting_down = true;
         self.convergence_suspended = true;
     }
 
-    /// Run the §4.7 drain through `hooks`, then release convergence.
-    ///
-    /// The coordinator publishes `desired=stopped` itself at the correct point;
-    /// the supervisor only records the outcome afterwards.
     pub fn run_shutdown<H: DrainHooks>(
         &mut self,
         hooks: &mut H,
@@ -383,8 +311,6 @@ impl Supervisor {
                     return;
                 }
                 TaskState::Running => {}
-                // Tolerated tasks are not required for Healthy; every other
-                // non-running state keeps the aggregate out of Healthy.
                 _ if task.spec.class == RestartClass::Tolerated => {}
                 _ => all_running = false,
             }
@@ -399,7 +325,6 @@ impl Supervisor {
     }
 }
 
-/// One thread join target, in §4.7 step 7 order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JoinStage {
     Mux,
@@ -413,10 +338,6 @@ pub enum JoinStage {
 }
 
 impl JoinStage {
-    /// The canonical join order for reporting. Production has one media
-    /// thread owning every stage; the labels keep the historical order stable
-    /// while the real join happens once (the mux slot) and the rest are
-    /// reported as already joined.
     pub const ORDER: [JoinStage; 8] = [
         JoinStage::Mux,
         JoinStage::EncodeVideo,
@@ -444,14 +365,6 @@ impl fmt::Display for JoinStage {
     }
 }
 
-/// Result of one bounded join attempt.
-///
-/// `Joined` is the only outcome that certifies the thread terminated cleanly
-/// and was reaped. `Timeout` means the shared drain budget expired while the
-/// thread was still running (the handle is dropped, detaching it);
-/// `Detached` is an explicit abandonment after a forced unblock; `Panicked`
-/// and `Disconnected` distinguish a panic or a dead report channel from a
-/// clean drain; `NotRunning` means there was no thread to join.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DrainOutcome {
     Joined,
@@ -463,12 +376,10 @@ pub enum DrainOutcome {
 }
 
 impl DrainOutcome {
-    /// True only for a clean, reaped join.
     pub fn is_joined(self) -> bool {
         matches!(self, Self::Joined)
     }
 
-    /// True when the outcome proves the thread is no longer running.
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
@@ -476,7 +387,6 @@ impl DrainOutcome {
         )
     }
 
-    /// Severity rank used to aggregate a drain report (higher wins).
     fn severity(self) -> u8 {
         match self {
             Self::Joined => 0,
@@ -489,9 +399,6 @@ impl DrainOutcome {
     }
 
     fn merge(self, other: Self) -> Self {
-        // `NotRunning` is the report's empty sentinel, not a failure: a clean
-        // join must be able to replace it, and a later `NotRunning` stage must
-        // not downgrade an otherwise clean aggregate.
         match (self, other) {
             (Self::NotRunning, other) => other,
             (this, Self::NotRunning) => this,
@@ -501,15 +408,8 @@ impl DrainOutcome {
     }
 }
 
-/// Compatibility alias: the old name is retained for call sites that describe
-/// the outcome of one join.
 pub type JoinOutcome = DrainOutcome;
 
-/// A deadline shared by every stage of one drain.
-///
-/// The budget is total, not per-stage: each stage receives only the time that
-/// remains, so a slow stage cannot multiply the configured bound across the
-/// eight canonical stages.
 #[derive(Debug, Clone, Copy)]
 pub struct BoundedJoin {
     deadline: Instant,
@@ -522,7 +422,6 @@ impl BoundedJoin {
         }
     }
 
-    /// Time left before the shared drain deadline.
     pub fn remaining(&self) -> Duration {
         self.deadline.saturating_duration_since(Instant::now())
     }
@@ -531,10 +430,6 @@ impl BoundedJoin {
         Instant::now() >= self.deadline
     }
 
-    /// Join `handle` under this shared deadline, classifying the outcome.
-    ///
-    /// On expiry the handle is dropped (the thread is detached) and the
-    /// result is [`DrainOutcome::Timeout`]; it is never reported as joined.
     pub fn join_thread(&self, handle: JoinHandle<()>) -> DrainOutcome {
         while !handle.is_finished() {
             let remaining = self.remaining();
@@ -550,7 +445,6 @@ impl BoundedJoin {
     }
 }
 
-/// One observable step of the drain, for ordering assertions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DrainStep {
     StopProducers,
@@ -563,7 +457,6 @@ pub enum DrainStep {
     ForceUnblock(JoinStage),
 }
 
-/// One join attempt record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JoinRecord {
     pub stage: JoinStage,
@@ -571,22 +464,15 @@ pub struct JoinRecord {
     pub forced_retry: bool,
 }
 
-/// The drain's recorded outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DrainReport {
     pub steps: Vec<DrainStep>,
     pub joins: Vec<JoinRecord>,
-    /// Stages that timed out and were force-unblocked before the retry.
     pub timed_out: Vec<JoinStage>,
-    /// Stages explicitly detached after a forced unblock.
     pub detached: Vec<JoinStage>,
-    /// Stages whose join reported a panic.
     pub panicked: Vec<JoinStage>,
-    /// Stages whose report channel was disconnected.
     pub disconnected: Vec<JoinStage>,
-    /// Aggregate outcome: never `Joined` unless every join was clean.
     pub outcome: DrainOutcome,
-    /// True only if `desired=stopped` was published after the drain.
     pub published_desired_stopped: bool,
 }
 
@@ -606,43 +492,24 @@ impl Default for DrainReport {
 }
 
 impl DrainReport {
-    /// Index of the first occurrence of `step`, if any.
     pub fn position(&self, step: DrainStep) -> Option<usize> {
         self.steps.iter().position(|candidate| *candidate == step)
     }
 }
 
-/// Operations the real supervisor performs during the §4.7 drain.
-///
-/// Implementations must be non-blocking except for [`Self::join`], which is
-/// called with `timeout` and must return [`DrainOutcome::Timeout`] at that
-/// bound rather than waiting forever (EF5).
 pub trait DrainHooks {
-    /// Stop `live-decode` and `offline-source` so no new frames enter.
     fn stop_producers(&mut self);
-    /// The owning producer sends exactly one end-of-stream to the filter and
-    /// each encoder, then stops; it never calls libav on another stage's
-    /// contexts.
     fn send_eos(&mut self);
-    /// Filter drains its graphs and returns.
     fn drain_filter(&mut self);
-    /// Both encoders drain their contexts; idempotent EOS is the owner's job.
     fn drain_encoders(&mut self);
-    /// Mux writes its trailer/END with the RTMP stall deadline armed.
     fn drain_mux(&mut self);
-    /// Publish `desired=stopped` only now, after the drain completed.
     fn publish_desired_stopped(&mut self);
-    /// Bounded join of one stage.
     fn join(&mut self, stage: JoinStage, timeout: Duration) -> DrainOutcome;
-    /// Close the stage's socket/fds to force a timed-out thread unblock.
     fn force_unblock(&mut self, stage: JoinStage);
 }
 
-/// Executes the fixed §4.7 ordering. The default budget is
-/// [`DEFAULT_DRAIN_TIMEOUT`].
 #[derive(Debug, Clone, Copy)]
 pub struct DrainCoordinator {
-    /// Total budget shared by every stage of this drain.
     pub budget: Duration,
 }
 
@@ -659,14 +526,10 @@ impl DrainCoordinator {
         Self::default()
     }
 
-    /// Construct with a **total** drain budget (not per join).
     pub fn with_timeout(timeout: Duration) -> Self {
         Self { budget: timeout }
     }
 
-    /// Run steps 4–7 of §4.7. `desired=stopped` is published after the drains
-    /// and before the joins; every join is bounded by the remaining total
-    /// budget and retried once after a forced unblock.
     pub fn run<H: DrainHooks + ?Sized>(&self, hooks: &mut H) -> DrainReport {
         let mut report = DrainReport::default();
         let clock = BoundedJoin::with_budget(self.budget);
@@ -686,7 +549,6 @@ impl DrainCoordinator {
         report.steps.push(DrainStep::DrainMux);
         hooks.drain_mux();
 
-        // §4.7 step 6: only after the drain does desired become stopped.
         report.steps.push(DrainStep::PublishDesiredStopped);
         hooks.publish_desired_stopped();
         report.published_desired_stopped = true;
@@ -775,8 +637,6 @@ mod tests {
         }
         assert_eq!(supervisor.state(), SupervisorState::Failed);
 
-        // An explicit operator start clears the terminal state and the backoff
-        // window; a subsequent task start recomputes Healthy (MAJ-09).
         let _ = supervisor.apply_desired(DesiredCommand::StartEgress);
         supervisor.on_task_started("media").unwrap();
         assert_eq!(supervisor.state(), SupervisorState::Healthy);
@@ -918,8 +778,6 @@ mod tests {
         let mut hooks = RecordingHooks::default();
         let report = DrainCoordinator::new().run(&mut hooks);
 
-        // Producers stop before EOS; EOS before any drain; publish only after
-        // mux drains and before the first join.
         let stop = report.position(DrainStep::StopProducers).unwrap();
         let eos = report.position(DrainStep::SendEos).unwrap();
         let filter = report.position(DrainStep::DrainFilter).unwrap();
@@ -936,7 +794,6 @@ mod tests {
         assert!(publish < first_join);
         assert!(report.published_desired_stopped);
 
-        // Joins are exactly the design order.
         assert_eq!(
             report.joins.iter().map(|r| r.stage).collect::<Vec<_>>(),
             JoinStage::ORDER.to_vec()
@@ -959,7 +816,6 @@ mod tests {
             .unwrap();
         assert!(mux_record.forced_retry);
         assert_eq!(mux_record.outcome, DrainOutcome::Joined);
-        // Mux appears twice in the step log: initial timed-out join, then retry.
         let mux_joins = report
             .steps
             .iter()
@@ -973,8 +829,6 @@ mod tests {
         let now = Instant::now();
         let mut supervisor =
             Supervisor::new(vec![spec("mux", RestartClass::Restartable)]).unwrap();
-        // The task layer reports the raw rendered error; the supervisor writer
-        // is responsible for scrubbing it before it can reach `/status`.
         let action = supervisor
             .on_task_exit(
                 "mux",

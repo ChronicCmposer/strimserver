@@ -1,8 +1,3 @@
-//! `libavcodec` extern surface and the `AVCodecContext` field shims.
-//!
-//! `AVCodecContext` and `AVCodec` stay opaque in Rust; every mutable field the
-//! pipeline relies on is read or written through `av_shim.c`.
-
 use core::ffi::{c_char, c_int};
 
 use super::abi::{
@@ -19,7 +14,6 @@ pub const AV_CODEC_FLAG_LOW_DELAY: c_int = 1 << 19;
 pub const AV_CODEC_FLAG_GLOBAL_HEADER: c_int = 1 << 22;
 pub const AV_CODEC_FLAG2_SHOW_ALL: c_int = 1 << 22;
 
-/// The encoder can be flushed with a `send_frame(NULL)` + drain cycle.
 pub const AV_CODEC_CAP_ENCODER_FLUSH: c_int = 1 << 21;
 
 pub const AV_EF_IGNORE_ERR: c_int = 1 << 15;
@@ -67,8 +61,6 @@ unsafe extern "C" {
     pub fn avcodec_parameters_alloc() -> *mut AVCodecParameters;
     pub fn avcodec_parameters_free(par: *mut *mut AVCodecParameters);
 
-    // Layout-confined AVCodecContext access.  Buffer setters take a borrowed
-    // reference and add their own; NULL clears.
     pub fn strim_avctx_set_hw_frames_ctx(
         ctx: *mut AVCodecContext,
         ref_: *mut AVBufferRef,
@@ -128,7 +120,5 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-/// `AV_CODEC_ID_AC3` (audio codec id used by the codec-gate tests).
 pub const AV_CODEC_ID_AC3: c_int = 86_019;
-/// `AV_CODEC_ID_MP2` (audio codec id used by the codec-gate tests).
 pub const AV_CODEC_ID_MP2: c_int = 86_016;

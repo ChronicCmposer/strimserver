@@ -1,7 +1,3 @@
-//! CONTRACT §2: `config::Config` loading, validation, and env-example
-//! generation. Exercises collected (not first-error) validation and the
-//! frozen required-variable / range / choice rules.
-
 use std::collections::HashMap;
 
 use strimserver_v2::config::{Config, env_example, parse_env_file};
@@ -13,7 +9,6 @@ fn map(entries: &[(&str, &str)]) -> HashMap<String, String> {
         .collect()
 }
 
-/// The smallest environment that passes `validate()`.
 fn base() -> Vec<(&'static str, &'static str)> {
     vec![
         (
@@ -285,14 +280,11 @@ fn derived_shutdown_bound_grows_with_the_gop_and_replaces_stage_stop_timeout() {
         "longer GOP => longer graceful bound: {large_bound:?} !> {small_bound:?}"
     );
 
-    // The removed operator knob must not reappear in the generated env docs.
     assert!(!env_example().contains("STAGE_STOP_TIMEOUT"));
 }
 
 #[test]
 fn zero_controller_actions_buffer_is_rejected() {
-    // A zero-capacity channel is a rendezvous channel: `/control`'s `try_send`
-    // would only succeed when the control thread is already blocked in recv.
     let config = Config::from_map(&base_with(&[("CONTROLLER_ACTIONS_BUFFER_SIZE", "0")]))
         .expect("parsing succeeds; validation is separate");
     let errors = config
@@ -313,8 +305,6 @@ fn zero_controller_actions_buffer_is_rejected() {
 
 #[test]
 fn nvenc_string_fields_are_trimmed_before_validation_and_use() {
-    // Validation compares the trimmed value; storage must match so an
-    // operator's padded preset is not passed to ffmpeg with embedded spaces.
     let config = Config::from_map(&base_with(&[
         ("EGRESS_NVENC_PRESET", "  p7  "),
         ("EGRESS_NVENC_TUNE", " hq "),

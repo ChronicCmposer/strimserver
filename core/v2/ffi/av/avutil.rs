@@ -1,9 +1,3 @@
-//! `libavutil` extern surface used by the v2 media pipeline.
-//!
-//! Declarations are hand-written against the pinned FFmpeg 8.1 headers; there
-//! is no bindgen.  Constants are ABI values from those headers and are checked
-//! by `abi_probe.c` where the probe reports them.
-
 use core::ffi::{c_char, c_int, c_void};
 
 use super::abi::{AVChannelLayout, AVDictionary, AVFrame, AVRational};
@@ -52,8 +46,6 @@ pub const AV_PIX_FMT_CUDA: c_int = 117;
 pub const AV_PIX_FMT_P010LE: c_int = 158;
 pub const AV_PIX_FMT_P210LE: c_int = 198;
 
-// Color space / range (`enum AVColorSpace` / `enum AVColorRange`), used by
-// the filter buffer source so it matches decoded frames (D113).
 pub const AVCOL_SPC_BT709: c_int = 1;
 pub const AVCOL_SPC_UNSPECIFIED: c_int = 2;
 pub const AVCOL_RANGE_UNSPECIFIED: c_int = 0;
@@ -75,10 +67,6 @@ pub const AV_ROUND_NEAR_INF: c_int = 5;
 
 pub const AV_OPT_SEARCH_CHILDREN: c_int = 1 << 0;
 
-
-/// `va_list` is passed as an opaque pointer: both supported LP64 targets pass
-/// libc's `va_list` as a pointer-sized value to variadic callbacks.  The
-/// callback is installed by the logging layer, never constructed in Rust.
 pub type AVLogCallback = Option<
     unsafe extern "C" fn(
         avcl: *mut c_void,
