@@ -906,21 +906,19 @@ register_toolchains(
 )
 
 # --- stackctl (deploy pipeline migration, pilot) ---------------------------
-# Pinned to the annotated v0.3.1 tag (commit 169c92b) so every operator uses
+# Pinned to the annotated v0.3.2 tag (commit 6d5b538) so every operator uses
 # the same deploy binary. The wrapper target //deploy/aws:stackctl resolves
 # @stackctl//core/cli/dispatch:stackctl from this pin.
-# v0.3.1 makes remote log collection shell-neutral: it base64/bootstraps the
-# collection path so it no longer depends on a specific login shell or quoting
-# conventions. It also carries v0.3.0's log collection on terminate: a new
-# `logs` verb and the declarative LOG_SOURCE_SPEC config key drive
-# local-first, agentless SSH collection of a bundle + manifest before the
-# instance goes away.
-bazel_dep(name = "stackctl", version = "0.3.1")
+# v0.3.2 makes the freshness and publish cquery gates stamp the resolved
+# GIT_TAG/GIT_COMMIT via --action_env, so artifacts built with the Makefile's
+# provenance env pass `deploy` without --skip-build; it also tightens the
+# release-tag validator to the exact vX.Y.Z contract.
+bazel_dep(name = "stackctl", version = "0.3.2")
 
 git_override(
     module_name = "stackctl",
     # Public GitHub mirror; https is served, so Bazel's fetch needs no host
     # ssh key (the former git.cmposer.cc remote was ssh-only).
     remote = "https://github.com/ChronicCmposer/stackctl.git",
-    commit = "169c92b8a88b3eb57f7881ae3244e7d0c863fa82",
+    commit = "6d5b53808bc165477d1b7e9166b1cd51192a9166",
 )
