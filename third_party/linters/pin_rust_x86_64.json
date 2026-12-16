@@ -2,8 +2,8 @@
   "name": "linters_rust_x86_64",
   "language": "rust",
   "arch": "x86_64",
-  "version": "0.1.0",
-  "url": "https://github.com/ChronicCmposer/linters/releases/download/v0.1.0/linters-rust-linux-x86_64-v0.1.0.tar.gz",
-  "sha256": "ca82aa8e53c14f5f19b68f88cadc3ffc89a6024fdcb73312a4bc11fac826e32f",
+  "version": "0.1.1",
+  "url": "https://github.com/ChronicCmposer/linters/releases/download/v0.1.1/linters-rust-linux-x86_64-v0.1.1.tar.gz",
+  "sha256": "2200c495faf79fb8958440722eff0fac5ffe77d3a5feacee2db7539fbea8afe5",
   "strip_prefix": "linters-rust-linux-x86_64"
 }
