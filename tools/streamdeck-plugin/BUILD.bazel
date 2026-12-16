@@ -101,6 +101,7 @@ sh_test(
         "$(rootpath :host_node)",
         "$(rootpath //tools/streamdeck-plugin/src/client:version.test.ts)",
         "$(rootpath //tools/streamdeck-plugin/src/client:timer.test.ts)",
+        "$(rootpath //tools/streamdeck-plugin/src/client:idle.test.ts)",
     ],
     data = [
         ":host_node",
@@ -108,6 +109,9 @@ sh_test(
         "//tools/streamdeck-plugin/src/client:version.test.ts",
         "//tools/streamdeck-plugin/src/client:timer.ts",
         "//tools/streamdeck-plugin/src/client:timer.test.ts",
+        "//tools/streamdeck-plugin/src/client:idle.ts",
+        "//tools/streamdeck-plugin/src/client:idle.test.ts",
+        "//tools/streamdeck-plugin/src/client:types.generated.ts",
     ],
 )
 

@@ -11,6 +11,15 @@ import { sendControl } from "../client/control";
 import { Endpoints } from "../client/config";
 import { Stages, stageUIState, type ControllerStatus, type StageUIState } from "../client/types";
 import { computeRemaining, evaluateWarning, type TimerLike } from "../client/timer";
+import {
+   computeIdleRemaining,
+   evaluateIdle,
+   egressKeyPressAction,
+   idleRed,
+   renderTarget,
+   shouldAlert,
+   type InstanceIdleStatus,
+} from "../client/idle";
 
 // The egress button represents *either* egress implementation. Both stages are
 // always present in /status (the inactive one sits at off/off), so merge their UI
@@ -62,6 +71,12 @@ export class EgressToggle extends SingletonAction {
    #countdown?: ReturnType<typeof setInterval>;
    #lastStatusPollMonoMs = 0;
 
+   // Idle self-termination state. Missing on an older controller -> inert.
+   #idle: InstanceIdleStatus | undefined;
+   #idleBaseRemainingSec = 0;
+   #idleReceivedAtMonoMs = 0;
+   #idleHasBase = false;
+
    // Per visible instance: the alert window key it was last alerted for. Cleared
    // whenever the window closes, so a re-entry alerts again.
    #alertedByAction = new Map<unknown, string>();
@@ -89,7 +104,9 @@ export class EgressToggle extends SingletonAction {
 
    override async onKeyDown(ev: KeyDownEvent): Promise<void> {
       // Decide from last-known actual state; never pre-flip the button.
-      const goingTo = this.#uiState === "on" || this.#uiState === "starting" ? "stop" : "start";
+      // Pressing while idle-red still sends the normal start (the controller
+      // cancels the pending termination); no separate control action exists.
+      const goingTo = egressKeyPressAction(this.#uiState);
       const result = await sendControl("egress", goingTo);
 
       switch (result.kind) {
@@ -109,33 +126,51 @@ export class EgressToggle extends SingletonAction {
 
    #applyStatus(s: ControllerStatus): void {
       this.#uiState = mergeEgressState(s);
-      // Version skew: an older controller has no `timer`; treat it as idle.
+      // Version skew: an older controller has no `timer`/`instanceIdle`; both
+      // are treated as absent/inert, preserving the pre-Phase-5 behavior.
       this.#timer = (s as unknown as { timer?: TimerLike }).timer;
+      this.#idle = (s as unknown as { instanceIdle?: InstanceIdleStatus }).instanceIdle;
 
       const running = this.#uiState === "on" && this.#timer?.state === "running";
       if (running) {
          this.#timerBaseRemainingSec = this.#timer!.remainingSec;
          this.#timerReceivedAtMonoMs = nowMono();
          this.#timerHasBase = true;
-         this.#startCountdown();
-         this.#syncAlertWindow(this.#timer!.remainingSec);
       } else {
          this.#timerHasBase = false;
          this.#timerBaseRemainingSec = 0;
-         this.#stopCountdown();
-         this.#alertedByAction.clear();
       }
+
+      const idleActive = idleRed(this.#idle?.state);
+      if (idleActive) {
+         this.#idleBaseRemainingSec = this.#idle!.remainingSec;
+         this.#idleReceivedAtMonoMs = nowMono();
+         this.#idleHasBase = true;
+      } else {
+         this.#idleHasBase = false;
+         this.#idleBaseRemainingSec = 0;
+      }
+
+      if (running || idleActive) {
+         this.#startCountdown();
+      } else {
+         this.#stopCountdown();
+      }
+      this.#syncAlerts();
 
       void this.#render();
    }
 
    #handleDisconnect(): void {
-      // The socket is gone: stop the interval, drop the base, and let #render
+      // The socket is gone: stop the interval, drop the bases, and let #render
       // show its disconnected state. A tick already in flight no-ops below.
       this.#stopCountdown();
       this.#timer = undefined;
       this.#timerHasBase = false;
       this.#timerBaseRemainingSec = 0;
+      this.#idle = undefined;
+      this.#idleHasBase = false;
+      this.#idleBaseRemainingSec = 0;
       this.#alertedByAction.clear();
    }
 
@@ -154,13 +189,14 @@ export class EgressToggle extends SingletonAction {
    #tick(): void {
       // Disconnect precedence: never overwrite the disconnected rendering.
       if (!this.#connected) return;
-      if (this.#uiState !== "on" || this.#timer?.state !== "running") {
+      const running = this.#uiState === "on" && this.#timer?.state === "running";
+      const idleActive = idleRed(this.#idle?.state);
+      if (!running && !idleActive) {
          this.#stopCountdown();
          return;
       }
 
-      const remaining = this.#currentRemaining();
-      this.#syncAlertWindow(remaining);
+      this.#syncAlerts();
       void this.#render();
       this.#maybePollStatus();
    }
@@ -170,19 +206,39 @@ export class EgressToggle extends SingletonAction {
       return computeRemaining(this.#timerBaseRemainingSec, this.#timerReceivedAtMonoMs, nowMono());
    }
 
-   #syncAlertWindow(remainingSec: number): void {
-      const evaluation = evaluateWarning(this.#timer, remainingSec);
-      if (evaluation.alertKey === null) {
+   #currentIdleRemaining(): number {
+      if (!this.#idleHasBase) return 0;
+      return computeIdleRemaining(
+         this.#idleBaseRemainingSec,
+         this.#idleReceivedAtMonoMs,
+         nowMono(),
+      );
+   }
+
+   #currentAlertKey(): string | null {
+      if (!this.#connected) return null;
+      const idle = evaluateIdle(this.#idle, this.#currentIdleRemaining());
+      if (idle.red) return idle.alertKey;
+      if (this.#uiState === "on" && this.#timer?.state === "running") {
+         return evaluateWarning(this.#timer, this.#currentRemaining()).alertKey;
+      }
+      return null;
+   }
+
+   #syncAlerts(): void {
+      const alertKey = this.#currentAlertKey();
+      if (alertKey === null) {
          this.#alertedByAction.clear();
          return;
       }
-      this.#alertVisible(evaluation.alertKey);
+      this.#alertVisible(alertKey);
    }
 
    #alertVisible(alertKey: string): void {
       for (const act of this.actions) {
          if (!act.isKey()) continue;
-         if (this.#alertedByAction.get(act) === alertKey) continue;
+         const previous = this.#alertedByAction.get(act) ?? null;
+         if (!shouldAlert(previous, alertKey)) continue;
          this.#alertedByAction.set(act, alertKey);
          void act.showAlert();
       }
@@ -212,9 +268,18 @@ export class EgressToggle extends SingletonAction {
       // Update every visible instance of this action.
       for (const act of this.actions) {
          if (!act.isKey()) continue;
-         if (!this.#connected) {
+         const target = renderTarget(this.#connected, this.#idle);
+         if (target === "disconnected") {
             await act.setState(0);
             await act.setTitle("⚠");
+            continue;
+         }
+         // Idle warning / termination pending override the normal egress look:
+         // red state image (state index 3) with a clamped m:ss countdown.
+         const idle = evaluateIdle(this.#idle, this.#currentIdleRemaining());
+         if (target === "idle_red") {
+            await act.setState(3);
+            await act.setTitle(idle.title);
             continue;
          }
          if (this.#uiState !== "on") {

@@ -1,0 +1,23 @@
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "libaws-module-extension.bzl",
+    "pin.json",
+])
+
+alias(
+    name = "libaws",
+    actual = "@libaws//:libaws_c",
+)
+
+# std-only Rust wrapper over @libaws//:libaws_c. The C alias is a direct dep
+# so the archive's C symbols are linked into every dependent Rust target.
+rust_library(
+    name = "libaws_rs",
+    srcs = ["@libaws//:rust_srcs"],
+    crate_name = "libaws",
+    edition = "2024",
+    deps = [":libaws"],
+)

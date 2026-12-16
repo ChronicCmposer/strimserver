@@ -1,0 +1,48 @@
+load(":unsupported.bzl", "unsupported_platform")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "linters-module-extension.bzl",
+    "pin_rust_aarch64.json",
+    "pin_rust_x86_64.json",
+])
+
+config_setting(
+    name = "linux_aarch64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+unsupported_platform(
+    name = "unsupported_platform",
+    tags = ["manual"],
+)
+
+filegroup(
+    name = "rust_no_comments_tool",
+    srcs = select({
+        ":linux_aarch64": ["@linters_rust_aarch64//:no_comments_tool"],
+        ":linux_x86_64": ["@linters_rust_x86_64//:no_comments_tool"],
+        "//conditions:default": [":unsupported_platform"],
+    }),
+)
+
+filegroup(
+    name = "rust_gate_runner",
+    srcs = select({
+        ":linux_aarch64": ["@linters_rust_aarch64//:gate_runner"],
+        ":linux_x86_64": ["@linters_rust_x86_64//:gate_runner"],
+        "//conditions:default": [":unsupported_platform"],
+    }),
+)

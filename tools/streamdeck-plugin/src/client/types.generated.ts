@@ -13,10 +13,29 @@ export interface TimerStatus {
    targetSec: number;
    remainingSec: number;
 }
+// Phase 5 idle self-termination. Hand-maintained for the v2 Rust controller
+// wire contract; `instanceIdle` is optional so an older controller that does
+// not send it keeps the pre-Phase-5 3-state rendering behavior.
+export type InstanceIdleState =
+   | "auto_terminate_disabled"
+   | "egress_running"
+   | "boot_grace"
+   | "idle_below_warning"
+   | "idle_warning"
+   | "termination_pending";
+export interface InstanceIdleStatus {
+   state: InstanceIdleState;
+   remainingSec: number;
+   idleSec: number;
+   graceRemainingSec: number;
+   warnAfterSec: number;
+   terminateAfterSec: number;
+}
 export interface ControllerStatus {
    paths: Record<PathName, PathStatus>;
    stages: Record<StageName, StageStatus>;
    timer: TimerStatus;
+   instanceIdle?: InstanceIdleStatus;
 }
 
 export const Stages = { MediaMTX: "mediamtx", Normalize: "normalize", ScaleAndEgress: "scale_and_egress", SingleStageEgress: "single_stage_egress" } as const;

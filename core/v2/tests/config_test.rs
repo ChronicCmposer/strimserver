@@ -316,3 +316,207 @@ fn nvenc_string_fields_are_trimmed_before_validation_and_use() {
     assert_eq!(config.egress_nvenc_multipass, "qres");
     config.validate().expect("trimmed values validate");
 }
+
+#[test]
+fn instance_idle_defaults_match_contract() {
+    use std::time::Duration;
+
+    let config = Config::from_map(&base_with(&[])).expect("valid config parses");
+    config.validate().expect("defaults validate");
+    assert_eq!(config.instance_idle_grace, Duration::from_secs(600));
+    assert_eq!(config.instance_idle_warn, Duration::from_secs(1_200));
+    assert_eq!(config.instance_idle_terminate, Duration::from_secs(1_800));
+    assert_eq!(
+        config.instance_idle_termination_grace,
+        Duration::from_secs(60)
+    );
+}
+
+#[test]
+fn instance_idle_explicit_values_parse() {
+    use std::time::Duration;
+
+    let config = Config::from_map(&base_with(&[
+        ("INSTANCE_IDLE_GRACE_DURATION", "90s"),
+        ("INSTANCE_IDLE_WARN_DURATION", "2m"),
+        ("INSTANCE_IDLE_TERMINATE_DURATION", "45m"),
+        ("INSTANCE_IDLE_TERMINATION_GRACE_DURATION", "5s"),
+    ]))
+    .expect("explicit idle durations parse");
+    config.validate().expect("explicit idle durations validate");
+    assert_eq!(config.instance_idle_grace, Duration::from_secs(90));
+    assert_eq!(config.instance_idle_warn, Duration::from_secs(120));
+    assert_eq!(config.instance_idle_terminate, Duration::from_secs(2_700));
+    assert_eq!(config.instance_idle_termination_grace, Duration::from_secs(5));
+}
+
+#[test]
+fn instance_idle_zero_terminate_disables_auto_termination() {
+    let config = Config::from_map(&base_with(&[
+        ("INSTANCE_IDLE_TERMINATE_DURATION", "0s"),
+        ("INSTANCE_IDLE_WARN_DURATION", "0s"),
+        ("INSTANCE_IDLE_GRACE_DURATION", "0s"),
+        ("INSTANCE_IDLE_TERMINATION_GRACE_DURATION", "0s"),
+    ]))
+    .expect("0s durations parse");
+    config.validate().expect("disabled terminate allows warn=0 and ordering");
+    assert!(config.instance_idle_terminate.is_zero());
+    assert!(config.instance_idle_warn.is_zero());
+
+    // Disabled terminate skips the warn <= terminate ordering check entirely.
+    let config = Config::from_map(&base_with(&[
+        ("INSTANCE_IDLE_TERMINATE_DURATION", "0s"),
+        ("INSTANCE_IDLE_WARN_DURATION", "1h"),
+    ]))
+    .expect("parses");
+    config.validate().expect("warn > terminate is ignored while disabled");
+}
+
+#[test]
+fn instance_idle_rejects_bad_syntax_and_negative_values() {
+    for (key, value) in [
+        ("INSTANCE_IDLE_GRACE_DURATION", "not-a-duration"),
+        ("INSTANCE_IDLE_WARN_DURATION", "10"),
+        ("INSTANCE_IDLE_TERMINATE_DURATION", "-1s"),
+        ("INSTANCE_IDLE_TERMINATION_GRACE_DURATION", "-5m"),
+    ] {
+        let errors = Config::from_map(&base_with(&[(key, value)]))
+            .expect_err(&format!("{key}={value} must be rejected at parse time"));
+        assert!(
+            errors.to_string().contains(key),
+            "missing parse error for {key}: {errors}"
+        );
+    }
+}
+
+#[test]
+fn instance_idle_rejects_values_above_seven_days() {
+    for key in [
+        "INSTANCE_IDLE_GRACE_DURATION",
+        "INSTANCE_IDLE_WARN_DURATION",
+        "INSTANCE_IDLE_TERMINATE_DURATION",
+        "INSTANCE_IDLE_TERMINATION_GRACE_DURATION",
+    ] {
+        let mut entries = base();
+        entries.push((key, "169h"));
+        let config = Config::from_map(&map(&entries)).expect("169h parses as a duration");
+        let errors = config
+            .validate()
+            .expect_err(&format!("{key}=169h is out of range"));
+        assert!(
+            errors
+                .errors()
+                .iter()
+                .any(|error| error.variable.as_deref() == Some(key)),
+            "missing range error for {key}: {errors}"
+        );
+    }
+
+    let seven_days = Config::from_map(&base_with(&[
+        ("INSTANCE_IDLE_GRACE_DURATION", "168h"),
+        ("INSTANCE_IDLE_WARN_DURATION", "20m"),
+        ("INSTANCE_IDLE_TERMINATE_DURATION", "30m"),
+        ("INSTANCE_IDLE_TERMINATION_GRACE_DURATION", "60s"),
+    ]))
+    .expect("parses");
+    seven_days.validate().expect("168h is in range");
+}
+
+#[test]
+fn instance_idle_warning_must_not_exceed_terminate_when_enabled() {
+    let rejected = Config::from_map(&base_with(&[
+        ("INSTANCE_IDLE_WARN_DURATION", "31m"),
+        ("INSTANCE_IDLE_TERMINATE_DURATION", "30m"),
+    ]))
+    .expect("parses");
+    let errors = rejected
+        .validate()
+        .expect_err("warn > terminate is rejected when enabled");
+    assert!(
+        errors
+            .errors()
+            .iter()
+            .any(|error| error.variable.as_deref() == Some("INSTANCE_IDLE_WARN_DURATION")),
+        "unexpected errors: {errors}"
+    );
+
+    let equal = Config::from_map(&base_with(&[
+        ("INSTANCE_IDLE_WARN_DURATION", "30m"),
+        ("INSTANCE_IDLE_TERMINATE_DURATION", "30m"),
+    ]))
+    .expect("parses");
+    equal.validate().expect("warn == terminate is allowed");
+}
+
+#[test]
+fn instance_idle_enabled_rejects_zero_warning() {
+    let config = Config::from_map(&base_with(&[
+        ("INSTANCE_IDLE_WARN_DURATION", "0s"),
+        ("INSTANCE_IDLE_TERMINATE_DURATION", "30m"),
+    ]))
+    .expect("parses");
+    let errors = config
+        .validate()
+        .expect_err("warn=0 is rejected while termination is enabled");
+    assert!(
+        errors
+            .errors()
+            .iter()
+            .any(|error| error.variable.as_deref() == Some("INSTANCE_IDLE_WARN_DURATION")),
+        "unexpected errors: {errors}"
+    );
+}
+
+#[test]
+fn instance_idle_env_example_lists_the_four_documented_keys() {
+    let example = env_example();
+    assert!(
+        example.contains("Instance idle / self-termination"),
+        "env example missing the idle group heading"
+    );
+    for key in [
+        "INSTANCE_IDLE_GRACE_DURATION=\"10m\"",
+        "INSTANCE_IDLE_WARN_DURATION=\"20m\"",
+        "INSTANCE_IDLE_TERMINATE_DURATION=\"30m\"",
+        "INSTANCE_IDLE_TERMINATION_GRACE_DURATION=\"60s\"",
+    ] {
+        assert!(example.contains(key), "env example missing {key}");
+    }
+}
+
+#[test]
+fn instance_idle_config_debug_exposes_duration_fields() {
+    let config = Config::from_map(&base_with(&[])).expect("parses");
+    let debug = format!("{config:?}");
+    for field in [
+        "instance_idle_grace",
+        "instance_idle_warn",
+        "instance_idle_terminate",
+        "instance_idle_termination_grace",
+    ] {
+        assert!(debug.contains(field), "Config::Debug missing {field}");
+    }
+}
+
+#[test]
+fn instance_idle_rejects_sub_second_durations() {
+    for (key, value) in [
+        ("INSTANCE_IDLE_GRACE_DURATION", "500ms"),
+        ("INSTANCE_IDLE_WARN_DURATION", "1.5s"),
+        ("INSTANCE_IDLE_TERMINATE_DURATION", "1500ms"),
+        ("INSTANCE_IDLE_TERMINATION_GRACE_DURATION", "2.5s"),
+    ] {
+        let config = Config::from_map(&base_with(&[(key, value)]))
+            .expect("sub-second duration parses as a Go duration");
+        let errors = config
+            .validate()
+            .expect_err(&format!("{key}={value} must be rejected as sub-second"));
+        assert!(
+            errors
+                .errors()
+                .iter()
+                .any(|error| error.variable.as_deref() == Some(key)),
+            "missing whole-seconds error for {key}: {errors}"
+        );
+    }
+}

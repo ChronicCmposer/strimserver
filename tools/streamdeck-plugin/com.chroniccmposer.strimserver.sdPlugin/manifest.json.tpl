@@ -24,7 +24,8 @@
       "States": [
         { "Image": "imgs/actions/egress/off",  "TitleAlignment": "bottom" },
         { "Image": "imgs/actions/egress/on",   "TitleAlignment": "bottom" },
-        { "Image": "imgs/actions/egress/warn", "TitleAlignment": "bottom" }
+        { "Image": "imgs/actions/egress/warn", "TitleAlignment": "bottom" },
+        { "Image": "imgs/actions/egress/red",  "TitleAlignment": "bottom" }
       ]
     }
   ]

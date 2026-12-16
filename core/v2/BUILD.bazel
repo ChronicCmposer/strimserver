@@ -114,6 +114,7 @@ rust_library(
         "//third_party/crossbeam-channel:crossbeam_channel",
         "//third_party/flate2:flate2",
         "//third_party/httparse:httparse",
+        "//third_party/libaws:libaws_rs",
         "//third_party/libc:libc",
         "//third_party/log:log",
         "//third_party/serde:serde",
@@ -272,6 +273,20 @@ rust_test(
 rust_test(
     name = "discontinuity_test",
     srcs = ["tests/discontinuity_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib"],
+)
+
+rust_test(
+    name = "termination_test",
+    srcs = ["tests/termination_test.rs", "tests/fake_http.rs"],
+    edition = "2024",
+    deps = [":v2_lib"],
+)
+
+rust_test(
+    name = "preflight_test",
+    srcs = ["tests/preflight_test.rs"],
     edition = "2024",
     deps = [":v2_lib"],
 )

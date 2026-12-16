@@ -4,6 +4,8 @@ load("@aspect_bazel_lib//lib:write_source_files.bzl", "write_source_files")
 exports_files([
     "timer.ts",
     "timer.test.ts",
+    "idle.ts",
+    "idle.test.ts",
     "types.generated.ts",
     "version.ts",
     "version.test.ts",

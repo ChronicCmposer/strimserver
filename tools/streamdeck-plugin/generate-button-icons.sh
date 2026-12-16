@@ -43,6 +43,17 @@ cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/warn.svg <<'EO
 </svg>
 EOF
 
+# RED — red, filled tower, no signal waves (idle warning / termination pending)
+cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/red.svg <<'EOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" width="72" height="72">
+  <rect width="72" height="72" rx="14" fill="#17171a"/>
+  <g fill="#e01b24">
+    <circle cx="36" cy="24" r="4.5"/>
+    <path d="M33 27 h6 l5 28 h-7 l-1.5-9 h-4 L30 55 h-7 z"/>
+  </g>
+</svg>
+EOF
+
 # Action-list icon (20x20 intent) — small tower
 cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/icon.svg <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" width="20" height="20">
@@ -81,7 +92,7 @@ EOF
 
 cd com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress
 
-for state in on off warn; do
+for state in on off warn red; do
   rsvg-convert -w 72  -h 72  "$state.svg" -o "$state.png"
   rsvg-convert -w 144 -h 144 "$state.svg" -o "$state@2x.png"
 done

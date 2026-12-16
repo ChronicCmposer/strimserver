@@ -9,6 +9,14 @@ pub const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 const HEALTH_STATES: [&str; 4] = ["starting", "ok", "degraded", "failed"];
 const SUPERVISOR_STATES: [&str; 4] = ["starting", "healthy", "degraded", "failed"];
 const TASK_STATES: [&str; 5] = ["starting", "running", "backoff", "failed", "stopped"];
+const IDLE_STATES: [&str; 6] = [
+    "auto_terminate_disabled",
+    "egress_running",
+    "boot_grace",
+    "idle_below_warning",
+    "idle_warning",
+    "termination_pending",
+];
 
 pub struct Metrics {
     version: String,
@@ -45,6 +53,8 @@ pub struct Metrics {
     egress_desired: AtomicU64,
     egress_actual: AtomicU64,
     timer_remaining_seconds: AtomicU64,
+    instance_idle_remaining_seconds: AtomicU64,
+    instance_idle_state: AtomicU8,
 
     force_idr: Mutex<BTreeMap<String, u64>>,
     task_restarts: Mutex<BTreeMap<String, u64>>,
@@ -137,6 +147,8 @@ impl Metrics {
             egress_desired: AtomicU64::new(0),
             egress_actual: AtomicU64::new(0),
             timer_remaining_seconds: AtomicU64::new(0),
+            instance_idle_remaining_seconds: AtomicU64::new(0),
+            instance_idle_state: AtomicU8::new(0),
             force_idr: Mutex::new(BTreeMap::new()),
             task_restarts: Mutex::new(BTreeMap::new()),
             task_state: Mutex::new(BTreeMap::new()),
@@ -348,6 +360,18 @@ impl Metrics {
 
     pub fn set_timer_remaining_seconds(&self, remaining: u64) {
         Self::set(&self.timer_remaining_seconds, remaining);
+    }
+
+    pub fn set_instance_idle_remaining_seconds(&self, remaining: u64) {
+        Self::set(&self.instance_idle_remaining_seconds, remaining);
+    }
+
+    pub fn set_instance_idle_state(&self, state: &str) {
+        let index = IDLE_STATES
+            .iter()
+            .position(|candidate| *candidate == state)
+            .unwrap_or(0);
+        self.instance_idle_state.store(index as u8, Ordering::Relaxed);
     }
 
     pub fn set_telemetry_disk_queue_depth(&self, depth: u64) {
@@ -744,6 +768,38 @@ impl Metrics {
 
         header(
             &mut out,
+            "strimserver_instance_idle_remaining_seconds",
+            "gauge",
+            "Current instance idle countdown to termination (seconds)",
+        );
+        sample(
+            &mut out,
+            "strimserver_instance_idle_remaining_seconds",
+            &[],
+            &self
+                .instance_idle_remaining_seconds
+                .load(Ordering::Relaxed)
+                .to_string(),
+        );
+
+        header(
+            &mut out,
+            "strimserver_instance_idle_state",
+            "gauge",
+            "Current instance idle state (1 for current)",
+        );
+        let idle_state = self.instance_idle_state.load(Ordering::Relaxed) as usize;
+        for (index, state) in IDLE_STATES.iter().enumerate() {
+            sample(
+                &mut out,
+                "strimserver_instance_idle_state",
+                &[("state", state)],
+                if index == idle_state { "1" } else { "0" },
+            );
+        }
+
+        header(
+            &mut out,
             "strimserver_last_error_timestamp_seconds",
             "gauge",
             "Last error time per task",
@@ -1022,6 +1078,44 @@ mod tests {
             rendered.contains("strimserver_timer_remaining_seconds 42"),
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn instance_idle_gauges_render_remaining_and_one_hot_state() {
+        let metrics = Metrics::new("test", "test");
+        metrics.set_instance_idle_remaining_seconds(1234);
+        metrics.set_instance_idle_state("idle_warning");
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains("strimserver_instance_idle_remaining_seconds 1234"),
+            "{rendered}"
+        );
+        for state in IDLE_STATES {
+            let expected = if state == "idle_warning" { "1" } else { "0" };
+            let line = format!(
+                "strimserver_instance_idle_state{{state=\"{state}\"}} {expected}"
+            );
+            assert!(rendered.contains(&line), "missing {line}: {rendered}");
+        }
+    }
+
+    #[test]
+    fn instance_idle_state_selection_is_one_hot_for_every_state() {
+        let metrics = Metrics::new("test", "test");
+        for selected in IDLE_STATES {
+            metrics.set_instance_idle_state(selected);
+            let rendered = metrics.render();
+            let ones: Vec<&str> = IDLE_STATES
+                .iter()
+                .copied()
+                .filter(|state| {
+                    rendered.contains(&format!(
+                        "strimserver_instance_idle_state{{state=\"{state}\"}} 1"
+                    ))
+                })
+                .collect();
+            assert_eq!(ones, vec![selected], "selected={selected}");
+        }
     }
 
     #[test]

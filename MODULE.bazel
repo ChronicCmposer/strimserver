@@ -160,10 +160,31 @@ libav_archive = use_repo_rule("//third_party/libav:overlays.bzl", "libav_archive
 # manifest; the calls below only name repositories.
 rust_crate = use_repo_rule("//third_party/rust:rust_crate.bzl", "rust_crate")
 
+# Shared precompiled linter archives (Phase 3). The aarch64 archive is the
+# canonical source for the identical discovery repository rule code; both
+# architecture archives supply gate tools/runners through the wrapper
+# filegroups in //third_party/linters.
+linters = use_extension("//third_party/linters:linters-module-extension.bzl", "linters")
+linters.archive(name = "linters_rust_aarch64", pin = "//third_party/linters:pin_rust_aarch64.json")
+linters.archive(name = "linters_rust_x86_64", pin = "//third_party/linters:pin_rust_x86_64.json")
+use_repo(
+    linters,
+    "linters_rust_aarch64",
+    "linters_rust_x86_64",
+)
+
+# --- libaws (per-consumer pinned module extension) -------------------------
+# strimserver consumes the published-format libaws source artifact via its own
+# pin/extension and passes its existing @curl and @yyjson targets into the
+# macro. There is no bazel_dep on libaws.
+libaws = use_extension("//third_party/libaws:libaws-module-extension.bzl", "libaws")
+libaws.archive(name = "libaws", pin = "//third_party/libaws:pin.json")
+use_repo(libaws, "libaws")
+
 # Discovers the first-party rust_* targets by reading BUILD files; emits
 # @rust_no_comments_targets//:targets.bzl (live, no committed manifest).
 rust_no_comments_targets = use_repo_rule(
-    "//tools/lint/rust:discover.bzl",
+    "@linters_rust_aarch64//:rules/rust/discover.bzl",
     "rust_no_comments_targets",
 )
 rust_no_comments_targets(name = "rust_no_comments_targets")
@@ -533,6 +554,7 @@ rust_crate(name = "httparse")
 rust_crate(name = "itoa")
 rust_crate(name = "libc")
 rust_crate(name = "log")
+rust_crate(name = "memchr")
 rust_crate(name = "nix")
 rust_crate(name = "ppv_lite86")
 rust_crate(name = "rand")
@@ -550,14 +572,10 @@ rust_crate(name = "serde_json")
 rust_crate(name = "proc_macro2")
 rust_crate(name = "quote")
 rust_crate(name = "unicode_ident")
-rust_crate(name = "ra_ap_rustc_lexer")
-rust_crate(name = "unicode_properties")
-rust_crate(name = "unicode_xid")
 rust_crate(name = "flate2")
 rust_crate(name = "miniz_oxide")
 rust_crate(name = "crc32fast")
 rust_crate(name = "adler2")
-rust_crate(name = "memchr")
 rust_crate(name = "zmij")
 rust_crate(name = "thiserror")
 rust_crate(name = "thiserror_impl")

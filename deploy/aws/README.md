@@ -1000,6 +1000,95 @@ bazel test //core/v2:all --platforms=//tools/bazel:linux_arm64
 | Driver stage | leaf/parent readable and traversable | `sudo namei -l /mnt/nvme/nvidia-rpm`; `sudo stat -c '%a %U:%G' /mnt/nvme/nvidia-rpm` |
 | Driver version | staged validator contract (`%{VERSION}` = `620.70.06`; `kmod-nvidia-open*` covered; `nvidia-driver-selinux` exempt) | `rpm -q nvidia-open`; `rpm -qa 'kmod-nvidia-open*' 'nvidia-driver-selinux'` |
 
+### Idle self-termination (v2)
+
+The v2 binary can terminate its own EC2 instance after it has been idle. Four
+environment variables control it (Go-duration syntax; each value must be a whole
+number of seconds because wire fields are integer seconds; max 168h / 604800s):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `INSTANCE_IDLE_GRACE_DURATION` | `10m` | Boot grace before idle accrual starts; paused during this window. |
+| `INSTANCE_IDLE_WARN_DURATION` | `20m` | Idle threshold that enters `idle_warning` (Stream Deck red/alerts). Must be positive and <= terminate when enabled. |
+| `INSTANCE_IDLE_TERMINATE_DURATION` | `30m` | Idle threshold that starts the termination-pending window. `0s` disables auto-termination entirely. |
+| `INSTANCE_IDLE_TERMINATION_GRACE_DURATION` | `60s` | Final grace between pending and the termination attempt; `0s` means immediate. |
+
+A sub-second duration (for example `500ms`) is rejected at startup because the
+`instanceIdle` wire fields are integer seconds. `--check-env` reports these
+validation errors, and `--print-env-example` emits the current defaults/comments.
+
+#### Boot preflight
+
+When `INSTANCE_IDLE_TERMINATE_DURATION` is non-zero, startup runs a fail-closed
+preflight before telemetry/media/control side effects: it reads the instance's
+own IMDSv2 instance-id and region and calls `ec2:TerminateInstances` with
+`DryRun=true` for only that instance. Authorization failures (`EACCES`/auth
+codes), invalid endpoints, and permanent 4xx AWS errors (for example HTTP 400
+validation errors; 408/429 remain retryable) fail fast. Transient failures
+(IMDS/network/5xx/429) are retried up to 5 attempts over roughly 60 seconds.
+The outcome is logged under target `preflight`; exhaustion exits non-zero before
+any media/control startup. With `INSTANCE_IDLE_TERMINATE_DURATION=0s` preflight
+is skipped and logs that it was disabled.
+
+#### States, status, logs, and metrics
+
+`/status` and `/subscribe` expose a top-level `instanceIdle` object with fields
+`state`, `remainingSec`, `idleSec`, `graceRemainingSec`, `warnAfterSec`, and
+`terminateAfterSec` (all integer seconds; `remainingSec` reaches `0` while
+termination is pending). The six wire states are:
+
+- `auto_terminate_disabled` — terminate duration is `0s`
+- `egress_running` — desired or actual egress is active (resets idle accrual)
+- `boot_grace` — within boot grace; idle accrual is paused
+- `idle_below_warning` — strictly idle below the warning threshold
+- `idle_warning` — idle at/above warning, below terminate
+- `termination_pending` — idle at/above terminate; final grace counting down;
+  egress start/desired running cancels pending termination and returns to
+  `egress_running` with reset idle accumulation
+
+State transitions are logged under log target `instance_idle`; termination
+attempts are logged with retry/backoff details by the termination worker.
+Prometheus metrics are `strimserver_instance_idle_remaining_seconds` and
+`strimserver_instance_idle_state{state="..."}`. A process restart is a fresh
+lifecycle (boot grace restarts; nothing is persisted across restarts).
+
+#### Stream Deck behavior and controller compatibility
+
+For `idle_warning` and `termination_pending` the Stream Deck action renders a
+red state image (state index 3) with a clamped `m:ss` countdown and raises one
+alert when entering each state (deduplicated per state transition). The plugin
+only displays the warning/countdown and never terminates or stops egress
+itself; the controller is the sole enforcement path. Against an older controller
+that sends no `instanceIdle` object, the plugin treats idle fields as absent
+and renders the normal egress state.
+
+#### IAM and launch tag
+
+The instance role policy allows `ec2:TerminateInstances` only on instances that
+satisfy both `ec2:ResourceTag/Project=<project>` and
+`ec2:ResourceTag/SelfTerminate=true`. `stackctl launch` tags each new instance
+`SelfTerminate=true` immediately after `RunInstances` (before the ready waiter);
+a tag failure fails the launch and terminates the instance. The operator policy
+has a `CreateTagsSelfTerminate` exception allowing `ec2:CreateTags` with
+`aws:RequestTag/SelfTerminate=true` and only the `SelfTerminate` tag key on
+Project-tagged instances; the normal `CreateTagsOnLaunch` statement still
+covers the initial launch tags. Apply the updated operator stack with
+`stackctl provision` before relying on self-termination.
+
+Two operational limitations are intentional and documented here:
+
+- **DDNS is not updated on self-termination.** The controller only terminates
+  the instance; it cannot change the Namecheap A record. The record stays
+  stale (pointing at the terminated instance's IP) until the operator runs
+  `stackctl reset-ddns` or launches a replacement instance (which updates the
+  record to the new IP). Do not assume the FQDN stops resolving to a dead IP.
+- **No watchdog / no systemd restart.** `deploy/aws/strimserver-v2.service.template`
+  has no `Restart=` setting. If the v2 process crashes or hangs before it
+  triggers termination, idle self-termination never runs; recovery is an
+  operator action (inspect the host/service, or terminate/replace the instance
+  externally with `stackctl terminate` / a new `stackctl launch`). A crash is
+  not retried by systemd.
+
 **NVMe / instance store:** `/mnt/nvme` is instance-store scratch and the
 containerd root/state. Everything under it — containerd root/state,
 `video-files`, logs, the staged `nvidia-rpm` closure, the deployment bundle, and

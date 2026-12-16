@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod http;
+pub mod idle;
 pub mod metrics;
 pub mod routes;
 pub mod server;

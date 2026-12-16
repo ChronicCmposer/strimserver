@@ -1,7 +1,10 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use super::idle::{
+    IdleConfig, IdleState, IdleTracker, IdleUpdate, InstanceIdleSnapshot,
+};
 use super::timer::{TimerError, TimerModel, TimerSnapshot, TimerState};
 use crate::media::timer_clock::{AnchorPolicy, MediaTimerClock};
 
@@ -104,6 +107,8 @@ pub struct StatusSnapshot {
     pub stages: StagesStatus,
     pub timer: TimerSnapshot,
     pub health: HealthSnapshot,
+    #[serde(rename = "instanceIdle")]
+    pub instance_idle: InstanceIdleSnapshot,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +124,7 @@ pub struct ControllerState {
     last_exit: Option<String>,
     dropped_frames: i64,
     reconnect_count: i64,
+    idle: IdleTracker,
 }
 
 impl ControllerState {
@@ -127,6 +133,20 @@ impl ControllerState {
     }
 
     pub fn with_timer_clock(default_target: Duration, clock: MediaTimerClock) -> Self {
+        Self::with_timer_clock_and_idle(
+            default_target,
+            clock,
+            IdleConfig::default(),
+            Instant::now(),
+        )
+    }
+
+    pub fn with_timer_clock_and_idle(
+        default_target: Duration,
+        clock: MediaTimerClock,
+        idle_config: IdleConfig,
+        started_at: Instant,
+    ) -> Self {
         Self {
             paths: PathsStatus::default(),
             egress_desired: false,
@@ -139,6 +159,7 @@ impl ControllerState {
             last_exit: None,
             dropped_frames: 0,
             reconnect_count: 0,
+            idle: IdleTracker::new(idle_config, started_at),
         }
     }
 
@@ -179,6 +200,39 @@ impl ControllerState {
 
     pub fn health_mut(&mut self) -> &mut HealthSnapshot {
         &mut self.health
+    }
+
+    pub fn instance_idle(&self) -> InstanceIdleSnapshot {
+        self.idle.snapshot()
+    }
+
+    /// Recompute the idle state from the current egress desired/actual bits.
+    /// The control loop calls this on commands, events, and every reconcile
+    /// tick so countdown transitions happen even with no client traffic.
+    pub fn update_idle(&mut self, now: Instant) -> IdleUpdate {
+        let update = self.idle.observe(now, self.egress_desired, self.egress_actual);
+        if update.changed {
+            let s = update.snapshot;
+            let level_message = format!(
+                "state={} previous={} idle_sec={} remaining_sec={} grace_remaining_sec={} warn_after_sec={} terminate_after_sec={}",
+                s.state.as_str(),
+                update.previous_state.as_str(),
+                s.idle_sec,
+                s.remaining_sec,
+                s.grace_remaining_sec,
+                s.warn_after_sec,
+                s.terminate_after_sec,
+            );
+            match s.state {
+                IdleState::IdleWarning | IdleState::TerminationPending => {
+                    log::warn!(target: "instance_idle", "{level_message}");
+                }
+                _ => {
+                    log::info!(target: "instance_idle", "{level_message}");
+                }
+            }
+        }
+        update
     }
 
     pub fn egress_desired(&self) -> bool {
@@ -316,6 +370,7 @@ impl ControllerState {
             },
             timer: self.timer.snapshot(&self.clock),
             health: self.health.clone(),
+            instance_idle: self.idle.snapshot(),
         }
     }
 
@@ -334,6 +389,15 @@ pub fn seeded_state_with_clock(
     clock: MediaTimerClock,
 ) -> ControllerState {
     ControllerState::with_timer_clock(default_target, clock)
+}
+
+pub fn seeded_state_with_clock_and_idle(
+    default_target: Duration,
+    clock: MediaTimerClock,
+    idle_config: IdleConfig,
+    started_at: Instant,
+) -> ControllerState {
+    ControllerState::with_timer_clock_and_idle(default_target, clock, idle_config, started_at)
 }
 
 #[cfg(test)]

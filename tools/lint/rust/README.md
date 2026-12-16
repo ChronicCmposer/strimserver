@@ -1,5 +1,11 @@
 # Rust no-comments lint
 
+The lint tool, gate runner, rule constructor, and discovery repository rule are
+now shipped by the shared precompiled `linters` archives (`@linters_rust_<arch>`).
+This package is a thin gate that preserves the canonical
+`//tools/lint/rust:no_comments` label and passes the archive-backed wrapper
+labels from `//third_party/linters`.
+
 This directory provides the repository's single gate for the settled policy that
 **first-party Rust code contains no comment tokens**.
 

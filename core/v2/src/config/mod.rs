@@ -22,6 +22,11 @@ pub const DEFAULT_SRT_PASSPHRASE_FILE: &str = "/run/secrets/srt-passphrase";
 pub const DEFAULT_OFFLINE_FILE: &str = "/video-files/strimserver-offline-2160p60.mp4";
 pub const DEFAULT_EGRESS_VIDEO_BITRATE: u64 = 2_500_000;
 pub const DEFAULT_EGRESS_AUDIO_BITRATE: u64 = 160_000;
+pub const DEFAULT_INSTANCE_IDLE_GRACE: Duration = Duration::from_secs(600);
+pub const DEFAULT_INSTANCE_IDLE_WARN: Duration = Duration::from_secs(1_200);
+pub const DEFAULT_INSTANCE_IDLE_TERMINATE: Duration = Duration::from_secs(1_800);
+pub const DEFAULT_INSTANCE_IDLE_TERMINATION_GRACE: Duration = Duration::from_secs(60);
+pub const MAX_INSTANCE_IDLE_DURATION: Duration = Duration::from_secs(604_800);
 
 const NVENC_PRESETS: &[&str] = &[
     "p1", "p2", "p3", "p4", "p5", "p6", "p7", "fast", "medium", "slow", "hq", "ll", "llhq", "llhp",
@@ -202,6 +207,11 @@ pub struct Config {
 
     pub offline_file: PathBuf,
 
+    pub instance_idle_grace: Duration,
+    pub instance_idle_warn: Duration,
+    pub instance_idle_terminate: Duration,
+    pub instance_idle_termination_grace: Duration,
+
     pub env_file: PathBuf,
     pub warnings: Vec<String>,
     present: HashSet<String>,
@@ -249,6 +259,10 @@ impl Default for Config {
             twitch_stream_key: SecretString::new(String::new()),
             bandwidth_test: false,
             offline_file: PathBuf::from(DEFAULT_OFFLINE_FILE),
+            instance_idle_grace: DEFAULT_INSTANCE_IDLE_GRACE,
+            instance_idle_warn: DEFAULT_INSTANCE_IDLE_WARN,
+            instance_idle_terminate: DEFAULT_INSTANCE_IDLE_TERMINATE,
+            instance_idle_termination_grace: DEFAULT_INSTANCE_IDLE_TERMINATION_GRACE,
             env_file: PathBuf::from(DEFAULT_ENV_FILE),
             warnings: Vec::new(),
             present: HashSet::new(),
@@ -316,6 +330,13 @@ impl fmt::Debug for Config {
             .field("twitch_stream_key", &"<redacted>")
             .field("bandwidth_test", &self.bandwidth_test)
             .field("offline_file", &self.offline_file)
+            .field("instance_idle_grace", &self.instance_idle_grace)
+            .field("instance_idle_warn", &self.instance_idle_warn)
+            .field("instance_idle_terminate", &self.instance_idle_terminate)
+            .field(
+                "instance_idle_termination_grace",
+                &self.instance_idle_termination_grace,
+            )
             .field("env_file", &self.env_file)
             .field("warnings", &self.warnings)
             .finish()
@@ -561,6 +582,48 @@ impl Config {
             604_800,
         );
 
+        for (key, value) in [
+            ("INSTANCE_IDLE_GRACE_DURATION", self.instance_idle_grace),
+            ("INSTANCE_IDLE_WARN_DURATION", self.instance_idle_warn),
+            ("INSTANCE_IDLE_TERMINATE_DURATION", self.instance_idle_terminate),
+            (
+                "INSTANCE_IDLE_TERMINATION_GRACE_DURATION",
+                self.instance_idle_termination_grace,
+            ),
+        ] {
+            if value > MAX_INSTANCE_IDLE_DURATION {
+                errors.push(ConfigError::new(
+                    key,
+                    format!(
+                        "must be <= 168h (7 days), got {}",
+                        value.as_secs()
+                    ),
+                ));
+            }
+            if value.subsec_nanos() != 0 {
+                errors.push(ConfigError::new(
+                    key,
+                    format!(
+                        "must be a whole number of seconds (wire fields are integer seconds), got {:?}",
+                        value
+                    ),
+                ));
+            }
+        }
+        if !self.instance_idle_terminate.is_zero() {
+            if self.instance_idle_warn.is_zero() {
+                errors.push(ConfigError::new(
+                    "INSTANCE_IDLE_WARN_DURATION",
+                    "must be positive when auto-termination is enabled",
+                ));
+            } else if self.instance_idle_warn > self.instance_idle_terminate {
+                errors.push(ConfigError::new(
+                    "INSTANCE_IDLE_WARN_DURATION",
+                    "must be <= INSTANCE_IDLE_TERMINATE_DURATION (allow equal)",
+                ));
+            }
+        }
+
         errors
     }
 }
@@ -661,6 +724,31 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         },
         None => {}
     }
+
+    config.instance_idle_grace = parse_duration(
+        environment,
+        "INSTANCE_IDLE_GRACE_DURATION",
+        config.instance_idle_grace,
+        &mut errors,
+    );
+    config.instance_idle_warn = parse_duration(
+        environment,
+        "INSTANCE_IDLE_WARN_DURATION",
+        config.instance_idle_warn,
+        &mut errors,
+    );
+    config.instance_idle_terminate = parse_duration(
+        environment,
+        "INSTANCE_IDLE_TERMINATE_DURATION",
+        config.instance_idle_terminate,
+        &mut errors,
+    );
+    config.instance_idle_termination_grace = parse_duration(
+        environment,
+        "INSTANCE_IDLE_TERMINATION_GRACE_DURATION",
+        config.instance_idle_termination_grace,
+        &mut errors,
+    );
 
     config.ffmpeg_nice = parse_num(environment, "FFMPEG_NICE", config.ffmpeg_nice, &mut errors);
     config.ffmpeg_log_level = environment
@@ -1287,6 +1375,30 @@ pub fn env_example() -> String {
             Some("path to the sourced env file"),
             "STRIMSERVER_ENV_FILE",
             DEFAULT_ENV_FILE,
+        ),
+        (
+            "Instance idle / self-termination",
+            Some("boot grace before idle accrual starts; paused during this window"),
+            "INSTANCE_IDLE_GRACE_DURATION",
+            "10m",
+        ),
+        (
+            "Instance idle / self-termination",
+            Some("idle threshold at which state enters idle_warning (red/alerts)"),
+            "INSTANCE_IDLE_WARN_DURATION",
+            "20m",
+        ),
+        (
+            "Instance idle / self-termination",
+            Some("idle threshold that starts termination; 0s disables auto-termination"),
+            "INSTANCE_IDLE_TERMINATE_DURATION",
+            "30m",
+        ),
+        (
+            "Instance idle / self-termination",
+            Some("final grace before the termination attempt starts; 0s means immediate"),
+            "INSTANCE_IDLE_TERMINATION_GRACE_DURATION",
+            "60s",
         ),
         (
             "Twitch / egress",

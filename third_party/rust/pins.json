@@ -474,46 +474,6 @@
       "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"unicode_ident\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_name = \"unicode_ident\",\n    crate_root = \"src/lib.rs\",\n    edition = \"2021\",\n    version = \"{{version}}\",\n)\n"
     },
     {
-      "name": "memchr",
-      "crate": "memchr",
-      "version": "2.8.3",
-      "url": "https://static.crates.io/crates/memchr/memchr-2.8.3.crate",
-      "sha256": "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98",
-      "strip_prefix": "memchr-2.8.3",
-      "license": "Unlicense OR MIT",
-      "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"memchr\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_features = [\"std\", \"alloc\"],\n    crate_name = \"memchr\",\n    crate_root = \"src/lib.rs\",\n    edition = \"2021\",\n    rustc_flags = [\n        \"--check-cfg=cfg(feature, values(\\\"alloc\\\",\\\"avx2\\\",\\\"logging\\\",\\\"neon\\\",\\\"simd128\\\",\\\"sse2\\\",\\\"std\\\"))\",\n        \"--check-cfg=cfg(miri)\",\n        \"--check-cfg=cfg(test)\",\n    ],\n    version = \"{{version}}\",\n)\n"
-    },
-    {
-      "name": "ra_ap_rustc_lexer",
-      "crate": "ra-ap-rustc_lexer",
-      "version": "0.100.0",
-      "url": "https://static.crates.io/crates/ra-ap-rustc_lexer/ra-ap-rustc_lexer-0.100.0.crate",
-      "sha256": "c8358702c2a510ea84ba5801ddc047d9ad9520902cfb0e6173277610cdce2c9c",
-      "strip_prefix": "ra-ap-rustc_lexer-0.100.0",
-      "license": "MIT / Apache-2.0",
-      "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"ra_ap_rustc_lexer\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_name = \"ra_ap_rustc_lexer\",\n    crate_root = \"src/lib.rs\",\n    # Upstream rustc_lexer ships edition 2024 (verified in its Cargo.toml).\n    edition = \"2024\",\n    rustc_flags = [\n        \"--check-cfg=cfg(test)\",\n    ],\n    version = \"{{version}}\",\n    deps = [\n        \"@memchr//:memchr\",\n        \"@unicode_properties//:unicode_properties\",\n        \"@unicode_xid//:unicode_xid\",\n    ],\n)\n"
-    },
-    {
-      "name": "unicode_properties",
-      "crate": "unicode-properties",
-      "version": "0.1.5",
-      "url": "https://static.crates.io/crates/unicode-properties/unicode-properties-0.1.5.crate",
-      "sha256": "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833",
-      "strip_prefix": "unicode-properties-0.1.5",
-      "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
-      "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"unicode_properties\",\n    srcs = glob([\"src/**/*.rs\"]),\n    # The consumer (ra_ap_rustc_lexer) sets default-features = false with\n    # features = [\"emoji\"], so enable only emoji here.\n    crate_features = [\"emoji\"],\n    crate_name = \"unicode_properties\",\n    crate_root = \"src/lib.rs\",\n    # Upstream defaults to general-category + emoji; only emoji is needed and\n    # its crate is edition 2021.\n    edition = \"2021\",\n    rustc_flags = [\n        \"--check-cfg=cfg(feature, values(\\\"default\\\",\\\"emoji\\\",\\\"general-category\\\"))\",\n        \"--check-cfg=cfg(test)\",\n    ],\n    version = \"{{version}}\",\n)\n"
-    },
-    {
-      "name": "unicode_xid",
-      "crate": "unicode-xid",
-      "version": "0.2.6",
-      "url": "https://static.crates.io/crates/unicode-xid/unicode-xid-0.2.6.crate",
-      "sha256": "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853",
-      "strip_prefix": "unicode-xid-0.2.6",
-      "license": "MIT OR Apache-2.0",
-      "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"unicode_xid\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_name = \"unicode_xid\",\n    crate_root = \"src/lib.rs\",\n    # Upstream Cargo.toml has no edition key, which means edition 2015.\n    edition = \"2015\",\n    rustc_flags = [\n        \"--check-cfg=cfg(feature, values(\\\"bench\\\",\\\"default\\\",\\\"no_std\\\"))\",\n        \"--check-cfg=cfg(test)\",\n    ],\n    version = \"{{version}}\",\n)\n"
-    },
-    {
       "name": "zmij",
       "crate": "zmij",
       "version": "1.0.23",
@@ -566,6 +526,16 @@
       "license": "0BSD OR MIT OR Apache-2.0",
       "dir": "third_party/adler2",
       "build_file": "//third_party/adler2:BUILD.adler2"
+    },
+    {
+      "name": "memchr",
+      "crate": "memchr",
+      "version": "2.8.3",
+      "url": "https://static.crates.io/crates/memchr/memchr-2.8.3.crate",
+      "sha256": "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98",
+      "strip_prefix": "memchr-2.8.3",
+      "license": "Unlicense OR MIT",
+      "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"memchr\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_features = [\"std\", \"alloc\"],\n    crate_name = \"memchr\",\n    crate_root = \"src/lib.rs\",\n    edition = \"2021\",\n    rustc_flags = [\n        \"--check-cfg=cfg(feature, values(\\\"alloc\\\",\\\"avx2\\\",\\\"logging\\\",\\\"neon\\\",\\\"simd128\\\",\\\"sse2\\\",\\\"std\\\"))\",\n        \"--check-cfg=cfg(miri)\",\n        \"--check-cfg=cfg(test)\",\n    ],\n    version = \"{{version}}\",\n)\n"
     }
   ]
 }

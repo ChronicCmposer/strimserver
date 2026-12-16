@@ -93,6 +93,54 @@ fn read_ws_text_frame<R: Read>(reader: &mut R) -> String {
     String::from_utf8(payload).expect("text frame utf-8")
 }
 
+fn assert_instance_idle_shape(value: &serde_json::Value) {
+    let object = value
+        .as_object()
+        .unwrap_or_else(|| panic!("instanceIdle must be an object: {value}"));
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "graceRemainingSec",
+            "idleSec",
+            "remainingSec",
+            "state",
+            "terminateAfterSec",
+            "warnAfterSec",
+        ],
+        "instanceIdle must have exactly the six contract keys: {value}"
+    );
+    let state = object
+        .get("state")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("instanceIdle.state must be a string: {value}"));
+    assert!(
+        matches!(
+            state,
+            "auto_terminate_disabled"
+                | "egress_running"
+                | "boot_grace"
+                | "idle_below_warning"
+                | "idle_warning"
+                | "termination_pending"
+        ),
+        "unexpected instanceIdle state: {state}"
+    );
+    for key in [
+        "remainingSec",
+        "idleSec",
+        "graceRemainingSec",
+        "warnAfterSec",
+        "terminateAfterSec",
+    ] {
+        assert!(
+            object.get(key).and_then(serde_json::Value::as_i64).is_some(),
+            "instanceIdle.{key} must be an integer: {value}"
+        );
+    }
+}
+
 #[test]
 fn route_table_is_exact_and_distinguishes_405_from_404() {
     for (method, path, route) in [
@@ -524,6 +572,7 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
         let mut state = ControllerState::new(Duration::ZERO);
         while let Ok(command) = command_rx.recv() {
             let _ = apply_command(&mut state, command);
+            state.update_idle(Instant::now());
             bus.publish(state.snapshot());
         }
     });
@@ -556,9 +605,20 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
     assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
     assert_build_headers(&headers);
     let status: serde_json::Value = serde_json::from_str(&body).expect("status json");
-    for key in ["paths", "stages", "timer", "health"] {
+    for key in ["paths", "stages", "timer", "health", "instanceIdle"] {
         assert!(status.get(key).is_some(), "missing /status.{key}: {body}");
     }
+    assert_instance_idle_shape(&status["instanceIdle"]);
+    assert_eq!(status["instanceIdle"]["state"], "boot_grace");
+    assert_eq!(status["instanceIdle"]["warnAfterSec"], 1200);
+    assert_eq!(status["instanceIdle"]["terminateAfterSec"], 1800);
+    let grace_remaining = status["instanceIdle"]["graceRemainingSec"]
+        .as_i64()
+        .expect("graceRemainingSec integer");
+    assert!(
+        (1..=600).contains(&grace_remaining),
+        "boot grace remaining out of range: {grace_remaining}"
+    );
     for key in [
         "restartCount",
         "lastError",
@@ -593,6 +653,9 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
         "running"
     );
     assert_eq!(status["timer"]["state"], "armed");
+    assert_instance_idle_shape(&status["instanceIdle"]);
+    assert_eq!(status["instanceIdle"]["state"], "egress_running");
+    assert_eq!(status["instanceIdle"]["remainingSec"], 0);
 
     let (headers, frame) = ws_subscribe(addr);
     assert!(headers.starts_with("HTTP/1.1 101"), "headers: {headers}");
@@ -610,14 +673,101 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
         "headers: {headers}"
     );
     let snapshot: serde_json::Value = serde_json::from_str(&frame).expect("snapshot json");
-    for key in ["paths", "stages", "timer", "health"] {
+    for key in ["paths", "stages", "timer", "health", "instanceIdle"] {
         assert!(snapshot.get(key).is_some(), "missing snapshot.{key}: {frame}");
     }
+    assert_instance_idle_shape(&snapshot["instanceIdle"]);
+    assert_eq!(snapshot["instanceIdle"]["state"], "egress_running");
 
     server.shutdown();
     drop(server);
     drop(context);
     responder.join().expect("control responder exits");
+}
+
+#[test]
+fn subscribe_initial_and_update_frames_carry_exact_instance_idle_shape() {
+    let bus = Arc::new(StatusBus::new(
+        ControllerState::new(Duration::ZERO).snapshot(),
+    ));
+    let (commands, command_rx) = bounded(8);
+    let handle = ControlHandle::new(commands, bus.clone());
+    let responder = thread::spawn(move || {
+        let mut state = ControllerState::new(Duration::ZERO);
+        while let Ok(command) = command_rx.recv() {
+            let _ = apply_command(&mut state, command);
+            state.update_idle(Instant::now());
+            bus.publish(state.snapshot());
+        }
+    });
+    let context = Arc::new(ControlContext {
+        control: handle,
+        auth: Arc::new(Auth::from_token(None).expect("auth disabled")),
+        metrics: Arc::new(Metrics::new(TEST_BUILD_VERSION, "e2e")),
+        health: Arc::new(RwLock::new(HealthSnapshot::starting())),
+        telemetry: Arc::new(
+            strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
+        ),
+        version: TEST_BUILD_VERSION.to_owned(),
+        commit: "e2e".to_owned(),
+    });
+    let mut server = ControlServer::start(
+        "127.0.0.1:0".parse().expect("loopback address"),
+        context.clone(),
+    )
+    .expect("start control server");
+    let addr = server.local_addr();
+
+    let mut stream = TcpStream::connect(addr).expect("connect websocket");
+    stream.set_read_timeout(Some(IO_WAIT)).expect("read timeout");
+    let mut reader = BufReader::new(stream.try_clone().expect("clone websocket"));
+    write!(
+        stream,
+        "GET /subscribe HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .expect("write handshake");
+    stream.flush().expect("flush handshake");
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).expect("read handshake line");
+        assert!(read > 0, "server closed before the handshake response");
+        head.push_str(&line);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    assert!(head.starts_with("HTTP/1.1 101"), "headers: {head}");
+
+    let initial = read_ws_text_frame(&mut reader);
+    let initial: serde_json::Value = serde_json::from_str(&initial).expect("initial frame json");
+    assert_instance_idle_shape(&initial["instanceIdle"]);
+    assert_eq!(initial["instanceIdle"]["state"], "boot_grace");
+
+    let (headers, body) = post(
+        addr,
+        "/control",
+        r#"{"component":"egress","action":"start","durationSec":60}"#,
+    );
+    assert!(headers.starts_with("HTTP/1.1 204"), "headers: {headers}");
+    assert!(body.is_empty(), "204 body must be empty, got {body:?}");
+
+    let update = read_ws_text_frame(&mut reader);
+    let update: serde_json::Value = serde_json::from_str(&update).expect("update frame json");
+    assert_instance_idle_shape(&update["instanceIdle"]);
+    assert_eq!(update["instanceIdle"]["state"], "egress_running");
+    assert_eq!(update["instanceIdle"]["remainingSec"], 0);
+    assert_eq!(update["stages"]["single_stage_egress"]["desired"], "running");
+
+    server.shutdown();
+    drop(server);
+    drop(context);
+    let _ = responder.join();
 }
 
 #[test]

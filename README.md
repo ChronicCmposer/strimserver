@@ -272,6 +272,58 @@ Compatibility is additive: an older client ignores the extra
 `timer` field, and the current plugin treats a missing `timer`
 as `idle`.
 
+### Instance idle / self-termination
+
+The v2 controller can terminate its own EC2 instance after it has been idle.
+Four environment variables control it (Go-duration syntax; values must be whole
+seconds and <= 168h; sub-second values such as `500ms` are rejected):
+
+- `INSTANCE_IDLE_GRACE_DURATION` — boot grace before idle accrual starts
+  (default `10m`; accrual paused during grace)
+- `INSTANCE_IDLE_WARN_DURATION` — threshold entering `idle_warning`
+  (default `20m`; must be positive and <= terminate when enabled)
+- `INSTANCE_IDLE_TERMINATE_DURATION` — threshold entering
+  `termination_pending` (default `30m`; `0s` disables auto-termination)
+- `INSTANCE_IDLE_TERMINATION_GRACE_DURATION` — final grace before the
+  termination attempt (default `60s`; `0s` means immediate)
+
+When auto-termination is enabled (`INSTANCE_IDLE_TERMINATE_DURATION` non-zero),
+startup runs a fail-closed preflight before any media/control side effect:
+IMDSv2 instance-id/region lookup plus a `TerminateInstances` `DryRun=true` for
+only the own instance. Auth/EACCES failures and permanent 4xx AWS errors (except
+408/429) fail fast; transient failures retry up to 5 attempts over ~60s. Logs
+use target `preflight`; exhausted preflight exits non-zero. `0s` skips preflight
+and logs that it is disabled.
+
+`/status` and `/subscribe` carry `instanceIdle` with `state`, `remainingSec`,
+`idleSec`, `graceRemainingSec`, `warnAfterSec`, and `terminateAfterSec`. The six
+states are `auto_terminate_disabled`, `egress_running`, `boot_grace`,
+`idle_below_warning`, `idle_warning`, and `termination_pending`. Starting egress
+(or desired running) during a pending termination cancels it and returns to
+`egress_running` with idle accumulation reset. Transitions log under target
+`instance_idle`; metrics are
+`strimserver_instance_idle_remaining_seconds` and
+`strimserver_instance_idle_state{state="..."}`.
+
+The Stream Deck action shows a red state with an `m:ss` countdown and one
+deduplicated alert when entering `idle_warning` and `termination_pending`; it
+never stops egress or terminates the instance itself. An older controller
+without `instanceIdle` keeps rendering the normal egress state.
+
+The instance role may call `ec2:TerminateInstances` only for instances tagged
+`Project=<project>` **and** `SelfTerminate=true`; `stackctl launch` adds
+`SelfTerminate=true` immediately after `RunInstances`, and the operator policy
+has a `CreateTagsSelfTerminate` exception for that tag (see
+`deploy/aws/README.md`).
+
+Known limitations: DDNS is not updated on self-termination, so the A record
+stays stale until `stackctl reset-ddns` (default parks at `0.0.0.0`) or the next
+launch updates it. There is no systemd watchdog and no `Restart=` on the v2
+unit, so a crash or hang prevents self-termination and requires operator action
+(`stackctl terminate`/`launch`). Preflight retries transient errors only; a
+permanent error exits at startup rather than waiting out the ~60s budget.
+A process restart starts a fresh idle lifecycle (boot grace restarts).
+
 ## Features and capabilities
 
 - Encrypted SRT ingest on a configurable port, defaulting to

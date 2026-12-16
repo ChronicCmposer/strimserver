@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::{bounded, Receiver, Sender};
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -11,9 +11,12 @@ use strimserver_v2::config::Config;
 #[allow(unused_imports)]
 use strimserver_v2::control::{
     apply_command, auth, metrics, server::ControlServer,
-    state::{seeded_state, seeded_state_with_clock}, ControlCommand, ControlContext, ControlHandle,
-    DesiredEgress, StatusBus,
+    state::{seeded_state, seeded_state_with_clock, seeded_state_with_clock_and_idle},
+    ControlCommand, ControlContext, ControlHandle, DesiredEgress, StatusBus,
 };
+use strimserver_v2::control::idle::{IdleConfig, IdleUpdate};
+use strimserver_v2::preflight::{self, PreflightSettings};
+use strimserver_v2::termination::{TerminationSettings, TerminationWorker};
 use strimserver_v2::media::MediaTimerClock;
 use strimserver_v2::media::source::{ProductionSourceFactory, SourceFactory};
 use strimserver_v2::health::{
@@ -105,6 +108,7 @@ fn run_check_env() -> Result<ExitCode, String> {
 }
 
 fn run_daemon() -> Result<(), String> {
+    let process_started_at = Instant::now();
     let config = load_config_and_apply_logging()?;
     redact_config_secrets(&config);
 
@@ -114,6 +118,20 @@ fn run_daemon() -> Result<(), String> {
     config
         .check_offline_file()
         .map_err(|error| error.to_string())?;
+
+    // Fail-closed boot preflight: must run before telemetry/media/control
+    // startup or any other side effect. Disabled auto-termination returns
+    // Ok(None) and skips the AWS checks entirely.
+    let preflight_result = preflight::run_startup_preflight(&config, &PreflightSettings::default())
+        .map_err(|error| error.to_string())?;
+    let termination_worker = match preflight_result {
+        Some(result) => Some(TerminationWorker::spawn(
+            result.instance_id,
+            result.region,
+            TerminationSettings::default(),
+        )?),
+        None => None,
+    };
 
     let SupervisorChannels {
         desired_tx,
@@ -160,8 +178,17 @@ fn run_daemon() -> Result<(), String> {
         timer_clock.clone(),
         source_factory,
     )?;
-    let state = seeded_state_with_clock(config.stream_target_duration, timer_clock.clone());
+    let mut state = seeded_state_with_clock_and_idle(
+        config.stream_target_duration,
+        timer_clock.clone(),
+        IdleConfig::from_config(&config),
+        process_started_at,
+    );
+    // Prime idle/health/egress gauges from the seeded state so /metrics never
+    // disagrees with the initial /status snapshot before the first control tick.
+    update_metrics_from_state(&mut state, &metrics);
     let bus = Arc::new(StatusBus::new(state.snapshot()));
+    let shutdown_bound = config.derived_shutdown_bound();
 
     let (command_tx, command_rx) = bounded(usize::from(config.controller_actions_buffer_size));
     let (control_done_tx, control_done_rx) = bounded(1);
@@ -183,6 +210,8 @@ fn run_daemon() -> Result<(), String> {
                     metrics,
                     timer_clock,
                     config.controller_reconcile_interval,
+                    termination_worker,
+                    shutdown_bound,
                     control_done_tx,
                 );
             })
@@ -214,7 +243,6 @@ fn run_daemon() -> Result<(), String> {
     wait_for_shutdown_signal()?;
     log::info!(target: "control", "shutdown signal received");
 
-    let shutdown_bound = config.derived_shutdown_bound();
     let drain = media.shutdown(shutdown_bound);
     match drain.outcome {
         DrainOutcome::Joined | DrainOutcome::NotRunning if drain.timed_out.is_empty() => {
@@ -252,6 +280,20 @@ fn run_daemon() -> Result<(), String> {
     Ok(())
 }
 
+fn refresh_idle(
+    state: &mut strimserver_v2::control::state::ControllerState,
+    worker: &Option<TerminationWorker>,
+) -> IdleUpdate {
+    let update = state.update_idle(Instant::now());
+    if let Some(worker) = worker {
+        worker.set_egress_active(state.egress_desired() || state.egress_actual());
+        if update.start_termination {
+            worker.request_attempt();
+        }
+    }
+    update
+}
+
 fn run_control_thread(
     mut state: strimserver_v2::control::state::ControllerState,
     command_rx: Receiver<ControlCommand>,
@@ -263,6 +305,8 @@ fn run_control_thread(
     metrics: Arc<metrics::Metrics>,
     _timer_clock: MediaTimerClock,
     reconcile_interval: Duration,
+    mut termination_worker: Option<TerminationWorker>,
+    shutdown_bound: Duration,
     done: Sender<()>,
 ) {
     let ticker = crossbeam_channel::tick(reconcile_interval);
@@ -281,6 +325,7 @@ fn run_control_thread(
                             forwarded_desired = Some(wanted);
                         }
                     }
+                    refresh_idle(&mut state, &termination_worker);
                     publish_current(&mut state, &health, &metrics, &bus);
                 }
                 Err(_) => break,
@@ -316,6 +361,7 @@ fn run_control_thread(
                             }
                         }
                     }
+                    refresh_idle(&mut state, &termination_worker);
                     publish_current(&mut state, &health, &metrics, &bus);
                 }
                 Ok(SupervisorEvent::Task(event)) => {
@@ -359,6 +405,7 @@ fn run_control_thread(
                         }
                         TaskEventKind::Tolerated => {}
                     }
+                    refresh_idle(&mut state, &termination_worker);
                     publish_current(&mut state, &health, &metrics, &bus);
                 }
                 Err(_) => break,
@@ -371,12 +418,14 @@ fn run_control_thread(
                     if let Some(status) = event.normalized {
                         state.set_normalized(status);
                     }
+                    refresh_idle(&mut state, &termination_worker);
                     publish_current(&mut state, &health, &metrics, &bus);
                 }
                 Err(_) => break,
             },
             recv(ticker) -> _ => {
                 sync_health_from_runtime(&mut state, &health);
+                refresh_idle(&mut state, &termination_worker);
                 let wanted = state.egress_desired();
                 if forwarded_desired != Some(wanted) {
                     let desired = if wanted {
@@ -392,6 +441,9 @@ fn run_control_thread(
                 bus.publish(state.snapshot());
             },
         }
+    }
+    if let Some(mut worker) = termination_worker.take() {
+        worker.shutdown(shutdown_bound);
     }
     let _ = done.send(());
 }
@@ -422,6 +474,9 @@ fn update_metrics_from_state(
     metrics.set_egress_actual(state.egress_actual());
     let timer = state.snapshot().timer;
     metrics.set_timer_remaining_seconds(u64::try_from(timer.remaining_sec).unwrap_or(0));
+    let idle = state.instance_idle();
+    metrics.set_instance_idle_remaining_seconds(u64::try_from(idle.remaining_sec).unwrap_or(0));
+    metrics.set_instance_idle_state(idle.state.as_str());
     state.set_dropped_frames(metrics.dropped_frames_total() as i64);
     state.set_reconnect_count(metrics.rtmp_reconnects() as i64);
 }

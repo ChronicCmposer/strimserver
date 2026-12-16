@@ -8,6 +8,127 @@
 
     static GLOBAL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    struct MiniFake {
+        addr: SocketAddr,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        bodies: std::sync::Arc<Mutex<Vec<String>>>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl MiniFake {
+        fn start<F>(handler: F) -> Self
+        where
+            F: Fn(&str, &str) -> (u16, &'static str, String) + Send + Sync + 'static,
+        {
+            use std::net::TcpListener;
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind mini fake");
+            let addr = listener.local_addr().expect("mini fake addr");
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking mini fake");
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let bodies = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let server_stop = stop.clone();
+            let server_bodies = bodies.clone();
+            let handler = std::sync::Arc::new(handler);
+            let handle = thread::spawn(move || {
+                while !server_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let mut buffer = Vec::new();
+                            let mut chunk = [0u8; 1024];
+                            let mut header_end = None;
+                            loop {
+                                let read = match stream.read(&mut chunk) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(read) => read,
+                                };
+                                buffer.extend_from_slice(&chunk[..read]);
+                                if let Some(index) =
+                                    buffer.windows(4).position(|w| w == b"\r\n\r\n")
+                                {
+                                    header_end = Some(index + 4);
+                                    break;
+                                }
+                            }
+                            let Some(header_end) = header_end else {
+                                continue;
+                            };
+                            let head = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+                            let mut lines = head.split("\r\n");
+                            let request_line = lines.next().unwrap_or("").to_owned();
+                            let mut parts = request_line.split_whitespace();
+                            let method = parts.next().unwrap_or("").to_owned();
+                            let target = parts.next().unwrap_or("").to_owned();
+                            let mut content_length = 0usize;
+                            for line in lines {
+                                if let Some((name, value)) = line.split_once(':') {
+                                    if name.eq_ignore_ascii_case("content-length") {
+                                        content_length = value.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            let mut body = buffer[header_end..].to_vec();
+                            while body.len() < content_length {
+                                let read = match stream.read(&mut chunk) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(read) => read,
+                                };
+                                body.extend_from_slice(&chunk[..read]);
+                            }
+                            body.truncate(content_length);
+                            let body = String::from_utf8_lossy(&body).into_owned();
+                            server_bodies
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .push(body.clone());
+                            let path = target.split('?').next().unwrap_or(&target);
+                            let (status, content_type, response) = handler(&format!("{method} {path}"), &body);
+                            let reason = match status { 200 => "OK", 412 => "Precondition Failed", _ => "Status" };
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                                response.len()
+                            );
+                            let _ = stream.flush();
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                addr,
+                stop,
+                bodies,
+                handle: Some(handle),
+            }
+        }
+
+        fn endpoint(&self) -> String {
+            format!("http://{}", self.addr)
+        }
+
+        fn bodies(&self) -> Vec<String> {
+            self.bodies
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+    }
+
+    impl Drop for MiniFake {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
     #[test]
     fn d113_env_file_log_level_reaches_libav_and_rust_filter() {
         let dir = std::env::temp_dir().join(format!("strimserver-f2-{}", std::process::id()));
@@ -340,6 +461,8 @@
                         metrics,
                         MediaTimerClock::new(),
                         Duration::from_millis(100),
+                        None,
+                        Duration::from_secs(1),
                         done_tx,
                     );
                 })
@@ -452,3 +575,281 @@
         );
         control_thread.join().expect("control thread joins");
     }
+
+    #[test]
+    fn check_env_cli_reports_idle_validation_success_and_failure() {
+        let _guard = GLOBAL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = std::env::temp_dir().join(format!("strimserver-checkenv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let env_file = dir.join("strimserver.env");
+        let base = concat!(
+            "TWITCH_INGEST_SERVER=\"127.0.0.1:1935\"\n",
+            "TWITCH_STREAM_KEY=\"key\"\n",
+            "SRT_PUBLISH_PASSPHRASE=\"pass\"\n",
+            "BANDWIDTH_TEST=\"false\"\n",
+        );
+
+        std::fs::write(&env_file, format!("{base}INSTANCE_IDLE_WARN_DURATION=\"20m\"\n"))
+            .expect("write valid env file");
+        let previous = std::env::var_os("STRIMSERVER_ENV_FILE");
+        unsafe { std::env::set_var("STRIMSERVER_ENV_FILE", &env_file) };
+        let ok = run_check_env();
+        assert!(
+            matches!(ok, Ok(ExitCode::SUCCESS)),
+            "valid idle config must pass --check-env: {ok:?}"
+        );
+
+        std::fs::write(&env_file, format!("{base}INSTANCE_IDLE_WARN_DURATION=\"31m\"\n"))
+            .expect("write invalid env file");
+        let failed = run_check_env();
+        assert!(
+            matches!(failed, Ok(ExitCode::FAILURE)),
+            "warn > terminate must fail --check-env: {failed:?}"
+        );
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("STRIMSERVER_ENV_FILE", value) },
+            None => unsafe { std::env::remove_var("STRIMSERVER_ENV_FILE") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn idle_control_loop_publishes_pending_state_metrics_and_egress_cancels() {
+        use strimserver_v2::control::idle::IdleConfig;
+        use strimserver_v2::control::ControlAction;
+
+        let idle = IdleConfig {
+            grace: Duration::ZERO,
+            warn: Duration::from_secs(1),
+            terminate: Duration::from_secs(2),
+            termination_grace: Duration::ZERO,
+        };
+        let started = Instant::now() - Duration::from_secs(5);
+        let state = seeded_state_with_clock_and_idle(
+            Duration::from_secs(3_600),
+            MediaTimerClock::new(),
+            idle,
+            started,
+        );
+        let bus = Arc::new(StatusBus::new(state.snapshot()));
+        let health = Arc::new(RwLock::new(HealthSnapshot::starting()));
+        let metrics = Arc::new(metrics::Metrics::new(VERSION, "idle-loop"));
+        let (command_tx, command_rx) = bounded(8);
+        let (desired_tx, _desired_rx) = bounded(8);
+        let (_event_tx, event_rx) = bounded(8);
+        let (_path_tx, path_rx) = bounded(8);
+        let (done_tx, done_rx) = bounded(1);
+        let control_thread = {
+            let bus = bus.clone();
+            let health = health.clone();
+            let metrics = metrics.clone();
+            thread::spawn(move || {
+                run_control_thread(
+                    state,
+                    command_rx,
+                    desired_tx,
+                    event_rx,
+                    path_rx,
+                    bus,
+                    health,
+                    metrics,
+                    MediaTimerClock::new(),
+                    Duration::from_millis(20),
+                    None,
+                    Duration::from_secs(1),
+                    done_tx,
+                );
+            })
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let snapshot = bus.current();
+            if snapshot.instance_idle.state.as_str() == "termination_pending" {
+                assert_eq!(snapshot.instance_idle.remaining_sec, 0);
+                break;
+            }
+            assert!(Instant::now() < deadline, "control loop never entered termination_pending");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains("strimserver_instance_idle_state{state=\"termination_pending\"} 1"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("strimserver_instance_idle_remaining_seconds 0"),
+            "{rendered}"
+        );
+
+        let (reply_tx, _reply_rx) = bounded(1);
+        command_tx
+            .send(ControlCommand::Apply {
+                action: ControlAction::EgressStart { duration_secs: None },
+                reply: reply_tx,
+            })
+            .expect("send egress start");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let snapshot = bus.current();
+            if snapshot.instance_idle.state.as_str() == "egress_running" {
+                assert_eq!(snapshot.instance_idle.remaining_sec, 0);
+                break;
+            }
+            assert!(Instant::now() < deadline, "egress start did not cancel pending idle state");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains("strimserver_instance_idle_state{state=\"egress_running\"} 1"),
+            "{rendered}"
+        );
+
+        drop(command_tx);
+        assert!(done_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        control_thread.join().expect("control thread joins");
+    }
+
+    #[test]
+    fn idle_control_loop_dispatches_termination_to_the_worker() {
+        use strimserver_v2::control::idle::IdleConfig;
+        use strimserver_v2::termination::RetryPolicy;
+
+        let imds = MiniFake::start(|request, _body| match request {
+            "PUT /latest/api/token" => (200, "text/plain", "test-token".to_owned()),
+            "GET /latest/meta-data/iam/security-credentials/" => {
+                (200, "text/plain", "fake-role".to_owned())
+            }
+            "GET /latest/meta-data/iam/security-credentials/fake-role" => (
+                200,
+                "application/json",
+                r#"{"Code":"Success","AccessKeyId":"AKIAFAKE","SecretAccessKey":"secret-fake","Token":"token-fake","Expiration":"2099-01-01T00:00:00Z"}"#.to_owned(),
+            ),
+            _ => (404, "text/plain", "not found".to_owned()),
+        });
+        let ec2 = MiniFake::start(|_request, _body| {
+            (
+                200,
+                "text/xml",
+                "<TerminateInstancesResponse><instancesSet><item><instanceId>i-0123456789abcdef0</instanceId><currentState><name>shutting-down</name></currentState></item></instancesSet></TerminateInstancesResponse>".to_owned(),
+            )
+        });
+        let settings = TerminationSettings {
+            imds_endpoint: Some(imds.endpoint()),
+            ec2_endpoint: Some(ec2.endpoint()),
+            retry_policy: Some(RetryPolicy {
+                base_delay: Duration::from_millis(20),
+                max_delay: Duration::from_millis(80),
+                jitter_max: Duration::ZERO,
+                log_interval: Duration::from_millis(10),
+            }),
+        };
+        let worker = TerminationWorker::spawn(
+            "i-0123456789abcdef0".to_owned(),
+            "us-east-1".to_owned(),
+            settings,
+        )
+        .expect("spawn termination worker");
+        let idle = IdleConfig {
+            grace: Duration::ZERO,
+            warn: Duration::from_secs(1),
+            terminate: Duration::from_secs(2),
+            termination_grace: Duration::ZERO,
+        };
+        let started = Instant::now() - Duration::from_secs(5);
+        let state = seeded_state_with_clock_and_idle(
+            Duration::from_secs(3_600),
+            MediaTimerClock::new(),
+            idle,
+            started,
+        );
+        let bus = Arc::new(StatusBus::new(state.snapshot()));
+        let health = Arc::new(RwLock::new(HealthSnapshot::starting()));
+        let metrics = Arc::new(metrics::Metrics::new(VERSION, "idle-worker"));
+        let (command_tx, command_rx) = bounded(8);
+        let (desired_tx, _desired_rx) = bounded(8);
+        let (_event_tx, event_rx) = bounded(8);
+        let (_path_tx, path_rx) = bounded(8);
+        let (done_tx, done_rx) = bounded(1);
+        let control_thread = {
+            let bus = bus.clone();
+            let health = health.clone();
+            let metrics = metrics.clone();
+            thread::spawn(move || {
+                run_control_thread(
+                    state,
+                    command_rx,
+                    desired_tx,
+                    event_rx,
+                    path_rx,
+                    bus,
+                    health,
+                    metrics,
+                    MediaTimerClock::new(),
+                    Duration::from_millis(20),
+                    Some(worker),
+                    Duration::from_secs(1),
+                    done_tx,
+                );
+            })
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if !ec2.bodies().is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "control loop never asked the worker to terminate"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let bodies = ec2.bodies();
+        assert!(
+            bodies[0].contains("InstanceId.1=i-0123456789abcdef0"),
+            "worker must terminate only its own id: {}",
+            bodies[0]
+        );
+        let snapshot = bus.current();
+        assert_eq!(snapshot.instance_idle.state.as_str(), "termination_pending");
+        assert_eq!(snapshot.instance_idle.remaining_sec, 0);
+
+        drop(command_tx);
+        assert!(done_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        control_thread.join().expect("control thread joins");
+    }
+
+    #[test]
+    fn initial_seeded_state_primes_idle_metrics_before_control_tick() {
+        use strimserver_v2::control::idle::IdleConfig;
+
+        let idle = IdleConfig {
+            grace: Duration::from_secs(600),
+            warn: Duration::from_secs(1_200),
+            terminate: Duration::from_secs(1_800),
+            termination_grace: Duration::from_secs(60),
+        };
+        let mut state = seeded_state_with_clock_and_idle(
+            Duration::from_secs(3_600),
+            MediaTimerClock::new(),
+            idle,
+            Instant::now(),
+        );
+        let metrics = metrics::Metrics::new(VERSION, "idle-init");
+        update_metrics_from_state(&mut state, &metrics);
+        let rendered = metrics.render();
+        assert!(
+            rendered.contains("strimserver_instance_idle_state{state=\"boot_grace\"} 1"),
+            "initial idle state metric not primed: {rendered}"
+        );
+        assert!(
+            rendered.contains("strimserver_instance_idle_remaining_seconds 2460")
+                || rendered.contains("strimserver_instance_idle_remaining_seconds 2459"),
+            "initial idle remaining metric not primed: {rendered}"
+        );
+    }
+

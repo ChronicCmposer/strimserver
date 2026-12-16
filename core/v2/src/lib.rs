@@ -3,9 +3,11 @@ pub mod control;
 pub mod health;
 pub mod logging;
 pub mod media;
+pub mod preflight;
 pub mod secret;
 pub mod supervisor;
 pub mod telemetry;
+pub mod termination;
 
 #[doc(hidden)]
 #[path = "../ffi/av/mod.rs"]
