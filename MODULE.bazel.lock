@@ -2479,6 +2479,21 @@
         }
       }
     },
+    "@@stackctl+//third_party/libaws:libaws-module-extension.bzl%libaws": {
+      "general": {
+        "bzlTransitiveDigest": "YHOb52vtDCvYeUCJdhJjakyqRZ2tc/eAxA7W4TCtvzU=",
+        "usagesDigest": "IR+62MS/sjqyDBGUP9jBowBUPnsBJCbVeQu4dXGZXZA=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "libaws": {
+            "repoRuleId": "@@stackctl+//third_party/libaws:libaws-module-extension.bzl%_libaws_archive",
+            "attributes": {
+              "pin": "@@stackctl+//third_party/libaws:pin.json"
+            }
+          }
+        }
+      }
+    },
     "@@windows_support+//windows:extensions.bzl%msvc_runtime": {
       "general": {
         "bzlTransitiveDigest": "/fpjACapwytnUWPsK9hfNxq/3i0vYEbGgvEFP3etVEA=",
