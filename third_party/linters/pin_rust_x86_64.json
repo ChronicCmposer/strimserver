@@ -3,9 +3,7 @@
   "language": "rust",
   "arch": "x86_64",
   "version": "0.1.0",
-  "url": "file:///var/lib/opencode/dev/linters/dist/linters-rust-linux-x86_64-v0.1.0.tar.gz",
+  "url": "https://github.com/ChronicCmposer/linters/releases/download/v0.1.0/linters-rust-linux-x86_64-v0.1.0.tar.gz",
   "sha256": "ca82aa8e53c14f5f19b68f88cadc3ffc89a6024fdcb73312a4bc11fac826e32f",
-  "strip_prefix": "linters-rust-linux-x86_64",
-  "temporary_local_pin": true,
-  "pin_note": "Temporary offline staging pin pending linters v0.1.0 publication; replace the file:// URL with the verified published release URL."
+  "strip_prefix": "linters-rust-linux-x86_64"
 }
