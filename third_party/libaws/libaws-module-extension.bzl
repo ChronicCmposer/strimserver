@@ -1,10 +1,9 @@
 """Module extension for the pinned libaws source archive.
 
 pin.json is the single source of truth for the archive's name, version, URL,
-sha256 and strip behavior. Phase 5 intentionally pins the local offline
-artifact (file:///var/lib/opencode/dev/libaws-0.1.0.tar.gz) pending Phase 6
-publication. The archive's files sit at the archive root, so strip_prefix must
-stay empty.
+sha256 and strip behavior. Consumers pin GitHub's auto-generated source archive
+for a specific libaws commit; the archive has a top-level `libaws-<commit>/`
+directory, so strip_prefix must name that directory.
 
 The generated external repository renders its own root BUILD.bazel from code:
 it preserves libaws's source filegroups and include library, exports the

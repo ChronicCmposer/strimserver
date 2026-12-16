@@ -1,11 +1,9 @@
 {
   "name": "libaws",
   "version": "0.1.0",
-  "upstream": "file:///var/lib/opencode/dev/libaws-0.1.0.tar.gz",
-  "sha256": "78d0161e35a577799c062572d61b3b35f4b185bd82b7b883467760514a72f4fd",
-  "asset": "libaws-0.1.0.tar.gz",
+  "upstream": "https://github.com/ChronicCmposer/libaws/archive/795b3196ae6476c8994ac4f6b45121fb9dabd429.tar.gz",
+  "sha256": "bf220cbbc5507bf74058eb535818f08cb973e7642d36e5c534d3696a637b55b4",
+  "asset": "libaws-795b3196ae6476c8994ac4f6b45121fb9dabd429.tar.gz",
   "source_only": true,
-  "strip_prefix": "",
-  "temporary_local_pin": true,
-  "pin_note": "Temporary offline staging pin pending libaws v0.1.0 publication; replace the file:// URL with the verified published release URL."
+  "strip_prefix": "libaws-795b3196ae6476c8994ac4f6b45121fb9dabd429"
 }
