@@ -392,7 +392,7 @@
     },
     "//third_party/libaws:libaws-module-extension.bzl%libaws": {
       "general": {
-        "bzlTransitiveDigest": "O1DJjWkXW4tB8GIfclOvHnjI5E4T/07Nht6HXUgn8Og=",
+        "bzlTransitiveDigest": "3Zw9u1jpU3GqtvK5Z1R6IJwgpAXar9u+wZrUcMp9J9A=",
         "usagesDigest": "Wa3Tbw3TYzxDoZhKNDmBQ7t9S7TjHS8KZmBDTqYnUM8=",
         "recordedInputs": [],
         "generatedRepoSpecs": {

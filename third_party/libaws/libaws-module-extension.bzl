@@ -39,7 +39,7 @@ def _parse_pin(ctx):
         _require_string(pin, field)
     if pin["name"] != "libaws":
         fail("third_party/libaws/pin.json: name %r must be 'libaws'" % pin["name"])
-    if pin["version"] not in ["0.1.0", "0.1.1"]:
+    if pin["version"] not in ["0.1.0", "0.1.1", "0.1.2"]:
         fail("third_party/libaws/pin.json: unsupported libaws version %r" % pin["version"])
 
     upstream = pin["upstream"]
