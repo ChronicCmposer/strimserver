@@ -1,0 +1,38 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+load(":convert.bzl", "certificate_bundle")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "ca-certificates-module-extension.bzl",
+    "convert.bzl",
+    "pin.json",
+])
+
+go_library(
+    name = "convert_lib",
+    srcs = ["convert.go"],
+    importpath = "strimserver-third-party-ca-certificates-convert",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "convert",
+    embed = [":convert_lib"],
+    pure = "on",
+    visibility = ["//visibility:private"],
+)
+
+go_test(
+    name = "convert_test",
+    srcs = ["convert_test.go"],
+    embed = [":convert_lib"],
+    pure = "on",
+    size = "small",
+)
+
+certificate_bundle(
+    name = "ca-certificates.crt",
+    src = "@ca_certificates//:certdata.txt",
+    tool = ":convert",
+)

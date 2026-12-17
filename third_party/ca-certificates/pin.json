@@ -1,0 +1,9 @@
+{
+  "name": "ca-certificates",
+  "version": "bc977a80f4fcf465681209d431c9dfe549f224cf",
+  "upstream": "https://raw.githubusercontent.com/mozilla/gecko-dev/bc977a80f4fcf465681209d431c9dfe549f224cf/security/nss/lib/ckfw/builtins/certdata.txt",
+  "sha256": "579f336ace2e5717b8ecc06002ce0cce96f70623d188e1999c34b0f77696d3e9",
+  "owner_repo": "mozilla/gecko-dev",
+  "asset": "certdata.txt",
+  "binary_sha256": "579f336ace2e5717b8ecc06002ce0cce96f70623d188e1999c34b0f77696d3e9"
+}

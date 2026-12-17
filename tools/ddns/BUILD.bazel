@@ -17,10 +17,10 @@
 # target platform -- the same pattern core/BUILD.bazel uses for :entrypoint.
 #
 # The oci_image is FROM-scratch: the static binary at /strim-ddns plus the
-# concatenated Mozilla CA bundle at /etc/ssl/certs/ca-certificates.crt (the
-# compiled-in CURL_CA_BUNDLE path). The image tar is wired into the
-# deployment bundles as strim-ddns-container.tar alongside the
-# controller/ffmpeg/mediamtx tars (root BUILD.bazel).
+# pinned Mozilla CA bundle from //third_party/ca-certificates at
+# /etc/ssl/certs/ca-certificates.crt (the compiled-in CURL_CA_BUNDLE path). The
+# image tar is wired into the deployment bundles as strim-ddns-container.tar
+# alongside the controller/ffmpeg/mediamtx tars (root BUILD.bazel).
 
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
 load("@rules_oci//oci:defs.bzl", "oci_image", "oci_load")
@@ -227,27 +227,8 @@ cc_test(
 # =============================================================================
 # strim-ddns image (FROM scratch): the static binary + the CA bundle.
 # =============================================================================
-# The ca-certificates deb ships the individual Mozilla root certs under
-# usr/share/ca-certificates/mozilla/ (121 of them) and generates the
-# concatenated bundle at postinst time via update-ca-certificates -- the deb
-# has no prebuilt ca-certificates.crt. Concatenate the certs in archive
-# order (the same sorted order update-ca-certificates uses) into the classic
-# bundle, exactly the way deb_file pulls a single member out of the same
-# @trixie content tar.
-genrule(
-    name = "ca_certificates_bundle",
-    srcs = ["@trixie//ca-certificates:data"],
-    outs = ["ca-certificates.crt"],
-    cmd = """
-set -eu
-tmp="$(RULEDIR)/ca_bundle.extract_tmp"
-rm -rf "$$tmp" && mkdir -p "$$tmp"
-tar -xzf $(location @trixie//ca-certificates:data) -C "$$tmp" ./usr/share/ca-certificates/mozilla
-cat "$$tmp"/usr/share/ca-certificates/mozilla/*.crt > $@
-rm -rf "$$tmp"
-""",
-)
-
+# The trust-filtered Mozilla CA bundle is a shared third-party dependency
+# (//third_party/ca-certificates).
 pkg_files(
     name = "ddns_root",
     srcs = [":strim_ddns"],
@@ -258,7 +239,7 @@ pkg_files(
 
 pkg_files(
     name = "ddns_ca_bundle",
-    srcs = [":ca_certificates_bundle"],
+    srcs = ["//third_party/ca-certificates:ca-certificates.crt"],
     attributes = pkg_attributes(mode = "0644"),
     prefix = "/etc/ssl/certs",
 )

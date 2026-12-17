@@ -252,6 +252,7 @@ func TestExtractVendoredPinsRealRepo(t *testing.T) {
 	}
 
 	want := map[string]string{
+		"ca-certificates":  "bc977a80f4fcf465681209d431c9dfe549f224cf",
 		"libmicrohttpd":    "1.0.10",
 		"wslay":            "1.1.1",
 		"yyjson":           "0.13.0",

@@ -668,6 +668,16 @@ pkg_files(
     renames = {":nsswitch_conf": "nsswitch.conf"},
 )
 
+# The v2 scratch runtime images must carry the pinned Mozilla CA bundle at the
+# path libcurl was compiled to use (CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt);
+# without it HTTPS fails while loading trust anchors, before any request is sent.
+pkg_files(
+    name = "v2_ca_bundle",
+    srcs = ["//third_party/ca-certificates:ca-certificates.crt"],
+    attributes = pkg_attributes(mode = "0644"),
+    prefix = "/etc/ssl/certs",
+)
+
 # The offline clip is baked into the image (design §10.3 removes the separate
 # bundle member). pkg_files renames the s3_http_file download to the deployed
 # filename.
@@ -699,6 +709,7 @@ pkg_tar(
         ":strimserver_bin",
         ":v2_libs",
         ":v2_nsswitch",
+        ":v2_ca_bundle",
         ":offline_mp4_file",
     ] + select({
         "//tools/bazel:is_amd64_target": [":v2_loader_amd64"],

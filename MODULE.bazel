@@ -181,6 +181,14 @@ libaws = use_extension("//third_party/libaws:libaws-module-extension.bzl", "liba
 libaws.archive(name = "libaws", pin = "//third_party/libaws:pin.json")
 use_repo(libaws, "libaws")
 
+# --- ca-certificates (pinned Mozilla NSS certdata.txt) ----------------------
+# The runtime images that link libcurl (strim-ddns and the strimserver v2
+# images) compile in CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt, so they
+# must ship the trust-filtered PEM bundle generated from the pinned certdata.txt.
+ca_certificates = use_extension("//third_party/ca-certificates:ca-certificates-module-extension.bzl", "ca_certificates")
+ca_certificates.certdata(name = "ca_certificates")
+use_repo(ca_certificates, "ca_certificates")
+
 # Discovers the first-party rust_* targets by reading BUILD files; emits
 # @rust_no_comments_targets//:targets.bzl (live, no committed manifest).
 rust_no_comments_targets = use_repo_rule(

@@ -286,6 +286,12 @@
     "until": "2027-06-30"
   },
   {
+    "id": "tool-binary/ca-certificates",
+    "file": "third_party/ca-certificates/pin.json",
+    "reason": "Pinned Mozilla NSS certdata.txt at a frozen gecko-dev commit, converted to the runtime PEM CA bundle; check-deps has no raw-file/commit resolver for Mozilla's root store. Re-evaluate when a certdata resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
     "id": "tool-binary/libmicrohttpd",
     "file": "third_party/libmicrohttpd/pin.json",
     "reason": "Vendored C library pinned by third_party/libmicrohttpd/pin.json (GNU FTP tarball); no automated upstream resolver is wired for this project. Re-evaluate when a GNU FTP scraper is added.",

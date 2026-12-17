@@ -317,6 +317,21 @@
   },
   "selectedYankedVersions": {},
   "moduleExtensions": {
+    "//third_party/ca-certificates:ca-certificates-module-extension.bzl%ca_certificates": {
+      "general": {
+        "bzlTransitiveDigest": "BTirttYiy2OhLrCubJtZrHBurpmQNDT9MmIfjbLjIR8=",
+        "usagesDigest": "ICIUGUJemUv8f4WuWlJwm1n237NrP+8uIeKIegnEAAE=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "ca_certificates": {
+            "repoRuleId": "@@//third_party/ca-certificates:ca-certificates-module-extension.bzl%_ca_certificates_certdata",
+            "attributes": {
+              "pin": "@@//third_party/ca-certificates:pin.json"
+            }
+          }
+        }
+      }
+    },
     "//third_party/cuda:cuda_redist.bzl%cuda_redist": {
       "general": {
         "bzlTransitiveDigest": "6DW3kCXmMDq+152vyqGVppLLZgo7MTmkkpHd9ofHwqo=",

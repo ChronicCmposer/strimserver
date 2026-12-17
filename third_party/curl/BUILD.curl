@@ -231,7 +231,7 @@ cc_library(
         # every non-HTTP protocol -- all the ddns client needs).
         "HTTP_ONLY",
         # Default CA locations for the FROM-scratch image (the bundle lands
-        # at /etc/ssl/certs/ca-certificates.crt; see tools/ddns/BUILD.bazel).
+        # at /etc/ssl/certs/ca-certificates.crt; see third_party/ca-certificates).
         # The \\" escapes survive Bazel's define tokenizer and reach clang as
         # a quoted string literal (the same form the BCR curl module uses).
         'CURL_CA_BUNDLE=\\"/etc/ssl/certs/ca-certificates.crt\\"',

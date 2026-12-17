@@ -135,6 +135,7 @@ go_library(
 filegroup(
     name = "vendored_pins",
     srcs = [
+        "//third_party/ca-certificates:pin.json",
         "//third_party/cares:pin.json",
         "//third_party/containerd-api:pin.json",
         "//third_party/cuda:pin.json",
