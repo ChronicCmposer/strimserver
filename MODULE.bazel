@@ -173,6 +173,19 @@ use_repo(
     "linters_rust_x86_64",
 )
 
+# Shared precompiled workspace-tools archives (Phase 7). Each architecture
+# archive is fetched into its own repo with a generated overlay BUILD, and
+# //third_party/workspace-tools materializes the selected workspace_status
+# binary for .bazelrc's --workspace_status_command.
+workspace_tools = use_extension("//third_party/workspace-tools:workspace-tools-module-extension.bzl", "workspace_tools")
+workspace_tools.archive(name = "workspace-tools-amd64", pin = "//third_party/workspace-tools:pin_amd64.json")
+workspace_tools.archive(name = "workspace-tools-arm64", pin = "//third_party/workspace-tools:pin_arm64.json")
+use_repo(
+    workspace_tools,
+    "workspace-tools-amd64",
+    "workspace-tools-arm64",
+)
+
 # --- libaws (per-consumer pinned module extension) -------------------------
 # strimserver consumes the published-format libaws source artifact via its own
 # pin/extension and passes its existing @curl and @yyjson targets into the
@@ -932,17 +945,18 @@ register_toolchains(
 )
 
 # --- stackctl (deploy pipeline migration, pilot) ---------------------------
-# Pinned to the annotated v0.3.3 tag (commit 972c607) so every operator uses
+# Pinned to the annotated v0.3.4 tag (commit f4c33748) so every operator uses
 # the same deploy binary. The wrapper target //deploy/aws:stackctl resolves
 # @stackctl//core/cli/dispatch:stackctl from this pin.
-# v0.3.3 carries the libaws migration, `reset-ddns`, and SelfTerminate launch
-# tagging on top of v0.3.2's provenance-aware freshness and publish gates.
-bazel_dep(name = "stackctl", version = "0.3.3")
+# v0.3.4 adds BAZEL_RELEASE_CONFIG (passed to Bazel as --config=<value>),
+# all-remotes provenance gating, and restricts --allow-dirty to rollback and
+# --skip-build.
+bazel_dep(name = "stackctl", version = "0.3.4")
 
 git_override(
     module_name = "stackctl",
     # Public GitHub mirror; https is served, so Bazel's fetch needs no host
     # ssh key (the former git.cmposer.cc remote was ssh-only).
     remote = "https://github.com/ChronicCmposer/stackctl.git",
-    commit = "972c6076f6dd81d05aa86cf4fe15028e99d36eb4",
+    commit = "f4c33748cdda5e6874ba16f05a2f6d86dca0214e",
 )

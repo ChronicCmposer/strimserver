@@ -441,6 +441,27 @@
         }
       }
     },
+    "//third_party/workspace-tools:workspace-tools-module-extension.bzl%workspace_tools": {
+      "general": {
+        "bzlTransitiveDigest": "Z57qCQRkQ0vyKOi+tWKA1i72B9wbhrZgp8f9wOpkCQU=",
+        "usagesDigest": "3GKl7jo6T/yIoSG+jD1KEh6gAlaowdJ182cl7v7PyTE=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "workspace-tools-amd64": {
+            "repoRuleId": "@@//third_party/workspace-tools:workspace-tools-module-extension.bzl%_workspace_tools_archive",
+            "attributes": {
+              "pin": "@@//third_party/workspace-tools:pin_amd64.json"
+            }
+          },
+          "workspace-tools-arm64": {
+            "repoRuleId": "@@//third_party/workspace-tools:workspace-tools-module-extension.bzl%_workspace_tools_archive",
+            "attributes": {
+              "pin": "@@//third_party/workspace-tools:pin_arm64.json"
+            }
+          }
+        }
+      }
+    },
     "@@aspect_tools_telemetry+//:extension.bzl%telemetry": {
       "general": {
         "bzlTransitiveDigest": "3Dz1J6jY+ftpUHn2HUY0F2dzp0hgl4KCOgVSEkpsaC0=",
@@ -2497,7 +2518,7 @@
     "@@stackctl+//third_party/libaws:libaws-module-extension.bzl%libaws": {
       "general": {
         "bzlTransitiveDigest": "YHOb52vtDCvYeUCJdhJjakyqRZ2tc/eAxA7W4TCtvzU=",
-        "usagesDigest": "IR+62MS/sjqyDBGUP9jBowBUPnsBJCbVeQu4dXGZXZA=",
+        "usagesDigest": "lMhEl3sdPZAKQ9kkQXq4x1ciHUnHhr+WkbMJ6h2wlUk=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "libaws": {

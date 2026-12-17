@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `bazel run //:release` -- replaces `make release GIT_TAG=v1.0.0`.
+# `bazel run --config=release //:release` -- replaces `make release GIT_TAG=v1.0.0`.
 # Uploads the SIX deployment bundles (Go + C + Rust, amd64 + arm64) with their
 # checksums and the Stream Deck plugin bundles to the tagged GitHub release,
 # all built by the one invocation. Requires the GitHub CLI (`gh auth login`)
@@ -27,7 +27,7 @@ if [ -z "$git_tag" ] && [ -n "${BUILD_WORKSPACE_DIRECTORY:-}" ]; then
 fi
 
 if [ -z "$git_tag" ]; then
-   echo "Set GIT_TAG (e.g. GIT_TAG=v1.0.0 bazel run //:release)" >&2
+   echo "Set GIT_TAG (e.g. GIT_TAG=v1.0.0 bazel run --config=release //:release)" >&2
    exit 1
 fi
 

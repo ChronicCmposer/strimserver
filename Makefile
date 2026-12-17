@@ -37,14 +37,15 @@ REPO_ENV := $(if $(STRIMSERVER_S3_BUCKET), \
 
 .DEFAULT_GOAL := package
 
-# Build provenance inputs shared by the Go/C controller and the Rust v2 binary:
-# GIT_COMMIT is the full commit SHA, GIT_TAG (the release tag) is resolved next
-# to `release` below. Both reach the build-info genrules (and the rustc action
-# that includes the generated Rust file) via --action_env. GIT_TAG and
-# GIT_COMMIT are the only provenance inputs.
+# Build provenance is stamped from Bazel's stable-status file by the pinned
+# workspace_status tool configured in .bazelrc (the build_info rules read
+# ctx.info_file; no action environment variables are used). Bootstrap the tool
+# once after checkout or a pin bump with `make bootstrap-workspace-status`.
+# GIT_TAG/GIT_COMMIT remain only for non-Bazel release scripts and guards
+# (tag selection and asset naming); they are never passed to Bazel as env.
 GIT_COMMIT ?= $(shell git rev-parse HEAD)
 
-.PHONY: prepare generate check-generated controller test-v2 strimserver package package-rust package-arm64 package-all release \
+.PHONY: prepare bootstrap-workspace-status generate check-generated controller test-v2 strimserver package package-rust package-arm64 package-all release \
 	bump-version require-build-info check-no-twitch-key check-deps check-deps-json \
 	check-ffmpeg-dist-deps check-openssh-dist-deps \
 	publish-all publish-strimserver publish-iperf3 publish-streamdeck publish-ffmpeg-dist publish-openssh-dist
@@ -54,6 +55,13 @@ GIT_COMMIT ?= $(shell git rev-parse HEAD)
 prepare:
 	if [ ! -f core/strimserver.env ]; then cp core/strimserver.env.example core/strimserver.env; fi
 
+# Materialize the pinned workspace_status binary without running it (one-time
+# bootstrap after checkout / pin bump). .bazelrc points every build at
+# ./bazel-bin/third_party/workspace-tools/workspace_status; release/publish
+# targets depend on this so the binary exists before the strict preflight.
+bootstrap-workspace-status:
+	bazel build --workspace_status_command=/bin/true //third_party/workspace-tools:workspace_status
+
 generate:
 	bazel run $(REPO_ENV) //core/controller:generate
 
@@ -61,24 +69,24 @@ check-generated:
 	bazel test $(REPO_ENV) //core/controller:generate_test
 
 controller:
-	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //core/controller:strimserver-controller
+	bazel build $(REPO_ENV) //core/controller:strimserver-controller
 
-# The v2 Rust binary alone, with GIT_TAG / GIT_COMMIT stamped in.
+# The v2 Rust binary alone (provenance comes from the workspace status file).
 strimserver:
-	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //core/v2:strimserver
+	bazel build $(REPO_ENV) //core/v2:strimserver
 
 # The whole v2 crate test suite (unit + native).
 test-v2:
-	bazel test $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //core/v2:all
+	bazel test $(REPO_ENV) //core/v2:all
 
 test-controller:
-	bazel test $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //core/controller:all
+	bazel test $(REPO_ENV) //core/controller:all
 
 # Explicit C controller test labels (as opposed to test-controller's whole
 # //core/controller:all suite). Non-x86_64 hosts need qemu-user binfmt, as
 # noted at the top of this file.
 test-controller-c:
-	bazel test $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) \
+	bazel test $(REPO_ENV) \
 		//core/controller/c/core:controller_test \
 		//core/controller/c/core:spec_test \
 		//core/controller/c/http:http_lib_test \
@@ -100,37 +108,34 @@ check-deps-json:
 	@AWS_PROFILE=strimserver bazel run $(REPO_ENV) //tools/check-deps:check-deps -- --json --ignore
 
 package:
-	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:package
+	bazel build $(REPO_ENV) //:package
 
 # The Rust v2 deployment bundle (+ checksum): strimserver-container.tar plus
 # the shared unit/deploy members. `//:package` is the Rust amd64 variant of the
 # deployment matrix; this alias makes the intent explicit.
 package-rust:
-	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:package
+	bazel build $(REPO_ENV) //:package
 
 # The arm64 bundle alone (the same tar graph rebuilt under
 # //tools/bazel:linux_arm64 via a platform transition).
 package-arm64:
-	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:package_arm64
+	bazel build $(REPO_ENV) //:package_arm64
 
 # ALL FOUR deployment bundle names (+ checksums): the retained Go/C labels for
 # amd64 + arm64, all carrying the single v2 image. Equivalent to
 # `bazel build //:package_all` (a single analysis pass produces all four).
 package-all:
-	bazel build $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:package_all
+	bazel build $(REPO_ENV) //:package_all
 
 # Attach the bundles + checksums to an existing tag's GitHub Release.
 # Requires the GitHub CLI (`gh auth login`).
 # NOTE: the release/publish targets wrap the Bazel targets, which now produce
 # ALL FOUR bundles (strimserver-deployment-{go,c}-{amd64,arm64}.tar, each with
 # its .sha256) in one invocation -- no Makefile logic change was needed.
-# Release/publish builds must be stamped with real provenance: a vX.Y.Z tag
-# (GIT_TAG) and a commit SHA (GIT_COMMIT). Shared prerequisite for release and
-# every publish-* target.
-# aspect_rules_js js_run_binary runs with use_default_shell_env=False and only
-# receives explicit --action_env=NAME=VALUE entries. Pass-through
-# --action_env=NAME reaches genrules but NOT the rollup action, so release and
-# every publish-* recipe MUST pass the values explicitly.
+# Release/publish builds run with --config=release, whose workspace status
+# command performs the strict stamped preflight from Bazel's stable-status file
+# (annotated vX.Y.Z tag on HEAD on the dev branch). require-build-info keeps
+# the non-Bazel GIT_TAG/GIT_COMMIT guards for release/publish scripts.
 require-build-info:
 	@if [ -z "$(GIT_TAG)" ]; then \
 	  echo "ERROR: GIT_TAG is empty; release/publish requires a vX.Y.Z tag." >&2; \
@@ -146,8 +151,8 @@ GIT_TAG ?= $(shell git describe --tags --exact-match 2>/dev/null)
 # Gate the release on the secret scan: a bundle that carries the Twitch stream
 # key must never be published. check-no-twitch-key fails the build if the key
 # reaches any packaged output.
-release: require-build-info check-no-twitch-key
-	GIT_TAG=$(GIT_TAG) GIT_COMMIT=$(GIT_COMMIT) bazel run $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:release
+release: bootstrap-workspace-status require-build-info check-no-twitch-key
+	GIT_TAG=$(GIT_TAG) bazel run $(REPO_ENV) --config=release //:release
 
 # Bump the latest vX.Y.Z git tag and push it (tag-based versioning; git tags
 # are the source of truth). Guards: clean tree, on `dev`, synced with
@@ -163,25 +168,25 @@ bump-version:
 # bundle (.zip + .tar.gz), and the iperf3 bundle. Requires AWS credentials and
 # S3_BUCKET. Runs a single bazel target rather than the individual publish-*
 # targets (one server/analysis pass).
-publish-all: require-build-info
-	GIT_TAG=$(GIT_TAG) GIT_COMMIT=$(GIT_COMMIT) S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:publish_all
+publish-all: bootstrap-workspace-status require-build-info
+	S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) --config=release //:publish_all
 
-publish-strimserver: require-build-info
+publish-strimserver: bootstrap-workspace-status require-build-info
 # The offline fallback clip is bundled directly from MODULE.bazel's
 # s3_http_file(offline_segment_dist); regenerate + republish a new clip via
 # tools/brb-screen/publish.sh.
 # Also uploads ALL FOUR deployment tars (strimserver-deployment-{go,c}-{amd64,arm64}.tar
 # + .sha256) and the Stream Deck plugin bundle (strimserver-streamdeck-plugin.zip
 # and .tar.gz).
-	GIT_TAG=$(GIT_TAG) GIT_COMMIT=$(GIT_COMMIT) S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //:publish_strimserver
+	S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) --config=release //:publish_strimserver
 
-publish-iperf3:
+publish-iperf3: bootstrap-workspace-status
 	S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) //tools/bandwidth-test:publish_iperf3
 
 # Publish ONLY the Stream Deck plugin bundle to S3 (same object keys as
 # publish-strimserver). Publishes both the .zip and .tar.gz variants.
-publish-streamdeck: require-build-info
-	GIT_TAG=$(GIT_TAG) GIT_COMMIT=$(GIT_COMMIT) S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) --action_env=GIT_TAG=$(GIT_TAG) --action_env=GIT_COMMIT=$(GIT_COMMIT) //tools/streamdeck-plugin:publish_streamdeck
+publish-streamdeck: bootstrap-workspace-status require-build-info
+	S3_BUCKET=$(S3_BUCKET) bazel run $(REPO_ENV) --config=release //tools/streamdeck-plugin:publish_streamdeck
 
 check-ffmpeg-dist-deps:
 	./tools/ffmpeg-dist/check-deps.sh

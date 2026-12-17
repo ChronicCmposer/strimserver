@@ -579,6 +579,15 @@ make prepare          # bootstrap: cp core/strimserver.env.example core/strimser
 $EDITOR core/strimserver.env
 ```
 
+Bootstrap the pinned workspace status binary once after checkout (and after any
+`third_party/workspace-tools` pin bump); `.bazelrc` points every Bazel build at
+`./bazel-bin/third_party/workspace-tools/workspace_status`:
+
+```bash
+make bootstrap-workspace-status
+# equivalent: bazel build --workspace_status_command=/bin/true //third_party/workspace-tools:workspace_status
+```
+
 Leave `TWITCH_STREAM_KEY` **empty** for any bundle you intend
 to redistribute (via `make package` / `make release`): the
 key is a secret injected at deploy time by
@@ -820,9 +829,10 @@ bazel build //:package_all
 # amd64 alone: bazel build //:package   | arm64 alone: bazel build //:package_arm64
 
 # B) Build, then attach all six bundles + checksums to an existing GitHub
-#    release. Requires the GitHub CLI (`gh auth login`) and a pushed tag.
+#    release. Requires the GitHub CLI (`gh auth login`) and a pushed annotated
+#    tag; make release runs --config=release for strict stamped provenance.
 make release GIT_TAG=v1.0.0
-bazel run //:release   # reads GIT_TAG from the environment
+bazel run --config=release //:release   # reads GIT_TAG from the environment
 
 # C) Build and upload all six single-tenant bundles + checksums to S3 (the
 #    default goal).
@@ -941,9 +951,18 @@ to bump from yet:
 git tag v1.0.0 && git push origin v1.0.0
 ```
 
-Then `make release GIT_TAG=v1.0.0` (or `bazel run //:release`)
-attaches all six deployment bundles + checksums (and the Stream Deck
-plugin bundles) to the GitHub release.
+Then create an **annotated** tag and push it (and the branch) to every
+configured remote before building/deploying, for example:
+
+```bash
+git tag -a v1.0.0 -m "strimserver v1.0.0"
+git push origin dev v1.0.0
+git push github dev v1.0.0
+```
+
+Then `make release GIT_TAG=v1.0.0` (or
+`bazel run --config=release //:release`) attaches all six deployment bundles +
+checksums (and the Stream Deck plugin bundles) to the GitHub release.
 
 `bazel test //core/v2:all` runs the v2 unit and FFI tests,
 including config/env parsing, timer transitions, the HTTP/WS
@@ -969,9 +988,16 @@ tag that is not exactly `vX.Y.Z` yields the dev fallback `0.0.0`. An empty
 `STABLE_GIT_COMMIT` yields the 40-zero placeholder
 `0000000000000000000000000000000000000000`.
 
-Ordinary `make` targets supply the provenance automatically; `make release` and
-every `make publish-*` **require both `GIT_TAG` and `GIT_COMMIT`** and fail if
-either is empty.
+Bazel obtains `STABLE_GIT_TAG` / `STABLE_GIT_COMMIT` from the workspace status
+command configured in `.bazelrc` (the pinned `workspace_status` binary from
+`third_party/workspace-tools`), not from action environment variables. Bootstrap
+it once after checkout or a pin bump with `make bootstrap-workspace-status`.
+Ordinary dev/test/package targets run unstamped on the default status path
+(version `0.0.0`, 40-zero commit). `make release` and every `make publish-*`
+use `--config=release`, whose status command runs the strict stamped preflight
+(`--stamped --branch dev`): an annotated `vX.Y.Z` tag on `HEAD` on `dev`. The
+Makefile's `require-build-info` guards retain `GIT_TAG`/`GIT_COMMIT` only for
+non-Bazel release selection/asset naming and fail if either is empty.
 
 `strimserver` stamps this provenance onto **all** HTTP
 responses, including `404`/`405` and the WebSocket `101` upgrade:

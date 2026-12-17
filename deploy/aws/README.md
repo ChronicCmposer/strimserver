@@ -349,12 +349,38 @@ refuse to run while `TWITCH_STREAM_KEY` is set, `ENABLE_DDNS` is `true`, or
 DNS settings are injected at deploy time, never baked into the bundle (the
 redistributable bundle ships DDNS disabled).
 
-Publish to GitHub (requires `gh auth login` and a pushed tag); `//:release`
-uploads all six tars and all six `.sha256` assets:
+Publish to GitHub (requires `gh auth login` and a pushed annotated tag); the
+Makefile `release` target bootstraps the pinned `workspace_status` binary and
+runs Bazel with `--config=release`, so provenance is stamped from the tagged
+`HEAD`. `//:release` uploads all six tars and all six `.sha256` assets:
 
 ```sh
-GIT_TAG=v1.0.0 bazel run //:release
+make bootstrap-workspace-status   # once after checkout / pin bump
+GIT_TAG=v1.0.0 bazel run --config=release //:release
 ```
+
+### Release provenance workflow (stackctl v0.3.4)
+
+`deploy/aws:stackctl` is pinned to **v0.3.4**. A fresh stamped deploy/release
+build requires the strict provenance contract:
+
+- `HEAD` must carry exactly one **annotated** `vX.Y.Z` tag, and that tag must
+  resolve to the same commit on **every configured remote** (`origin` and
+  `github` here). Commit the release changes, create the annotated tag, and
+  push both the branch and tag to both remotes **before** the release build or
+  `stackctl deploy`.
+- The release build must use the same Bazel config that stackctl passes to
+  Bazel for its freshness cquery/build and publish enumeration. In
+  `deploy/aws/.env` set `BAZEL_RELEASE_CONFIG=release` (stackctl defaults to
+  `release`); stackctl passes each comma-separated value as `--config=<value>`.
+  `.bazelrc`'s `build:release` status command performs the strict stamped
+  preflight (`--stamped --branch dev`).
+- A dirty working tree is rejected for a fresh deploy; `--allow-dirty` applies
+  only to rollback (`--tag`) and `--skip-build`, and never relaxes the
+  all-remotes tag check.
+- Bootstrap `workspace_status` once after checkout or a pin bump
+  (`make bootstrap-workspace-status`); stackctl's Bazel calls rely on the same
+  `.bazelrc` status command.
 
 Each bundle carries the same generated `strimserver.service` systemd unit
 (expanded by Bazel from `deploy/aws/strimserver.service.template`). The unit

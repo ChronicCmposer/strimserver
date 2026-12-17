@@ -82,3 +82,15 @@ build:arm64 --copt=-fdata-sections
 build:arm64 --linkopt=-Wl,--gc-sections
 build:arm64 --linkopt=-Wl,-s
 build:arm64 --linkopt=-Wl,--build-id=none
+
+# =============================================================================
+# Build provenance: workspace status
+# =============================================================================
+# The pinned workspace_status tool emits STABLE_GIT_TAG / STABLE_GIT_COMMIT.
+# Bootstrap once after checkout / pin bump:
+#   bazel build --workspace_status_command=/bin/true //third_party/workspace-tools:workspace_status
+# Default builds are unstamped (0.0.0 / 40 zeros); --config=release runs the
+# strict preflight for the dev branch and the annotated tag on HEAD. Keep the
+# release command quoted so --stamped is not parsed as a Bazel flag.
+build --workspace_status_command=./bazel-bin/third_party/workspace-tools/workspace_status
+build:release --workspace_status_command="./bazel-bin/third_party/workspace-tools/workspace_status --stamped --branch dev"
