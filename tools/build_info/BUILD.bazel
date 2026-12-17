@@ -1,0 +1,18 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+
+# Stdlib-only Go generator invoked by //rules:build_info.bzl. It reads Bazel's
+# stable-status file from argv and never reads GIT_TAG/GIT_COMMIT from env.
+go_binary(
+    name = "build_info_writer",
+    srcs = ["build_info_writer.go"],
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "build_info_writer_test",
+    srcs = [
+        "build_info_writer.go",
+        "build_info_writer_test.go",
+    ],
+)

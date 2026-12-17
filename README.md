@@ -956,16 +956,18 @@ and the Stream Deck wire types.
 ### Version provenance and mismatch troubleshooting
 
 The v2 binary's semver and commit are generated from the same two inputs as
-the Go/C controller: `GIT_TAG` (a `vX.Y.Z` release tag) and `GIT_COMMIT` (the
-full 40-hex SHA). `scripts/gen-build-info.sh` is the single source of
-validation and formatting; it strips the leading `v` from a valid tag and
-emits identical values for the C header and the generated Rust
-`build_info.rs`. Both reach the genrules via `--action_env` (see the top of the
-`Makefile`).
+the Go/C controller: `STABLE_GIT_TAG` (a `vX.Y.Z` release tag) and
+`STABLE_GIT_COMMIT` (the full 40-hex SHA), read from Bazel's stable-status file
+(`ctx.info_file`) by `//rules:build_info.bzl` and the stdlib-only Go generator
+`//tools/build_info:build_info_writer`. It is the single source of validation
+and formatting; it strips the leading `v` from a valid tag and emits identical
+values for the Go source, C header, Rust `build_info.rs`, and Stream Deck
+outputs.
 
-A valid `GIT_TAG=v1.2.3` yields version `1.2.3`; an empty tag or a tag that is
-not exactly `vX.Y.Z` yields the dev fallback `0.0.0`. An empty `GIT_COMMIT`
-yields commit `unknown`.
+A valid `STABLE_GIT_TAG` of `v1.2.3` yields version `1.2.3`; an empty tag or a
+tag that is not exactly `vX.Y.Z` yields the dev fallback `0.0.0`. An empty
+`STABLE_GIT_COMMIT` yields the 40-zero placeholder
+`0000000000000000000000000000000000000000`.
 
 Ordinary `make` targets supply the provenance automatically; `make release` and
 every `make publish-*` **require both `GIT_TAG` and `GIT_COMMIT`** and fail if
@@ -976,15 +978,16 @@ responses, including `404`/`405` and the WebSocket `101` upgrade:
 
 ```text
 X-Strimserver-Version: <vX.Y.Z without the v, or 0.0.0>
-X-Strimserver-Commit: <full 40-hex sha, or unknown>
+X-Strimserver-Commit: <full 40-hex sha, or 40 zeroes>
 ```
 
 The headers are always present (dev builds included). The binary also
 logs `control listening addr=<addr> version=<v> commit=<sha>` at
 startup and supports `--version`, which prints
 `strimserver <semver> (<commit>)` — for example
-`strimserver 1.2.3 (<full 40-hex sha>)`, or `strimserver 0.0.0 (unknown)` for a
-build with no injected provenance.
+`strimserver 1.2.3 (<full 40-hex sha>)`, or
+`strimserver 0.0.0 (0000000000000000000000000000000000000000)` for a build with
+no injected provenance.
 
 The Stream Deck plugin logs its own version+commit at init. On each
 WebSocket connect it probes the server (`GET /healthz`, falling back

@@ -822,16 +822,3 @@ sh_binary(
     srcs = ["scripts/bump-version.sh"],
     visibility = ["//visibility:public"],
 )
-
-# Build provenance generator: emits a Go source file, a C header, or a Rust
-# source file embedding the semver (from GIT_TAG) and commit SHA (from
-# GIT_COMMIT). Both env vars reach the genrule actions via --action_env (see
-# the Makefile); their values are part of the action key, so dev and tagged
-# builds never share a cache entry. Consumers:
-# //core/controller:build_info_go, //core/controller/c:build_info_c, and
-# //core/v2:build_info_rs.
-sh_binary(
-    name = "gen_build_info",
-    srcs = ["scripts/gen-build-info.sh"],
-    visibility = ["//visibility:public"],
-)

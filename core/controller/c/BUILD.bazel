@@ -27,18 +27,18 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 
 load("@aspect_bazel_lib//lib:write_source_files.bzl", "write_source_files")
 load("//tools/bazel:deb_file.bzl", "deb_file")
+load("//rules:build_info.bzl", "build_info")
 
 package(default_visibility = ["//visibility:public"])
 
-# Build provenance (BUILD_VERSION + BUILD_COMMIT) injected as a
-# generated C header. main.c can `#include "build_info.h"` (same package dir).
-# The genrule reads GIT_TAG / GIT_COMMIT from the action env (--action_env in
-# the Makefile); unset -> 0.0.0 / unknown.
-genrule(
+# Build provenance (BUILD_VERSION + BUILD_COMMIT) injected as a generated C
+# header from Bazel's stable-status file (ctx.info_file); no action-env vars
+# are read. main.c can `#include "build_info.h"` (same package dir).
+# Missing/malformed tag -> 0.0.0, unset commit -> 40 zeroes.
+build_info(
     name = "build_info_c",
-    outs = ["build_info.h"],
-    cmd = "$(location //:gen_build_info) c $@",
-    tools = ["//:gen_build_info"],
+    out = "build_info.h",
+    mode = "c",
 )
 
 # Static musl build for both target arches (via --config=amd64 / --config=arm64
@@ -140,7 +140,7 @@ cc_binary(
     name = "strimserver-controller",
     tags = ["manual"],
     srcs = [
-        "build_info.h",
+        ":build_info_c",
         "main.c",
     ],
     copts = [
