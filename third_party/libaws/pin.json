@@ -1,9 +1,9 @@
 {
   "name": "libaws",
-  "version": "0.1.2",
-  "upstream": "https://github.com/ChronicCmposer/libaws/archive/refs/tags/v0.1.2.tar.gz",
-  "sha256": "52c4aedf56ebcc54cfee9b443f7252314e93fa0a64c174af93fc9104572eb635",
-  "asset": "libaws-v0.1.2.tar.gz",
+  "version": "0.1.3",
+  "upstream": "https://github.com/ChronicCmposer/libaws/archive/refs/tags/v0.1.3.tar.gz",
+  "sha256": "bbca192e0d619d41fe2c9b5e58431cbdc6168a5cb1683f89bbcaf89ad95b1444",
+  "asset": "libaws-v0.1.3.tar.gz",
   "source_only": true,
-  "strip_prefix": "libaws-0.1.2"
+  "strip_prefix": "libaws-0.1.3"
 }
