@@ -261,10 +261,10 @@
     {"source": ".env", "file": ".env", "name": "KEY_NAME", "version": "sd-experiment-key", "kind": "version", "tracked_now": false},
     {"source": ".env", "file": ".env", "name": "ENABLE_DDNS", "version": "true", "kind": "version", "tracked_now": false},
 
-    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.tpl", "name": "SDKVersion", "version": "2", "kind": "version", "tracked_now": false},
-    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.tpl", "name": "Software.MinimumVersion", "version": "6.6", "kind": "version", "tracked_now": false},
-    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.tpl", "name": "Nodejs.Version", "version": "24", "kind": "version", "tracked_now": false},
-    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.tpl", "name": "OS.mac.MinimumVersion", "version": "13", "kind": "version", "tracked_now": false},
+    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "SDKVersion", "version": "2", "kind": "version", "tracked_now": false},
+    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "Software.MinimumVersion", "version": "6.6", "kind": "version", "tracked_now": false},
+    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "Nodejs.Version", "version": "24", "kind": "version", "tracked_now": false},
+    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "OS.mac.MinimumVersion", "version": "13", "kind": "version", "tracked_now": false},
 
     {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "packageManager", "version": "pnpm@12.23.0", "kind": "version", "tracked_now": true},
     {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "engines.node", "version": ">=26", "kind": "version", "tracked_now": false},

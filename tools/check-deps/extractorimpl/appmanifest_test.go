@@ -8,7 +8,7 @@ import (
 	"strimserver-check-deps/common"
 )
 
-// appManifestFixture mirrors the real Stream Deck manifest.json.tpl: SDKVersion
+// appManifestFixture mirrors the real Stream Deck manifest.json.template: SDKVersion
 // is a JSON number, the other version fields are strings.
 const appManifestFixture = `{
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",

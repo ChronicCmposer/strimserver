@@ -6,6 +6,7 @@ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//rules:build_info.bzl", "build_info")
 
 exports_files([
     ".nvmrc",
@@ -123,22 +124,20 @@ test_suite(
 # --- Manifest (build-time version injection) --------------------------------
 # The StreamDeck manifest Version field must be exactly four numeric
 # dot-separated segments (schema pattern
-# ^(0|[1-9]\d*)(\.(0|[1-9]\d*)){3}$), so it is derived from the git tag at
-# build time rather than hardcoded. gen-manifest.sh maps:
-#   empty GIT_TAG (dev build) -> 0.0.0.0,  vX.Y.Z -> X.Y.Z.0,
-#   anything malformed        -> hard failure.
-# GIT_TAG reaches the action env via `--action_env=GIT_TAG` (see the Makefile);
-# its value is part of the action key, so dev and tagged builds never share a
-# cache entry. The generated file shadows the checked-in
+# ^(0|[1-9]\d*)(\.(0|[1-9]\d*)){3}$), so it is derived from Bazel's
+# stable-status file at build time rather than hardcoded. The build_info rule
+# renders manifest.json.template with __VERSION__ = X.Y.Z.0 from
+# STABLE_GIT_TAG (vX.Y.Z -> X.Y.Z.0; missing/malformed -> 0.0.0.0); the status
+# value is part of the action key, so dev and tagged builds never share a cache
+# entry. The generated file shadows the checked-in
 # com.chroniccmposer.strimserver.sdPlugin/manifest.json (kept at 0.0.0.0 for
 # dev-loading the source tree), so consumers must use :manifest -- never the
 # source label.
-genrule(
+build_info(
     name = "manifest",
-    srcs = ["com.chroniccmposer.strimserver.sdPlugin/manifest.json.tpl"],
-    tools = ["gen-manifest.sh"],
-    outs = ["com.chroniccmposer.strimserver.sdPlugin/manifest.json"],
-    cmd = "$(location gen-manifest.sh) $(location com.chroniccmposer.strimserver.sdPlugin/manifest.json.tpl) $@",
+    out = "com.chroniccmposer.strimserver.sdPlugin/manifest.json",
+    mode = "streamdeck-manifest",
+    template = "com.chroniccmposer.strimserver.sdPlugin/manifest.json.template",
     visibility = ["//visibility:public"],
 )
 
@@ -146,7 +145,7 @@ genrule(
 # The Stream Deck plugin ships as its own zip, published ALONGSIDE
 # strimserver-deployment-go-amd64.tar (never inside it). Everything already lives under
 # the com.chroniccmposer.strimserver.sdPlugin/ directory -- generated
-# manifest (the :manifest genrule above), source imgs/**, and the :build outs
+# manifest (the :manifest build_info rule above), source imgs/**, and the :build outs
 # (bin/plugin.js + .map). rules_pkg 1.3.0's default strip_prefix is files_only()
 # (every directory component is dropped, flattening imgs/** and bin/ to the zip
 # root), so it must be overridden: strip_prefix removes the

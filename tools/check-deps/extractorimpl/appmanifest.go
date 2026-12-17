@@ -9,7 +9,7 @@ import (
 
 // appManifestPath is the Stream Deck plugin manifest template: the source of
 // the plugin's SDK/software/Node.js/OS version requirements.
-const appManifestPath = "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.tpl"
+const appManifestPath = "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template"
 
 // manifestVersion is a version field that may be written as a JSON number
 // (SDKVersion: 2) or a JSON string ("6.6"). Both normalize to their literal

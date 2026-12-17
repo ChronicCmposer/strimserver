@@ -992,9 +992,9 @@ no injected provenance.
 The Stream Deck plugin logs its own version+commit at init. On each
 WebSocket connect it probes the server (`GET /healthz`, falling back
 to `GET /status`) and logs the server's version+commit at INFO. If
-either side is a dev build (commit `unknown`) it logs INFO only; if
-both are real and their `major.minor.patch` differ it logs a WARNING
-(repeated on each reconnect); the same semver with a different
+either side is a dev build (version `0.0.0` or `unknown`) it logs INFO
+only; if both are real and their `major.minor.patch` differ it logs a
+WARNING (repeated on each reconnect); the same semver with a different
 commit logs INFO.
 
 ## Dependency check

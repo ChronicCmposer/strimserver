@@ -263,10 +263,10 @@ from the **actual working tree** (no invented values).
 | .env | `.env` | CFN_STACK_NAME | strimserver | version | no |
 | .env | `.env` | KEY_NAME | sd-experiment-key | version | no |
 | .env | `.env` | ENABLE_DDNS | true | version | no |
-| streamdeck manifest | `tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.tpl` | SDKVersion | 2 | version | no |
-| streamdeck manifest | `tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.tpl` | Software.MinimumVersion | 6.6 | version | no |
-| streamdeck manifest | `tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.tpl` | Nodejs.Version | 24 | version | no |
-| streamdeck manifest | `tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.tpl` | OS.mac.MinimumVersion | 13 | version | no |
+| streamdeck manifest | `tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template` | SDKVersion | 2 | version | no |
+| streamdeck manifest | `tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template` | Software.MinimumVersion | 6.6 | version | no |
+| streamdeck manifest | `tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template` | Nodejs.Version | 24 | version | no |
+| streamdeck manifest | `tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template` | OS.mac.MinimumVersion | 13 | version | no |
 | package.json | `tools/streamdeck-plugin/package.json` | packageManager | pnpm@12.23.0 | version | yes |
 | package.json | `tools/streamdeck-plugin/package.json` | engines.node | >=26 | version | no |
 | package.json | `tools/streamdeck-plugin/package.json` | dependencies:@elgato/streamdeck | ^2 | version | yes |
