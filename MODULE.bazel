@@ -945,18 +945,20 @@ register_toolchains(
 )
 
 # --- stackctl (deploy pipeline migration, pilot) ---------------------------
-# Pinned to the annotated v0.3.4 tag (commit f4c33748) so every operator uses
+# Pinned to the annotated v0.4.0 tag (commit 74cbc685) so every operator uses
 # the same deploy binary. The wrapper target //deploy/aws:stackctl resolves
 # @stackctl//core/cli/dispatch:stackctl from this pin.
-# v0.3.4 adds BAZEL_RELEASE_CONFIG (passed to Bazel as --config=<value>),
-# all-remotes provenance gating, and restricts --allow-dirty to rollback and
+# v0.4.0 adds release-archive packaging/workspace-tools provenance, site
+# operator/infra template checks, and expanded deploy/provision/status flows;
+# it retains BAZEL_RELEASE_CONFIG (passed to Bazel as --config=<value>),
+# all-remotes provenance gating, and --allow-dirty limited to rollback and
 # --skip-build.
-bazel_dep(name = "stackctl", version = "0.3.4")
+bazel_dep(name = "stackctl", version = "0.4.0")
 
 git_override(
     module_name = "stackctl",
     # Public GitHub mirror; https is served, so Bazel's fetch needs no host
     # ssh key (the former git.cmposer.cc remote was ssh-only).
     remote = "https://github.com/ChronicCmposer/stackctl.git",
-    commit = "f4c33748cdda5e6874ba16f05a2f6d86dca0214e",
+    commit = "74cbc6856fb9d1f02ad4e75755c71868c3bec9fd",
 )

@@ -127,8 +127,8 @@ var scriptRoots = []string{"tools", "scripts", "deploy"}
 
 // scriptExtensions are the shell-family extensions the discovery pass treats
 // as script files. Extension-less executable files are also considered (see
-// isScriptFile) so a pinned interpreter script such as deploy/aws/stackctl.sh
-// is never silently skipped.
+// isScriptFile) so a pinned interpreter script without a .sh suffix is never
+// silently skipped.
 var scriptExtensions = map[string]bool{
 	".sh":   true,
 	".bash": true,

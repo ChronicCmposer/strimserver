@@ -359,9 +359,9 @@ make bootstrap-workspace-status   # once after checkout / pin bump
 GIT_TAG=v1.0.0 bazel run --config=release //:release
 ```
 
-### Release provenance workflow (stackctl v0.3.4)
+### Release provenance workflow (stackctl v0.4.0)
 
-`deploy/aws:stackctl` is pinned to **v0.3.4**. A fresh stamped deploy/release
+`deploy/aws:stackctl` is pinned to **v0.4.0**. A fresh stamped deploy/release
 build requires the strict provenance contract:
 
 - `HEAD` must carry exactly one **annotated** `vX.Y.Z` tag, and that tag must

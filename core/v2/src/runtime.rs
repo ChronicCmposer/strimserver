@@ -29,6 +29,7 @@ use strimserver_v2::media::encode_video::{
     NvencMultipass, NvencPreset, NvencTune, VideoEncoderConfig,
 };
 use strimserver_v2::media::filter::{audio_filter_chain, rescale, video_filter_chain};
+use strimserver_v2::media::gpu_timing_queue::GpuTimingQueue;
 use strimserver_v2::media::ingest_srt::ListenerConfig;
 use strimserver_v2::media::session_source::{
     run_srt_listener_with_paths, HandoffGuard, LiveSession, LiveSessionSource, SessionSource,
@@ -42,7 +43,7 @@ use strimserver_v2::media::silence::{
     AudioPresence, SilenceGenerator, AAC_FRAME_SAMPLES, MAX_SILENCE_FRAMES_PER_OBSERVATION,
 };
 use strimserver_v2::telemetry::{
-    self as trace, FrameTrace,
+    self as trace, FrameTrace, PendingTrace,
     MEDIA_AUDIO, MEDIA_VIDEO, SOURCE_LIVE, SOURCE_OFFLINE,
     STAGE_DECODE, STAGE_DEMUX, STAGE_ENCODE, STAGE_FILTER, STAGE_MUX, STAGE_RTMP, STAGE_SRT,
     DROP_BOUNDARY, DROP_DECODE_ERROR, DROP_FILTER_ERROR,
@@ -431,8 +432,10 @@ struct PipelineResources {
     scaled_height: u32,
     metrics: Arc<strimserver_v2::control::metrics::Metrics>,
     telemetry: strimserver_v2::telemetry::TelemetryHandle,
-    pending_encode: BTreeMap<i64, FrameTrace>,
+    pending_encode: BTreeMap<i64, PendingTrace>,
     pending_audio_encode: BTreeMap<i64, FrameTrace>,
+    /// Deferred GPU timing queue owned by the media thread.
+    gpu_timing_queue: GpuTimingQueue,
 }
 
 struct MediaTaskResources {
@@ -569,6 +572,7 @@ impl MediaTaskResources {
                 telemetry,
                 pending_encode: BTreeMap::new(),
                 pending_audio_encode: BTreeMap::new(),
+                gpu_timing_queue: GpuTimingQueue::new(),
             },
             offline: Some(offline),
         })
@@ -582,15 +586,36 @@ impl PipelineResources {
 
     fn reset_epoch(&mut self) -> Result<(), String> {
         self.flush_pending_encode_traces();
+        self.force_flush_gpu_timing_queue();
         self.source.video_decoder.flush();
         self.source.audio_decoder.flush();
         self.rebuild_filters()
     }
 
-    fn stash_pending_encode(&mut self, pts: i64, trace: FrameTrace) {
+    fn emit_pending_trace(&mut self, pending: PendingTrace) {
+        route_pending_trace(
+            pending,
+            &self.telemetry,
+            Some(&mut self.gpu_timing_queue),
+        );
+    }
+
+    fn poll_gpu_timing_queue(&mut self) {
+        let telemetry = self.telemetry.clone();
+        self.gpu_timing_queue
+            .poll(trace::monotonic_ns(), &mut |trace| telemetry.record(trace));
+    }
+
+    fn force_flush_gpu_timing_queue(&mut self) {
+        let telemetry = self.telemetry.clone();
+        self.gpu_timing_queue
+            .force_flush(&mut |trace| telemetry.record(trace));
+    }
+
+    fn stash_pending_encode(&mut self, pts: i64, trace: PendingTrace) {
         if self.pending_encode.len() >= MAX_PENDING_ENCODE_TRACES {
             if let Some((_, oldest)) = self.pending_encode.pop_first() {
-                self.telemetry.record(oldest);
+                self.emit_pending_trace(oldest);
             }
         }
         self.pending_encode.insert(pts, trace);
@@ -598,7 +623,15 @@ impl PipelineResources {
 
     fn flush_pending_encode_traces(&mut self) {
         let telemetry = self.telemetry.clone();
-        flush_pending_map(&mut self.pending_encode, |trace| telemetry.record(trace));
+        {
+            let queue = &mut self.gpu_timing_queue;
+            flush_pending_map(&mut self.pending_encode, |pending| {
+                route_pending_trace(pending, &telemetry, Some(queue))
+            });
+        }
+        // Drain queued video traces before pending audio is recorded so epoch
+        // boundary ordering is preserved.
+        self.force_flush_gpu_timing_queue();
         flush_pending_map(&mut self.pending_audio_encode, |trace| {
             telemetry.record(trace)
         });
@@ -716,7 +749,8 @@ struct DrainTargets<'a, S> {
     audio_encoder: &'a mut Encoder,
     mux: &'a mut S,
     telemetry: &'a strimserver_v2::telemetry::TelemetryHandle,
-    pending_encode: Option<&'a mut BTreeMap<i64, FrameTrace>>,
+    gpu_timing_queue: Option<&'a mut GpuTimingQueue>,
+    pending_encode: Option<&'a mut BTreeMap<i64, PendingTrace>>,
     pending_audio_encode: Option<&'a mut BTreeMap<i64, FrameTrace>>,
     trace_source: u8,
 }
@@ -1469,6 +1503,7 @@ fn begin_media_run(
     pipeline.source.video_decoder.flush();
     pipeline.source.audio_decoder.flush();
     pipeline.flush_pending_encode_traces();
+    pipeline.force_flush_gpu_timing_queue();
     pipeline.video_encoder.discard_pending();
     pipeline.audio_encoder.discard_pending();
     pipeline
@@ -1486,6 +1521,7 @@ fn begin_source_epoch(
     audio_presence: &mut AudioPresence,
 ) {
     pipeline.flush_pending_encode_traces();
+    pipeline.force_flush_gpu_timing_queue();
     *state.video_sink_tb = pipeline.source.video_filter.sink_time_base();
     state.rebaser.on_discontinuity();
     pipeline.metrics.inc_pipeline_discontinuities();
@@ -1581,6 +1617,7 @@ struct MediaLoop<'a, S> {
 impl<'a, S: RtmpSession> MediaLoop<'a, S> {
     fn run(&mut self) -> Result<(), TaskError> {
         loop {
+            self.pipeline.poll_gpu_timing_queue();
             if self.stats_last.elapsed() >= self.stats_interval {
                 self.publish_stats();
                 self.stats_last = Instant::now();
@@ -1612,6 +1649,7 @@ impl<'a, S: RtmpSession> MediaLoop<'a, S> {
             if let Err(error) = self.dispatch_item(&item) {
                 return Err(error);
             }
+            self.pipeline.poll_gpu_timing_queue();
             std::thread::yield_now();
             if self.timer.is_done() {
                 return Ok(());
@@ -1903,6 +1941,7 @@ impl<'a, S: RtmpSession> MediaLoop<'a, S> {
                 audio_encoder: &mut self.pipeline.audio_encoder,
                 mux: &mut self.mux,
                 telemetry: &self.pipeline.telemetry,
+                gpu_timing_queue: Some(&mut self.pipeline.gpu_timing_queue),
                 pending_encode: Some(&mut self.pipeline.pending_encode),
                 pending_audio_encode: Some(&mut self.pipeline.pending_audio_encode),
                 trace_source: SOURCE_OFFLINE,
@@ -1923,6 +1962,11 @@ impl<'a, S: RtmpSession> MediaLoop<'a, S> {
         ) {
             log::warn!(target: "media", "graceful stop tail drain failed: {error}");
         }
+
+        // Teardown safety on both success and error exits: emit any pending
+        // encode traces and drain the deferred GPU timing queue exactly once.
+        self.pipeline.flush_pending_encode_traces();
+        self.pipeline.force_flush_gpu_timing_queue();
 
         report_out.produced_ticks = self.rebaser.next_video_out();
 
@@ -2057,6 +2101,7 @@ fn finish_epoch<S: RtmpSession>(
         audio_encoder: &mut pipeline.audio_encoder,
         mux,
         telemetry: &pipeline.telemetry,
+        gpu_timing_queue: Some(&mut pipeline.gpu_timing_queue),
         pending_encode: Some(&mut pipeline.pending_encode),
         pending_audio_encode: Some(&mut pipeline.pending_audio_encode),
         trace_source: SOURCE_OFFLINE,
@@ -2130,6 +2175,7 @@ fn drain_epoch_pipeline<S: RtmpSession>(
             audio_encoder,
             mux,
             telemetry,
+            gpu_timing_queue,
             pending_audio_encode,
             trace_source,
             ..
@@ -2221,7 +2267,13 @@ fn drain_epoch_pipeline<S: RtmpSession>(
                 Some(pending_audio),
                 *trace_source,
                 generation,
-                |trace| telemetry.record(trace),
+                |pending| {
+                    route_pending_trace(
+                        pending,
+                        telemetry,
+                        gpu_timing_queue.as_deref_mut(),
+                    )
+                },
             );
             if synthetic {
                 synthetic_emitted += 1;
@@ -2305,10 +2357,7 @@ fn drain_encoder_tail<S: RtmpSession>(
     Ok(())
 }
 
-fn flush_pending_map<F: FnMut(FrameTrace)>(
-    pending: &mut BTreeMap<i64, FrameTrace>,
-    mut emit: F,
-) {
+fn flush_pending_map<T, F: FnMut(T)>(pending: &mut BTreeMap<i64, T>, mut emit: F) {
     for (_, trace) in std::mem::take(pending) {
         emit(trace);
     }
@@ -2365,50 +2414,67 @@ fn standalone_packet_trace(span: &PacketSpan, source: u8, generation: u64) -> Fr
     trace
 }
 
-fn attribute_span(
-    span: &PacketSpan,
-    matched: Option<FrameTrace>,
-    source: u8,
-    generation: u64,
-) -> FrameTrace {
-    let mut trace = match matched {
-        Some(mut trace) => {
-            let encode_enter = trace.stages[STAGE_ENCODE].enter_ns;
-            trace
-                .stage_mut(STAGE_ENCODE)
-                .mark(encode_enter, span.receive_exit_ns);
-            trace.stages[STAGE_ENCODE].wait_ns = span
-                .receive_exit_ns
-                .saturating_sub(span.receive_enter_ns);
-            trace
+fn route_pending_trace(
+    pending: PendingTrace,
+    telemetry: &strimserver_v2::telemetry::TelemetryHandle,
+    gpu_timing_queue: Option<&mut GpuTimingQueue>,
+) {
+    match gpu_timing_queue {
+        Some(queue) if pending.has_gpu_events() => {
+            queue.push(pending, trace::monotonic_ns(), &mut |trace| {
+                telemetry.record(trace)
+            });
         }
-        None => standalone_packet_trace(span, source, generation),
-    };
-    apply_packet_output(&mut trace, span);
-    trace
+        _ => telemetry.record(pending.finish()),
+    }
 }
 
-fn attribute_packet_spans_split<F: FnMut(FrameTrace)>(
+fn attribute_span(
+    span: &PacketSpan,
+    matched: Option<PendingTrace>,
+    source: u8,
+    generation: u64,
+) -> PendingTrace {
+    let mut pending = match matched {
+        Some(mut pending) => {
+            let encode_enter = pending.stages[STAGE_ENCODE].enter_ns;
+            pending
+                .stage_mut(STAGE_ENCODE)
+                .mark(encode_enter, span.receive_exit_ns);
+            pending.stages[STAGE_ENCODE].wait_ns = span
+                .receive_exit_ns
+                .saturating_sub(span.receive_enter_ns);
+            pending
+        }
+        None => PendingTrace::new(standalone_packet_trace(span, source, generation)),
+    };
+    apply_packet_output(&mut pending, span);
+    pending
+}
+
+fn attribute_packet_spans_split<F: FnMut(PendingTrace)>(
     spans: &[PacketSpan],
-    pending_video: &mut BTreeMap<i64, FrameTrace>,
+    pending_video: &mut BTreeMap<i64, PendingTrace>,
     mut pending_audio: Option<&mut BTreeMap<i64, FrameTrace>>,
     source: u8,
     generation: u64,
     mut emit: F,
 ) {
     for span in spans {
-        let matched = if span.stream == MEDIA_AUDIO {
-            pending_audio
+        if span.stream == MEDIA_AUDIO {
+            let matched = pending_audio
                 .as_deref_mut()
                 .and_then(|audio| audio.remove(&span.pts))
+                .map(PendingTrace::new);
+            emit(attribute_span(span, matched, source, generation));
         } else {
-            pending_video.remove(&span.pts)
-        };
-        emit(attribute_span(span, matched, source, generation));
+            let matched = pending_video.remove(&span.pts);
+            emit(attribute_span(span, matched, source, generation));
+        }
     }
 }
 
-fn attribute_audio_spans<F: FnMut(FrameTrace)>(
+fn attribute_audio_spans<F: FnMut(PendingTrace)>(
     spans: &[PacketSpan],
     pending_audio: &mut BTreeMap<i64, FrameTrace>,
     source: u8,
@@ -2416,7 +2482,7 @@ fn attribute_audio_spans<F: FnMut(FrameTrace)>(
     mut emit: F,
 ) {
     for span in spans {
-        let matched = pending_audio.remove(&span.pts);
+        let matched = pending_audio.remove(&span.pts).map(PendingTrace::new);
         emit(attribute_span(span, matched, source, generation));
     }
 }
@@ -2427,6 +2493,7 @@ fn trace_drained_spans<S>(
     generation: u64,
 ) {
     let telemetry = targets.telemetry.clone();
+    let mut gpu_timing_queue = targets.gpu_timing_queue.as_deref_mut();
     let source = targets.trace_source;
     let mut fallback_video = BTreeMap::new();
     let mut fallback_audio = BTreeMap::new();
@@ -2444,16 +2511,34 @@ fn trace_drained_spans<S>(
         Some(pending_audio),
         source,
         generation,
-        |trace| telemetry.record(trace),
+        |pending| {
+            route_pending_trace(
+                pending,
+                &telemetry,
+                gpu_timing_queue.as_deref_mut(),
+            )
+        },
     );
 }
 
 fn flush_target_pending<S>(targets: &mut DrainTargets<'_, S>) {
     let telemetry = targets.telemetry.clone();
-    if let Some(pending) = targets.pending_encode.as_deref_mut() {
-        flush_pending_map(pending, |trace| telemetry.record(trace));
+    let DrainTargets {
+        gpu_timing_queue,
+        pending_encode,
+        pending_audio_encode,
+        ..
+    } = targets;
+    if let Some(pending) = pending_encode.as_deref_mut() {
+        flush_pending_map(pending, |pending| {
+            route_pending_trace(
+                pending,
+                &telemetry,
+                gpu_timing_queue.as_deref_mut(),
+            )
+        });
     }
-    if let Some(pending) = targets.pending_audio_encode.as_deref_mut() {
+    if let Some(pending) = pending_audio_encode.as_deref_mut() {
         flush_pending_map(pending, |trace| telemetry.record(trace));
     }
 }

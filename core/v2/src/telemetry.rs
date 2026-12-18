@@ -41,7 +41,6 @@ pub const DROP_LEDGER: u8 = 2;
 pub const DROP_BOUNDARY: u8 = 3;
 const DROP_REASON_NAMES: [&str; 4] = ["decode-error", "filter-error", "ledger", "boundary"];
 
-static GPU_TIMING_READY: AtomicBool = AtomicBool::new(false);
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_FRAME_SEQ: AtomicU64 = AtomicU64::new(1);
 static EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -83,8 +82,9 @@ pub struct StageSpan {
     pub exit_ns: u64,
     pub bytes: u64,
     pub wait_ns: u64,
-    pub gpu_start_event: u64,
-    pub gpu_end_event: u64,
+    pub gpu_enter_ns: u64,
+    pub gpu_exit_ns: u64,
+    pub gpu_present: u8,
     pub present: u8,
 }
 
@@ -149,11 +149,7 @@ impl FrameTrace {
         self.drop_reason = reason;
     }
 
-    fn write_json<W: Write>(
-        &self,
-        out: &mut W,
-        mut gpu: impl FnMut(u64, u64) -> Option<(u64, u64)>,
-    ) -> io::Result<()> {
+    fn write_json<W: Write>(&self, out: &mut W) -> io::Result<()> {
         write!(
             out,
             "{{\"schema_version\":{},\"trace_id\":{},\"epoch\":{},\"frame_seq\":{},\"source\":\"{}\",\"media\":\"{}\",\"pts_us\":{},\"dts_us\":{},\"keyframe\":{},\"mono_ns\":{},\"generation\":{},\"stages\":[",
@@ -186,10 +182,12 @@ impl FrameTrace {
             if stage.wait_ns != 0 {
                 write!(out, ",\"wait_ns\":{}", stage.wait_ns)?;
             }
-            if stage.gpu_start_event != 0 && stage.gpu_end_event != 0 {
-                if let Some((enter, exit)) = gpu(stage.gpu_start_event, stage.gpu_end_event) {
-                    write!(out, ",\"gpu_enter_ns\":{},\"gpu_exit_ns\":{}", enter, exit)?;
-                }
+            if stage.gpu_present != 0 {
+                write!(
+                    out,
+                    ",\"gpu_enter_ns\":{},\"gpu_exit_ns\":{}",
+                    stage.gpu_enter_ns, stage.gpu_exit_ns
+                )?;
             }
             out.write_all(b"}")?;
         }
@@ -215,6 +213,208 @@ impl FrameTrace {
             out.write_all(b"null")?;
         }
         out.write_all(b"}\n")
+    }
+}
+
+/// Outcome of a non-blocking GPU timing resolution attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuResolution {
+    Ready,
+    Pending,
+    Error,
+}
+
+/// Non-Copy owner for a trace whose GPU timing events are still unresolved.
+/// Derefs to the underlying `FrameTrace`; dropping it destroys any events that
+/// were never finalized. `finish` folds non-blocking elapsed results into the
+/// numeric trace fields before the events are destroyed.
+pub struct PendingTrace {
+    trace: FrameTrace,
+    filter_gpu_start: Option<crate::ffi::av::gpu::GpuEvent>,
+    filter_gpu_end: Option<crate::ffi::av::gpu::GpuEvent>,
+    encode_gpu_start: Option<crate::ffi::av::gpu::GpuEvent>,
+    encode_gpu_end: Option<crate::ffi::av::gpu::GpuEvent>,
+}
+
+impl PendingTrace {
+    pub fn new(trace: FrameTrace) -> Self {
+        Self {
+            trace,
+            filter_gpu_start: None,
+            filter_gpu_end: None,
+            encode_gpu_start: None,
+            encode_gpu_end: None,
+        }
+    }
+
+    pub fn set_filter_gpu_start(&mut self, event: Option<crate::ffi::av::gpu::GpuEvent>) {
+        self.filter_gpu_start = event;
+    }
+
+    pub fn set_filter_gpu_end(&mut self, event: Option<crate::ffi::av::gpu::GpuEvent>) {
+        self.filter_gpu_end = event;
+    }
+
+    pub fn set_encode_gpu_start(&mut self, event: Option<crate::ffi::av::gpu::GpuEvent>) {
+        self.encode_gpu_start = event;
+    }
+
+    pub fn set_encode_gpu_end(&mut self, event: Option<crate::ffi::av::gpu::GpuEvent>) {
+        self.encode_gpu_end = event;
+    }
+
+    /// True while this trace still owns at least one unresolved GPU event that
+    /// must be routed through the deferred media-thread queue.
+    pub fn has_gpu_events(&self) -> bool {
+        self.filter_gpu_start.is_some()
+            || self.filter_gpu_end.is_some()
+            || self.encode_gpu_start.is_some()
+            || self.encode_gpu_end.is_some()
+    }
+
+    pub fn finish(self) -> FrameTrace {
+        let PendingTrace {
+            mut trace,
+            filter_gpu_start,
+            filter_gpu_end,
+            encode_gpu_start,
+            encode_gpu_end,
+        } = self;
+        populate_gpu_stage(
+            &mut trace.stages[STAGE_FILTER],
+            filter_gpu_start.as_ref(),
+            filter_gpu_end.as_ref(),
+        );
+        populate_gpu_stage(
+            &mut trace.stages[STAGE_ENCODE],
+            encode_gpu_start.as_ref(),
+            encode_gpu_end.as_ref(),
+        );
+        trace
+    }
+
+    /// Non-blocking resolution used by the deferred queue. All unresolved
+    /// pairs are queried before any trace mutation: any error dominates a
+    /// not-ready status, not-ready keeps the trace pending, and only an
+    /// all-ready result writes numeric GPU fields.
+    pub fn resolve_gpu_timings(&mut self) -> GpuResolution {
+        let filter = resolve_pair(
+            self.filter_gpu_start.as_ref(),
+            self.filter_gpu_end.as_ref(),
+        );
+        let encode = resolve_pair(
+            self.encode_gpu_start.as_ref(),
+            self.encode_gpu_end.as_ref(),
+        );
+        if matches!(filter, PairResolution::Error)
+            || matches!(encode, PairResolution::Error)
+        {
+            return GpuResolution::Error;
+        }
+        if matches!(filter, PairResolution::Pending)
+            || matches!(encode, PairResolution::Pending)
+        {
+            return GpuResolution::Pending;
+        }
+        if let PairResolution::Elapsed(ns) = filter {
+            set_gpu_stage(&mut self.trace.stages[STAGE_FILTER], ns);
+        }
+        if let PairResolution::Elapsed(ns) = encode {
+            set_gpu_stage(&mut self.trace.stages[STAGE_ENCODE], ns);
+        }
+        GpuResolution::Ready
+    }
+
+    /// Consume a trace after a successful `resolve_gpu_timings`, keeping the
+    /// numeric fields it wrote and destroying all owned events exactly once.
+    pub fn finish_resolved(self) -> FrameTrace {
+        let PendingTrace { trace, .. } = self;
+        trace
+    }
+
+    /// Consume a trace without GPU timings, clearing any GPU fields and
+    /// destroying all owned events exactly once.
+    pub fn finish_without_gpu(self) -> FrameTrace {
+        let PendingTrace { mut trace, .. } = self;
+        clear_gpu_stage(&mut trace.stages[STAGE_FILTER]);
+        clear_gpu_stage(&mut trace.stages[STAGE_ENCODE]);
+        trace
+    }
+}
+
+impl std::ops::Deref for PendingTrace {
+    type Target = FrameTrace;
+
+    fn deref(&self) -> &Self::Target {
+        &self.trace
+    }
+}
+
+impl std::ops::DerefMut for PendingTrace {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.trace
+    }
+}
+
+impl From<FrameTrace> for PendingTrace {
+    fn from(trace: FrameTrace) -> Self {
+        Self::new(trace)
+    }
+}
+
+enum PairResolution {
+    Absent,
+    Pending,
+    Error,
+    Elapsed(u64),
+}
+
+fn resolve_pair(
+    start: Option<&crate::ffi::av::gpu::GpuEvent>,
+    end: Option<&crate::ffi::av::gpu::GpuEvent>,
+) -> PairResolution {
+    let (Some(start), Some(end)) = (start, end) else {
+        return PairResolution::Absent;
+    };
+    use crate::ffi::av::gpu::GpuQuery;
+    let start_query = start.query();
+    let end_query = end.query();
+    if matches!(start_query, GpuQuery::Error(_)) || matches!(end_query, GpuQuery::Error(_)) {
+        return PairResolution::Error;
+    }
+    if start_query != GpuQuery::Complete || end_query != GpuQuery::Complete {
+        return PairResolution::Pending;
+    }
+    match start.elapsed_since(end) {
+        Ok(ns) => PairResolution::Elapsed(ns),
+        Err(_) => PairResolution::Error,
+    }
+}
+
+fn set_gpu_stage(stage: &mut StageSpan, elapsed_ns: u64) {
+    stage.gpu_enter_ns = 0;
+    stage.gpu_exit_ns = elapsed_ns;
+    stage.gpu_present = 1;
+}
+
+fn clear_gpu_stage(stage: &mut StageSpan) {
+    stage.gpu_enter_ns = 0;
+    stage.gpu_exit_ns = 0;
+    stage.gpu_present = 0;
+}
+
+fn populate_gpu_stage(
+    stage: &mut StageSpan,
+    start: Option<&crate::ffi::av::gpu::GpuEvent>,
+    end: Option<&crate::ffi::av::gpu::GpuEvent>,
+) {
+    let (Some(start), Some(end)) = (start, end) else {
+        return;
+    };
+    if let Some((enter, exit)) = crate::ffi::av::gpu::elapsed(start, end) {
+        stage.gpu_enter_ns = enter;
+        stage.gpu_exit_ns = exit;
+        stage.gpu_present = 1;
     }
 }
 
@@ -344,7 +544,6 @@ impl TelemetryService {
         metrics: Arc<Metrics>,
     ) -> io::Result<Self> {
         init_clock_anchor();
-        GPU_TIMING_READY.store(crate::ffi::av::gpu::available(), Ordering::Relaxed);
         fs::create_dir_all(&config.dir)?;
 
         let (tx, rx) = bounded(config.queue_capacity());
@@ -728,6 +927,139 @@ fn snapshot_json(fields: &[(&str, &str, &str)], values: &[u64]) -> String {
         .join(",")
 }
 
+const WRITER_POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+struct WriterState {
+    config: TelemetryConfig,
+    current: CurrentFile,
+    summary: Summary,
+    summary_log: Option<SummaryLog>,
+    summary_interval: Duration,
+    rotate_interval: Duration,
+    last_summary: Instant,
+    pending_audio: Vec<String>,
+    compressor_tx: Sender<PathBuf>,
+    counters: Arc<TelemetryCounters>,
+    bus: Arc<TelemetryBus>,
+    metrics: Arc<Metrics>,
+}
+
+impl WriterState {
+    fn open(
+        config: TelemetryConfig,
+        compressor_tx: Sender<PathBuf>,
+        counters: Arc<TelemetryCounters>,
+        bus: Arc<TelemetryBus>,
+        metrics: Arc<Metrics>,
+    ) -> io::Result<Self> {
+        let current = CurrentFile::open(&config.dir, 0)?;
+        let summary_interval = Duration::from_secs(config.summary_seconds.max(1));
+        let rotate_interval = Duration::from_secs(config.rotate_seconds.max(1));
+        let summary = Summary::new(monotonic_ns());
+        let last_summary = Instant::now();
+        let summary_log = match SummaryLog::open(&config.dir) {
+            Ok(log) => Some(log),
+            Err(error) => {
+                log::error!(target: "telemetry", "open summary log: {error}");
+                None
+            }
+        };
+        Ok(Self {
+            config,
+            current,
+            summary,
+            summary_log,
+            summary_interval,
+            rotate_interval,
+            last_summary,
+            pending_audio: Vec::new(),
+            compressor_tx,
+            counters,
+            bus,
+            metrics,
+        })
+    }
+
+    fn handle_trace(&mut self, trace: &FrameTrace, queue_depth: u64) {
+        self.counters
+            .disk_queue_depth
+            .store(queue_depth, Ordering::Relaxed);
+        let mut line = Vec::with_capacity(512);
+        if trace.write_json(&mut line).is_err() {
+            return;
+        }
+        if self.current.write_line(&line).is_err() {
+            log::error!(target: "telemetry", "write telemetry file failed");
+            return;
+        }
+        self.counters.events_written.fetch_add(1, Ordering::Relaxed);
+        self.summary.absorb(trace);
+        note_trace_metrics(&self.metrics, &self.counters, trace);
+        publish_trace(&self.bus, trace, &mut self.pending_audio);
+    }
+
+    fn write_summary_if_due(&mut self, now: Instant) {
+        if now.duration_since(self.last_summary) < self.summary_interval {
+            return;
+        }
+        let window_ns = now.duration_since(self.last_summary).as_nanos() as u64;
+        let line = self.summary.to_json(window_ns, &self.metrics);
+        if self.current.write_line(line.as_bytes()).is_err() {
+            log::error!(target: "telemetry", "write telemetry summary failed");
+        }
+        if let Some(log) = self.summary_log.as_mut() {
+            if let Err(error) = log.write_line(&line) {
+                log::error!(target: "telemetry", "write telemetry summary log failed: {error}");
+            }
+        }
+        self.bus.publish(summary_sse(line.trim_end()).into_bytes());
+        if window_ns > 0 {
+            let bitrate = (self.summary.bytes_out as u128)
+                .saturating_mul(8)
+                .saturating_mul(1_000_000_000)
+                / window_ns as u128;
+            self.metrics
+                .set_telemetry_egress_bitrate_bps(bitrate.min(u64::MAX as u128) as u64);
+        }
+        self.last_summary = now;
+        self.summary = Summary::new(monotonic_ns());
+    }
+
+    fn rotate_if_due(&mut self, now: Instant) {
+        let due = now.duration_since(self.current.segment_start_mono) >= self.rotate_interval
+            || self.current.bytes >= self.config.file_max_bytes;
+        if !due {
+            return;
+        }
+        match self.current.rotate(&self.config.dir) {
+            Ok(Some(path)) => {
+                if self.config.compress && self.compressor_tx.send(path).is_err() {
+                    log::warn!(target: "telemetry", "compressor channel closed");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => log::error!(target: "telemetry", "rotate telemetry file: {error}"),
+        }
+    }
+
+    fn drain_on_shutdown(&mut self, rx: &Receiver<FrameTrace>) {
+        while let Ok(trace) = rx.try_recv() {
+            let mut line = Vec::with_capacity(512);
+            if trace.write_json(&mut line).is_ok() {
+                let _ = self.current.write_line(&line);
+            }
+        }
+        let _ = self.current.file.flush();
+    }
+
+    fn finish(&mut self) {
+        if let Some(log) = self.summary_log.as_mut() {
+            log.sync();
+        }
+        self.counters.disk_queue_depth.store(0, Ordering::Relaxed);
+    }
+}
+
 fn run_writer(
     config: TelemetryConfig,
     rx: Receiver<FrameTrace>,
@@ -737,112 +1069,30 @@ fn run_writer(
     metrics: Arc<Metrics>,
     shutdown: Arc<AtomicBool>,
 ) {
-    let mut current = match CurrentFile::open(&config.dir, 0) {
-        Ok(file) => file,
+    let mut state = match WriterState::open(config, compressor_tx, counters, bus, metrics) {
+        Ok(state) => state,
         Err(error) => {
             log::error!(target: "telemetry", "open telemetry file: {error}");
             return;
         }
     };
-    let summary_interval = Duration::from_secs(config.summary_seconds.max(1));
-    let rotate_interval = Duration::from_secs(config.rotate_seconds.max(1));
-    let mut summary = Summary::new(monotonic_ns());
-    let mut last_summary = Instant::now();
-    let mut pending_audio: Vec<String> = Vec::new();
-    let mut summary_log = match SummaryLog::open(&config.dir) {
-        Ok(log) => Some(log),
-        Err(error) => {
-            log::error!(target: "telemetry", "open summary log: {error}");
-            None
-        }
-    };
 
     loop {
         let stopping = shutdown.load(Ordering::Relaxed);
-        match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(trace) => {
-                counters.disk_queue_depth.store(rx.len() as u64, Ordering::Relaxed);
-                let mut line = Vec::with_capacity(512);
-                if trace
-                    .write_json(&mut line, |start, end| crate::ffi::av::gpu::try_elapsed(start, end))
-                    .is_ok()
-                {
-                    if current.write_line(&line).is_err() {
-                        log::error!(target: "telemetry", "write telemetry file failed");
-                    } else {
-                        counters.events_written.fetch_add(1, Ordering::Relaxed);
-                        summary.absorb(&trace);
-                        note_trace_metrics(&metrics, &counters, &trace);
-                        publish_trace(&bus, &trace, &mut pending_audio);
-                    }
-                    crate::ffi::av::gpu::destroy_stage_events(&trace);
-                }
-            }
+        match rx.recv_timeout(WRITER_POLL_INTERVAL) {
+            Ok(trace) => state.handle_trace(&trace, rx.len() as u64),
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
         }
-
         let now = Instant::now();
-        if now.duration_since(last_summary) >= summary_interval {
-            let window_ns = now.duration_since(last_summary).as_nanos() as u64;
-            let line = summary.to_json(window_ns, &metrics);
-            if current.write_line(line.as_bytes()).is_err() {
-                log::error!(target: "telemetry", "write telemetry summary failed");
-            }
-            if let Some(log) = summary_log.as_mut() {
-                if let Err(error) = log.write_line(&line) {
-                    log::error!(target: "telemetry", "write telemetry summary log failed: {error}");
-                }
-            }
-            bus.publish(summary_sse(line.trim_end()).into_bytes());
-            if window_ns > 0 {
-                let bitrate = (summary.bytes_out as u128)
-                    .saturating_mul(8)
-                    .saturating_mul(1_000_000_000)
-                    / window_ns as u128;
-                metrics.set_telemetry_egress_bitrate_bps(
-                    bitrate.min(u64::MAX as u128) as u64,
-                );
-            }
-            last_summary = now;
-            summary = Summary::new(monotonic_ns());
-        }
-
-        let rotate = now.duration_since(current.segment_start_mono) >= rotate_interval
-            || current.bytes >= config.file_max_bytes;
-        if rotate {
-            match current.rotate(&config.dir) {
-                Ok(Some(path)) => {
-                    if config.compress {
-                        if compressor_tx.send(path).is_err() {
-                            log::warn!(target: "telemetry", "compressor channel closed");
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => log::error!(target: "telemetry", "rotate telemetry file: {error}"),
-            }
-        }
-
+        state.write_summary_if_due(now);
+        state.rotate_if_due(now);
         if stopping {
-            while let Ok(trace) = rx.try_recv() {
-                let mut line = Vec::with_capacity(512);
-                if trace
-                    .write_json(&mut line, |start, end| crate::ffi::av::gpu::try_elapsed(start, end))
-                    .is_ok()
-                {
-                    let _ = current.write_line(&line);
-                }
-                crate::ffi::av::gpu::destroy_stage_events(&trace);
-            }
-            let _ = current.file.flush();
+            state.drain_on_shutdown(&rx);
             break;
         }
     }
-    if let Some(log) = summary_log.as_mut() {
-        log.sync();
-    }
-    counters.disk_queue_depth.store(0, Ordering::Relaxed);
+    state.finish();
 }
 
 fn note_trace_metrics(metrics: &Metrics, counters: &TelemetryCounters, trace: &FrameTrace) {
@@ -863,10 +1113,7 @@ fn note_trace_metrics(metrics: &Metrics, counters: &TelemetryCounters, trace: &F
 fn publish_trace(bus: &TelemetryBus, trace: &FrameTrace, pending_audio: &mut Vec<String>) {
     if trace.media == MEDIA_AUDIO {
         let mut line = Vec::with_capacity(512);
-        if trace
-            .write_json(&mut line, |start, end| crate::ffi::av::gpu::try_elapsed(start, end))
-            .is_ok()
-        {
+        if trace.write_json(&mut line).is_ok() {
             let mut text = String::from_utf8_lossy(&line).into_owned();
             while text.ends_with('\n') {
                 text.pop();
@@ -879,10 +1126,7 @@ fn publish_trace(bus: &TelemetryBus, trace: &FrameTrace, pending_audio: &mut Vec
         return;
     }
     let mut video = Vec::with_capacity(512);
-    if trace
-        .write_json(&mut video, |start, end| crate::ffi::av::gpu::try_elapsed(start, end))
-        .is_err()
-    {
+    if trace.write_json(&mut video).is_err() {
         return;
     }
     let mut text = String::from_utf8_lossy(&video).into_owned();
@@ -961,186 +1205,12 @@ pub fn gunzip_to_vec(path: &Path) -> io::Result<Vec<u8>> {
 
 pub fn trace_json_for_test(trace: &FrameTrace) -> String {
     let mut line = Vec::new();
-    trace
-        .write_json(&mut line, |_, _| None)
-        .expect("in-memory JSON write");
+    trace.write_json(&mut line).expect("in-memory JSON write");
     String::from_utf8(line).expect("utf8")
 }
 
 pub type SharedWriter = Mutex<Option<BufWriter<File>>>;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tempdir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "strimserver-telemetry-{name}-{}-{}",
-            std::process::id(),
-            monotonic_ns()
-        ));
-        fs::create_dir_all(&dir).expect("temp dir");
-        dir
-    }
-
-    #[test]
-    fn trace_json_has_the_readable_schema() {
-        let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 7);
-        trace.frame_seq = 3;
-        trace.pts_us = 100;
-        trace.dts_us = 90;
-        trace.keyframe = 1;
-        trace.out_bytes = 1234;
-        trace.out_stream_index = 0;
-        trace.stage_mut(STAGE_SRT).mark(10, 20);
-        trace.stage_mut(STAGE_SRT).bytes = 42;
-        trace.stage_mut(STAGE_SRT).wait_ns = 5;
-        trace.stage_mut(STAGE_DEMUX).mark(20, 30);
-        let json = trace_json_for_test(&trace);
-        assert!(json.contains("\"schema_version\":1"));
-        assert!(json.contains("\"trace_id\":"));
-        assert!(json.contains("\"source\":\"live\""));
-        assert!(json.contains("\"media\":\"video\""));
-        assert!(json.contains("\"name\":\"srt\""));
-        assert!(json.contains("\"wait_ns\":5"));
-        assert!(json.contains("\"out\":{\"bytes\":1234,\"stream_index\":0}"));
-        assert!(json.ends_with("\"drop\":null}\n"));
-    }
-
-    #[test]
-    fn dropped_trace_emits_a_partial_chain() {
-        let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_OFFLINE, 1);
-        trace.stage_mut(STAGE_DEMUX).mark(1, 2);
-        trace.mark_drop(STAGE_DECODE, DROP_DECODE_ERROR);
-        let json = trace_json_for_test(&trace);
-        assert!(json.contains("\"drop\":{\"stage\":\"decode\",\"reason\":\"decode-error\"}"));
-        assert!(!json.contains("\"name\":\"filter\""));
-    }
-
-    #[test]
-    fn rotation_and_gzip_round_trip_keep_original_until_success() {
-        let dir = tempdir("gzip");
-        let plain = dir.join("telemetry-00001-000000Z.ndjson");
-        let payload = b"{\"schema_version\":1}\n".repeat(100);
-        fs::write(&plain, &payload).expect("write plain");
-        let gz = compress_file(&plain).expect("compress");
-        assert!(!plain.exists());
-        assert!(gz.extension().and_then(|ext| ext.to_str()) == Some("gz"));
-        assert_eq!(gunzip_to_vec(&gz).expect("gunzip"), payload);
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn rotated_names_are_unique_and_prefixed() {
-        let dir = tempdir("names");
-        let at = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let first = rotated_name(&dir, at, 0);
-        assert!(first
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("telemetry-") && name.ends_with("Z.ndjson")));
-        fs::write(&first, b"x").expect("touch");
-        let second = rotated_name(&dir, at, 1);
-        assert_ne!(first, second);
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn full_queue_blocks_and_records_the_overflow() {
-        use std::sync::atomic::Ordering;
-        let (tx, rx) = bounded(1);
-        let counters = Arc::new(TelemetryCounters::default());
-        let handle = TelemetryHandle {
-            tx,
-            counters: counters.clone(),
-        };
-        handle.record(FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1));
-        let producer = {
-            let handle = handle.clone();
-            std::thread::spawn(move || {
-                handle.record(FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 2));
-            })
-        };
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(
-            counters.disk_overflow_blocks.load(Ordering::Relaxed),
-            1
-        );
-        let _ = rx.recv();
-        producer.join().expect("producer joins after space frees");
-    }
-
-    #[test]
-    fn summary_serializes_stage_stats_and_snapshots() {
-        let mut summary = Summary::new(0);
-        let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
-        trace.stage_mut(STAGE_MUX).mark(1, 2);
-        trace.out_bytes = 10;
-        summary.absorb(&trace);
-        let metrics = Metrics::new("test", "test");
-        metrics.set_srt_snapshot(&[7, 8, 9]);
-        metrics.set_rtmp_tcp(&[11, 12]);
-        let json = summary.to_json(5_000_000_000, &metrics);
-        assert!(json.contains("\"type\":\"summary\""));
-        assert!(json.contains(
-            "\"mux\":{\"count\":1,\"min_ns\":1,\"mean_ns\":1,\"max_ns\":1"
-        ));
-        assert!(json.contains("\"frames\":1"));
-        assert!(json.contains("\"srt\":{\"ms_rtt\":7,\"mbps_bandwidth\":8"));
-        assert!(json.contains("\"rtmp_tcp\":{\"rtt_us\":11,\"rttvar_us\":12"));
-    }
-
-    #[test]
-    fn summary_percentiles_are_nearest_rank_over_stage_spans() {
-        let mut summary = Summary::new(0);
-        for duration in [10u64, 20, 30, 40, 50, 60, 70, 80, 90, 100] {
-            let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
-            trace.stage_mut(STAGE_MUX).mark(0, duration);
-            summary.absorb(&trace);
-        }
-        let json = summary.to_json(1_000, &Metrics::new("test", "test"));
-        assert!(json.contains(
-            "\"mux\":{\"count\":10,\"min_ns\":10,\"mean_ns\":55,\"max_ns\":100,\"p50_ns\":50,\"p95_ns\":100,\"p99_ns\":100}"
-        ));
-    }
-
-    #[test]
-    fn summary_log_appends_each_line() {
-        let dir = tempdir("summary-append");
-        let mut log = SummaryLog::open_with_cap(&dir, 1_024).expect("open summary log");
-        log.write_line("first\n").expect("first line");
-        log.write_line("second\n").expect("second line");
-        log.sync();
-        let text = fs::read_to_string(dir.join("telemetry-summary.log")).expect("read log");
-        assert_eq!(text, "first\nsecond\n");
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn summary_log_rotates_at_the_size_cap() {
-        let dir = tempdir("summary-rotate");
-        let mut log = SummaryLog::open_with_cap(&dir, 10).expect("open summary log");
-        log.write_line("first\n").expect("first line");
-        log.write_line("second\n").expect("second line");
-        log.sync();
-        let current = fs::read_to_string(dir.join("telemetry-summary.log")).expect("current");
-        assert_eq!(current, "second\n");
-        let rotated: Vec<PathBuf> = fs::read_dir(&dir)
-            .expect("read dir")
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.starts_with("telemetry-summary-")
-                            && name.ends_with(".log")
-                            && name != "telemetry-summary.log"
-                    })
-            })
-            .collect();
-        assert_eq!(rotated.len(), 1, "one rotated summary file");
-        assert_eq!(fs::read_to_string(&rotated[0]).expect("rotated"), "first\n");
-        let _ = fs::remove_dir_all(dir);
-    }
-}
+#[path = "telemetry_test.rs"]
+mod tests;

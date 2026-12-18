@@ -1,4 +1,5 @@
 use super::*;
+use strimserver_v2::ffi::av::gpu::GpuEvent;
 use strimserver_v2::media::av::VideoFrame;
 
 struct DecodeStamps {
@@ -17,12 +18,7 @@ enum FrameFlow {
     Stop,
 }
 
-fn stamp_decode_filter(
-    trace: &mut FrameTrace,
-    stamps: &DecodeStamps,
-    filter_enter_ns: u64,
-    filter_gpu_start: Option<u64>,
-) {
+fn stamp_decode_filter(trace: &mut FrameTrace, stamps: &DecodeStamps, filter_enter_ns: u64) {
     trace
         .stage_mut(STAGE_DECODE)
         .mark(stamps.enter_ns, stamps.exit_ns);
@@ -30,16 +26,11 @@ fn stamp_decode_filter(
     trace
         .stage_mut(STAGE_FILTER)
         .mark(filter_enter_ns, trace::monotonic_ns());
-    trace.stages[STAGE_FILTER].gpu_start_event = filter_gpu_start.unwrap_or(0);
 }
 
 impl<S: RtmpSession> MediaRun<'_, S> {
-    fn record_gpu_event(&self) -> Option<u64> {
+    fn record_gpu_event(&self) -> Option<GpuEvent> {
         self.resources.hw.as_ref().and_then(|hw| hw.record_gpu_event())
-    }
-
-    fn record_gpu_event_or_zero(&self) -> u64 {
-        self.record_gpu_event().unwrap_or(0)
     }
 
     pub(super) fn process_item(&mut self, item: &DemuxedPacket) -> Result<(), TaskError> {
@@ -371,12 +362,19 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             &mut *self.packet_spans,
         )?;
         let telemetry = &self.resources.telemetry;
+        let gpu_timing_queue = &mut self.resources.gpu_timing_queue;
         attribute_audio_spans(
             self.packet_spans.as_slice(),
             &mut self.resources.pending_audio_encode,
             trace_source,
             *self.generation,
-            |trace| telemetry.record(trace),
+            |pending| {
+                route_pending_trace(
+                    pending,
+                    telemetry,
+                    Some(gpu_timing_queue),
+                )
+            },
         );
         Ok(FrameEmit::Continue)
     }
@@ -454,7 +452,6 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         source: SourceId,
         stamps: &DecodeStamps,
         filter_enter_ns: u64,
-        filter_gpu_start: Option<u64>,
     ) -> Result<(), TaskError> {
         self.resources
             .source
@@ -471,7 +468,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                     *self.generation,
                     packet,
                 );
-                stamp_decode_filter(&mut failed, stamps, filter_enter_ns, filter_gpu_start);
+                stamp_decode_filter(&mut failed, stamps, filter_enter_ns);
                 failed.mark_drop(STAGE_FILTER, DROP_FILTER_ERROR);
                 self.resources.telemetry.record(failed);
                 restartable(RestartableError::DecodeDied(error.description()))
@@ -486,7 +483,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         source: SourceId,
         stamps: &DecodeStamps,
         filter_enter_ns: u64,
-        filter_gpu_start: Option<u64>,
+        filter_gpu_start: &mut Option<GpuEvent>,
     ) -> Result<FrameFlow, TaskError> {
         let input = rescale(filtered.pts(), *self.video_sink_tb, OUTPUT_90K).unwrap_or(0);
         let output = self.rebaser.rebase_video(input);
@@ -496,6 +493,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             .timer
             .before_submit(self.timer.media_pts(output), frame_is_key);
         if gate == VideoGate::StopBeforeSubmit {
+            drop(filter_gpu_start.take());
             let mut failed = trace_base(
                 timing,
                 MEDIA_VIDEO,
@@ -503,7 +501,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                 *self.generation,
                 packet,
             );
-            stamp_decode_filter(&mut failed, stamps, filter_enter_ns, filter_gpu_start);
+            stamp_decode_filter(&mut failed, stamps, filter_enter_ns);
             failed.mark_drop(STAGE_ENCODE, DROP_BOUNDARY);
             self.resources.telemetry.record(failed);
             return Ok(FrameFlow::Stop);
@@ -520,8 +518,12 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             *self.generation,
             packet,
         );
-        stamp_decode_filter(&mut frame_trace, stamps, filter_enter_ns, filter_gpu_start);
-        frame_trace.stages[STAGE_FILTER].gpu_end_event = self.record_gpu_event_or_zero();
+        stamp_decode_filter(&mut frame_trace, stamps, filter_enter_ns);
+        let mut pending = PendingTrace::new(frame_trace);
+        if let Some(start) = filter_gpu_start.take() {
+            pending.set_filter_gpu_start(Some(start));
+            pending.set_filter_gpu_end(self.record_gpu_event());
+        }
         if self.pace_video(output) {
             return Ok(FrameFlow::Stop);
         }
@@ -532,7 +534,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         }
         apply_forced_idr(&mut filtered, self.force_idr);
         let encode_enter_ns = trace::monotonic_ns();
-        let encode_gpu_start = self.record_gpu_event();
+        pending.set_encode_gpu_start(self.record_gpu_event());
         self.resources
             .video_encoder
             .send_frame(Some(&filtered))
@@ -541,12 +543,11 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             })?;
         let encode_submit_exit_ns = trace::monotonic_ns();
         self.resources.metrics.inc_video_frames_encoded();
-        frame_trace
+        pending
             .stage_mut(STAGE_ENCODE)
             .mark(encode_enter_ns, encode_submit_exit_ns);
-        frame_trace.stages[STAGE_ENCODE].gpu_start_event = encode_gpu_start.unwrap_or(0);
-        frame_trace.stages[STAGE_ENCODE].gpu_end_event = self.record_gpu_event_or_zero();
-        self.resources.stash_pending_encode(pts, frame_trace);
+        pending.set_encode_gpu_end(self.record_gpu_event());
+        self.resources.stash_pending_encode(pts, pending);
         if self.drain_video_encoder(boundary, source)? {
             self.timer.note_boundary();
             return Ok(FrameFlow::Stop);
@@ -591,13 +592,20 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             &mut *self.packet_spans,
         )?;
         let telemetry = &self.resources.telemetry;
+        let gpu_timing_queue = &mut self.resources.gpu_timing_queue;
         attribute_packet_spans_split(
             self.packet_spans.as_slice(),
             &mut self.resources.pending_encode,
             None,
             trace_source_id(source),
             *self.generation,
-            |trace| telemetry.record(trace),
+            |pending| {
+                route_pending_trace(
+                    pending,
+                    telemetry,
+                    Some(gpu_timing_queue),
+                )
+            },
         );
         let after = self.resources.video_encoder.video_ledger_counters();
         let ledger_dropped = (after
@@ -633,7 +641,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         let DecodedFrames { frames, stamps } = self.decode_video_frames(packet, timing, source)?;
         for frame in frames {
             let filter_enter_ns = trace::monotonic_ns();
-            let filter_gpu_start = self.record_gpu_event();
+            let mut filter_gpu_start = self.record_gpu_event();
             self.push_frame_to_filter(
                 frame,
                 packet,
@@ -641,7 +649,6 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                 source,
                 &stamps,
                 filter_enter_ns,
-                filter_gpu_start,
             )?;
             loop {
                 match self.resources.source.video_filter.pull_frame() {
@@ -653,7 +660,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                             source,
                             &stamps,
                             filter_enter_ns,
-                            filter_gpu_start,
+                            &mut filter_gpu_start,
                         )? {
                             FrameFlow::Continue => {}
                             FrameFlow::Stop => return Ok(()),

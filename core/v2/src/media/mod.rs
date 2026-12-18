@@ -6,6 +6,7 @@ pub mod demux;
 pub mod dts_gen;
 pub mod encode_video;
 pub mod filter;
+pub mod gpu_timing_queue;
 pub mod ingest_srt;
 pub mod mux_rtmp;
 pub mod pacing;

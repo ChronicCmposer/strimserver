@@ -1,4 +1,4 @@
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tools/bazel:musl_tool_transition.bzl", "musl_tool_transition")
 
@@ -13,7 +13,6 @@ exports_files(
         "setup-gpu.sh",
         "stackctl-phase0-inventory.sh",
         "stackctl-setup.sh",
-        "stackctl.sh",
         "strim-ddns.service.template",
         "strimserver-v2.service.template",
         "strimserver.service.template",
@@ -58,15 +57,27 @@ alias(
     }),
 )
 
-sh_binary(
+# Stdlib-only Go wrapper replacing the former stackctl.sh shell script. It
+# locates the runfiles tree, exports RUNFILES_DIR for stackctl's VERSION
+# lookup, and execs the pinned binary with `--project deploy/aws` prepended.
+go_binary(
     name = "stackctl",
-    srcs = ["stackctl.sh"],
+    srcs = ["stackctl_wrapper.go"],
+    pure = "on",
     data = [":stackctl_bin"],
     env = {
         # rlocationpath (not rootpath): under bzlmod the external repo lives at
         # the runfiles root, not below the main-repo package directory.
         "STACKCTL_BIN": "$(rlocationpath :stackctl_bin)",
     },
+)
+
+go_test(
+    name = "stackctl_wrapper_test",
+    srcs = [
+        "stackctl_wrapper.go",
+        "stackctl_wrapper_test.go",
+    ],
 )
 
 # --- Generated systemd units (Go / C controller variants + Rust v2) ---------

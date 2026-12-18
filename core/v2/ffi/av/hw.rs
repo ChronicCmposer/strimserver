@@ -47,11 +47,11 @@ impl HwDevice {
         self.buffer.as_ptr()
     }
 
-    pub fn record_gpu_event(&self) -> Option<u64> {
+    pub fn record_gpu_event(&self) -> Option<super::gpu::GpuEvent> {
         super::gpu::record_event(self.buffer.as_ptr())
     }
 
-    pub fn record_gpu_event_again(&self, event: u64) -> bool {
+    pub fn record_gpu_event_again(&self, event: &super::gpu::GpuEvent) -> bool {
         super::gpu::record_existing(self.buffer.as_ptr(), event)
     }
 

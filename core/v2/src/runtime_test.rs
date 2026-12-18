@@ -126,9 +126,9 @@
     }
 
     #[cfg(test)]
-    fn attribute_packet_spans<F: FnMut(FrameTrace)>(
+    fn attribute_packet_spans<F: FnMut(PendingTrace)>(
         spans: &[PacketSpan],
-        pending_video: &mut BTreeMap<i64, FrameTrace>,
+        pending_video: &mut BTreeMap<i64, PendingTrace>,
         source: u8,
         generation: u64,
         emit: F,
@@ -207,6 +207,7 @@
                     audio_encoder: &mut audio_encoder,
                     mux: &mut mux,
                     telemetry: &strimserver_v2::telemetry::TelemetryHandle::disabled(),
+                    gpu_timing_queue: None,
                     pending_encode: None,
                     pending_audio_encode: None,
                     trace_source: SOURCE_OFFLINE,
@@ -388,6 +389,7 @@
                     telemetry: strimserver_v2::telemetry::TelemetryHandle::disabled(),
                     pending_encode: BTreeMap::new(),
                     pending_audio_encode: BTreeMap::new(),
+                    gpu_timing_queue: GpuTimingQueue::new(),
                 },
                 offline: Some(offline),
             }
@@ -673,6 +675,7 @@
                     telemetry: strimserver_v2::telemetry::TelemetryHandle::disabled(),
                     pending_encode: BTreeMap::new(),
                     pending_audio_encode: BTreeMap::new(),
+                    gpu_timing_queue: GpuTimingQueue::new(),
                 },
                 offline: Some(offline),
             }
@@ -1979,6 +1982,7 @@
                         audio_encoder: &mut audio_encoder,
                         mux: &mut mux,
                         telemetry: &strimserver_v2::telemetry::TelemetryHandle::disabled(),
+                        gpu_timing_queue: None,
                         pending_encode: None,
                         pending_audio_encode: None,
                         trace_source: SOURCE_OFFLINE,
@@ -2163,6 +2167,7 @@
                     audio_encoder: &mut pipeline.audio_encoder,
                     mux: &mut mux,
                     telemetry: &pipeline.telemetry,
+                    gpu_timing_queue: Some(&mut pipeline.gpu_timing_queue),
                     pending_encode: Some(&mut pipeline.pending_encode),
                     pending_audio_encode: Some(&mut pipeline.pending_audio_encode),
                     trace_source: SOURCE_OFFLINE,
@@ -2287,6 +2292,7 @@
                     audio_encoder: &mut pipeline.audio_encoder,
                     mux: &mut mux,
                     telemetry: &pipeline.telemetry,
+                    gpu_timing_queue: Some(&mut pipeline.gpu_timing_queue),
                     pending_encode: Some(&mut pipeline.pending_encode),
                     pending_audio_encode: Some(&mut pipeline.pending_audio_encode),
                     trace_source: SOURCE_OFFLINE,
@@ -2380,6 +2386,7 @@
                     audio_encoder: &mut pipeline.audio_encoder,
                     mux: &mut mux,
                     telemetry: &pipeline.telemetry,
+                    gpu_timing_queue: Some(&mut pipeline.gpu_timing_queue),
                     pending_encode: Some(&mut pipeline.pending_encode),
                     pending_audio_encode: Some(&mut pipeline.pending_audio_encode),
                     trace_source: SOURCE_OFFLINE,
@@ -3998,6 +4005,7 @@
                     audio_encoder: &mut pipeline.audio_encoder,
                     mux: &mut mux,
                     telemetry: &pipeline.telemetry,
+                    gpu_timing_queue: Some(&mut pipeline.gpu_timing_queue),
                     pending_encode: Some(&mut pipeline.pending_encode),
                     pending_audio_encode: Some(&mut pipeline.pending_audio_encode),
                     trace_source: SOURCE_OFFLINE,
@@ -4078,6 +4086,7 @@
                     audio_encoder: &mut pipeline.audio_encoder,
                     mux: &mut mux,
                     telemetry: &pipeline.telemetry,
+                    gpu_timing_queue: Some(&mut pipeline.gpu_timing_queue),
                     pending_encode: None,
                     pending_audio_encode: Some(&mut pipeline.pending_audio_encode),
                     trace_source: SOURCE_OFFLINE,
@@ -4131,6 +4140,7 @@
                     audio_encoder: &mut pipeline.audio_encoder,
                     mux: &mut mux,
                     telemetry: &pipeline.telemetry,
+                    gpu_timing_queue: Some(&mut pipeline.gpu_timing_queue),
                     pending_encode: None,
                     pending_audio_encode: Some(&mut pipeline.pending_audio_encode),
                     trace_source: SOURCE_OFFLINE,
@@ -4356,6 +4366,7 @@
                     audio_encoder: &mut pipeline.audio_encoder,
                     mux: &mut mux,
                     telemetry: &pipeline.telemetry,
+                    gpu_timing_queue: Some(&mut pipeline.gpu_timing_queue),
                     pending_encode: Some(&mut pipeline.pending_encode),
                     pending_audio_encode: Some(&mut pipeline.pending_audio_encode),
                     trace_source: SOURCE_OFFLINE,
@@ -4486,6 +4497,231 @@
                 MAX_SILENCE_FRAMES_PER_OBSERVATION as i64 * AAC_FRAME_SAMPLES as i64,
                 "one observation stops at the cap"
             );
+        }
+
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        use strimserver_v2::ffi::av::gpu::{GpuEvent, GpuQuery, GpuTimingBackend};
+
+        #[derive(Clone, Copy)]
+        struct FakeState {
+            query: GpuQuery,
+            elapsed: Result<u64, i32>,
+        }
+
+        struct FakeGpuBackend {
+            next_handle: Mutex<u64>,
+            created: Mutex<Vec<u64>>,
+            states: Mutex<HashMap<u64, FakeState>>,
+            destroyed: Mutex<HashMap<u64, usize>>,
+        }
+
+        impl FakeGpuBackend {
+            fn new() -> Arc<Self> {
+                Arc::new(Self {
+                    next_handle: Mutex::new(1),
+                    created: Mutex::new(Vec::new()),
+                    states: Mutex::new(HashMap::new()),
+                    destroyed: Mutex::new(HashMap::new()),
+                })
+            }
+
+            fn set_query(&self, handle: u64, query: GpuQuery) {
+                self.states
+                    .lock()
+                    .expect("lock")
+                    .entry(handle)
+                    .and_modify(|state| state.query = query)
+                    .or_insert(FakeState {
+                        query,
+                        elapsed: Ok(0),
+                    });
+            }
+
+            fn set_elapsed(&self, handle: u64, elapsed: Result<u64, i32>) {
+                self.states
+                    .lock()
+                    .expect("lock")
+                    .entry(handle)
+                    .and_modify(|state| state.elapsed = elapsed)
+                    .or_insert(FakeState {
+                        query: GpuQuery::Complete,
+                        elapsed,
+                    });
+            }
+
+            fn last_created(&self) -> u64 {
+                *self
+                    .created
+                    .lock()
+                    .expect("lock")
+                    .last()
+                    .expect("an event was created")
+            }
+
+            fn destroy_count(&self, handle: u64) -> usize {
+                *self
+                    .destroyed
+                    .lock()
+                    .expect("lock")
+                    .get(&handle)
+                    .unwrap_or(&0)
+            }
+        }
+
+        impl GpuTimingBackend for FakeGpuBackend {
+            fn create(
+                &self,
+                _device_ref: *mut strimserver_v2::ffi::av::AVBufferRef,
+            ) -> Option<u64> {
+                let mut next = self.next_handle.lock().expect("lock");
+                let handle = *next;
+                *next += 1;
+                self.created.lock().expect("lock").push(handle);
+                self.states.lock().expect("lock").insert(
+                    handle,
+                    FakeState {
+                        query: GpuQuery::Complete,
+                        elapsed: Ok(0),
+                    },
+                );
+                Some(handle)
+            }
+
+            fn record(
+                &self,
+                _device_ref: *mut strimserver_v2::ffi::av::AVBufferRef,
+                _event: u64,
+            ) -> bool {
+                true
+            }
+
+            fn query(&self, event: u64) -> GpuQuery {
+                self.states
+                    .lock()
+                    .expect("lock")
+                    .get(&event)
+                    .map(|state| state.query)
+                    .unwrap_or(GpuQuery::Error(-1))
+            }
+
+            fn elapsed(&self, start: u64, _end: u64) -> Result<u64, i32> {
+                self.states
+                    .lock()
+                    .expect("lock")
+                    .get(&start)
+                    .map(|state| state.elapsed)
+                    .unwrap_or(Err(-1))
+            }
+
+            fn destroy(&self, event: u64) {
+                *self
+                    .destroyed
+                    .lock()
+                    .expect("lock")
+                    .entry(event)
+                    .or_insert(0) += 1;
+            }
+        }
+
+        fn fake_event(backend: &Arc<FakeGpuBackend>) -> (GpuEvent, u64) {
+            let event =
+                GpuEvent::create(backend.clone(), std::ptr::null_mut()).expect("fake event");
+            let handle = backend.last_created();
+            (event, handle)
+        }
+
+        fn pending_with_filter_pair(
+            backend: &Arc<FakeGpuBackend>,
+            tag: i64,
+        ) -> (PendingTrace, u64, u64) {
+            let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
+            trace.pts_us = tag;
+            trace.stage_mut(STAGE_FILTER).mark(10, 20);
+            let (start, start_handle) = fake_event(backend);
+            let (end, end_handle) = fake_event(backend);
+            let mut pending = PendingTrace::new(trace);
+            pending.set_filter_gpu_start(Some(start));
+            pending.set_filter_gpu_end(Some(end));
+            (pending, start_handle, end_handle)
+        }
+
+        #[test]
+        fn gpu_pending_trace_is_queued_until_poll_resolves_it() {
+            let mut resources =
+                software_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let (telemetry, traces) =
+                strimserver_v2::telemetry::TelemetryHandle::recording();
+            resources.pipeline.telemetry = telemetry;
+            let backend = FakeGpuBackend::new();
+            let (pending, start_handle, end_handle) =
+                pending_with_filter_pair(&backend, 7);
+            backend.set_query(start_handle, GpuQuery::NotReady);
+
+            resources.pipeline.emit_pending_trace(pending);
+            assert_eq!(resources.pipeline.gpu_timing_queue.len(), 1);
+            assert!(traces.try_iter().next().is_none());
+
+            resources.pipeline.poll_gpu_timing_queue();
+            assert_eq!(resources.pipeline.gpu_timing_queue.len(), 1);
+
+            backend.set_query(start_handle, GpuQuery::Complete);
+            backend.set_elapsed(start_handle, Ok(321));
+            resources.pipeline.poll_gpu_timing_queue();
+            assert!(resources.pipeline.gpu_timing_queue.is_empty());
+
+            let emitted: Vec<_> = traces.try_iter().collect();
+            assert_eq!(emitted.len(), 1);
+            assert_eq!(emitted[0].pts_us, 7);
+            assert_eq!(emitted[0].stages[STAGE_FILTER].gpu_exit_ns, 321);
+            assert_eq!(emitted[0].stages[STAGE_FILTER].gpu_present, 1);
+            assert_eq!(backend.destroy_count(start_handle), 1);
+            assert_eq!(backend.destroy_count(end_handle), 1);
+
+            let direct = FrameTrace::new(MEDIA_AUDIO, SOURCE_LIVE, 1);
+            resources
+                .pipeline
+                .emit_pending_trace(PendingTrace::new(direct));
+            assert!(resources.pipeline.gpu_timing_queue.is_empty());
+            assert_eq!(traces.try_iter().count(), 1);
+        }
+
+        #[test]
+        fn pending_encode_flush_drains_gpu_queue_fifo_and_destroys_once() {
+            let mut resources =
+                software_startup_resources(software_reordering_video_encoder(36, 0, 0));
+            let (telemetry, traces) =
+                strimserver_v2::telemetry::TelemetryHandle::recording();
+            resources.pipeline.telemetry = telemetry;
+            let backend = FakeGpuBackend::new();
+
+            let (queued, queued_start, queued_end) =
+                pending_with_filter_pair(&backend, 1);
+            backend.set_elapsed(queued_start, Ok(555));
+            let (pending_encode, pending_start, pending_end) =
+                pending_with_filter_pair(&backend, 42);
+            backend.set_query(pending_start, GpuQuery::NotReady);
+
+            let pipeline = &mut resources.pipeline;
+            pipeline.emit_pending_trace(queued);
+            pipeline.stash_pending_encode(42, pending_encode);
+            assert_eq!(pipeline.gpu_timing_queue.len(), 1);
+
+            pipeline.flush_pending_encode_traces();
+            assert!(pipeline.pending_encode.is_empty());
+            assert!(pipeline.gpu_timing_queue.is_empty());
+
+            let emitted: Vec<_> = traces.try_iter().collect();
+            let tags: Vec<i64> = emitted.iter().map(|trace| trace.pts_us).collect();
+            assert_eq!(tags, vec![1, 42], "queued traces stay FIFO");
+            assert_eq!(emitted[0].stages[STAGE_FILTER].gpu_exit_ns, 555);
+            assert_eq!(emitted[1].stages[STAGE_FILTER].gpu_present, 0);
+
+            assert_eq!(backend.destroy_count(queued_start), 1);
+            assert_eq!(backend.destroy_count(queued_end), 1);
+            assert_eq!(backend.destroy_count(pending_start), 1);
+            assert_eq!(backend.destroy_count(pending_end), 1);
         }
 
     }
@@ -4774,11 +5010,11 @@
         fn pending_frame_attaches_encode_and_mux_spans_by_encoder_pts() {
             let mut submit = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 3);
             submit.stage_mut(STAGE_ENCODE).mark(100, 150);
-            let mut pending = BTreeMap::from([(42, submit)]);
+            let mut pending = BTreeMap::from([(42, PendingTrace::new(submit))]);
             let spans = [span(42, 777)];
             let mut emitted = Vec::new();
-            attribute_packet_spans(&spans, &mut pending, SOURCE_LIVE, 3, |trace| {
-                emitted.push(trace)
+            attribute_packet_spans(&spans, &mut pending, SOURCE_LIVE, 3, |pending| {
+                emitted.push(pending.finish())
             });
 
             assert!(pending.is_empty());
@@ -4800,11 +5036,11 @@
             let mut pending_trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 3);
             pending_trace.stage_mut(STAGE_ENCODE).mark(100, 150);
             let pending_id = pending_trace.trace_id;
-            let mut pending = BTreeMap::from([(999, pending_trace)]);
+            let mut pending = BTreeMap::from([(999, PendingTrace::new(pending_trace))]);
             let spans = [span(42, 10)];
             let mut emitted = Vec::new();
-            attribute_packet_spans(&spans, &mut pending, SOURCE_LIVE, 3, |trace| {
-                emitted.push(trace)
+            attribute_packet_spans(&spans, &mut pending, SOURCE_LIVE, 3, |pending| {
+                emitted.push(pending.finish())
             });
 
             assert_eq!(emitted.len(), 1);
@@ -4819,12 +5055,12 @@
         fn audio_packet_never_consumes_video_pending() {
             let mut pending_trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 3);
             pending_trace.stage_mut(STAGE_ENCODE).mark(100, 150);
-            let mut pending = BTreeMap::from([(42, pending_trace)]);
+            let mut pending = BTreeMap::from([(42, PendingTrace::new(pending_trace))]);
             let mut audio = span(42, 10);
             audio.stream = MEDIA_AUDIO;
             let mut emitted = Vec::new();
-            attribute_packet_spans(&[audio], &mut pending, SOURCE_LIVE, 3, |trace| {
-                emitted.push(trace)
+            attribute_packet_spans(&[audio], &mut pending, SOURCE_LIVE, 3, |pending| {
+                emitted.push(pending.finish())
             });
 
             assert_eq!(emitted.len(), 1);
@@ -4836,9 +5072,9 @@
         fn zero_packet_frame_is_flushed_with_submit_only() {
             let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 3);
             trace.stage_mut(STAGE_ENCODE).mark(100, 150);
-            let mut pending = BTreeMap::from([(7, trace)]);
+            let mut pending = BTreeMap::from([(7, PendingTrace::new(trace))]);
             let mut emitted = Vec::new();
-            flush_pending_map(&mut pending, |trace| emitted.push(trace));
+            flush_pending_map(&mut pending, |pending| emitted.push(pending.finish()));
 
             assert!(pending.is_empty());
             assert_eq!(emitted.len(), 1);
@@ -4871,7 +5107,7 @@
                 Some(&mut audio),
                 SOURCE_LIVE,
                 3,
-                |trace| emitted.push(trace),
+                |pending| emitted.push(pending.finish()),
             );
 
             assert!(audio.is_empty());
@@ -4928,7 +5164,7 @@
                 Some(&mut audio),
                 SOURCE_LIVE,
                 3,
-                |trace| emitted.push(trace),
+                |pending| emitted.push(pending.finish()),
             );
 
             assert!(audio.is_empty());
@@ -4956,7 +5192,7 @@
                 Some(&mut audio),
                 SOURCE_LIVE,
                 3,
-                |trace| emitted.push(trace),
+                |pending| emitted.push(pending.finish()),
             );
 
             assert_eq!(emitted.len(), 1);
@@ -4975,7 +5211,7 @@
             let mut audio_trace = FrameTrace::new(MEDIA_AUDIO, SOURCE_LIVE, 3);
             audio_trace.stage_mut(STAGE_ENCODE).mark(200, 250);
             let audio_id = audio_trace.trace_id;
-            let mut video = BTreeMap::from([(42, video_trace)]);
+            let mut video = BTreeMap::from([(42, PendingTrace::new(video_trace))]);
             let mut audio = BTreeMap::from([(42, audio_trace)]);
             let spans = [span(42, 10), audio_span(42, 11)];
             let mut emitted = Vec::new();
@@ -4985,7 +5221,7 @@
                 Some(&mut audio),
                 SOURCE_LIVE,
                 3,
-                |trace| emitted.push(trace),
+                |pending| emitted.push(pending.finish()),
             );
 
             assert!(video.is_empty());

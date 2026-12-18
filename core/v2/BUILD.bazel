@@ -87,6 +87,27 @@ cc_library(
     ],
 )
 
+# Deterministic fake-driver test for the context-owning GPU event handles.
+# The seam is compiled in only for this test target; production av_shim never
+# sees STRIM_GPU_TIMING_TESTING.
+cc_test(
+    name = "gpu_timing_test",
+    srcs = [
+        "ffi/av/gpu_timing.c",
+        "ffi/av/gpu_timing_test.c",
+        "ffi/gpu_timing.h",
+    ],
+    copts = [
+        "-DSTRIM_GPU_TIMING_TESTING",
+        "-Wno-unused-parameter",
+    ],
+    linkopts = ["-ldl"],
+    deps = [
+        "@libav//:avutil",
+        "@libav//:cuda_headers",
+    ],
+)
+
 # Compact SRT stats shim over srt_bistats/srt_bstats.
 cc_library(
     name = "srt_stats_shim",
