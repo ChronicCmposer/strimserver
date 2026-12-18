@@ -2518,34 +2518,13 @@
     "@@stackctl+//third_party/libaws:libaws-module-extension.bzl%libaws": {
       "general": {
         "bzlTransitiveDigest": "YHOb52vtDCvYeUCJdhJjakyqRZ2tc/eAxA7W4TCtvzU=",
-        "usagesDigest": "aUmNosgGn41fHNY3AmvF7XMp5iL1YZSYr2IxTHUSefY=",
+        "usagesDigest": "lMhEl3sdPZAKQ9kkQXq4x1ciHUnHhr+WkbMJ6h2wlUk=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "libaws": {
             "repoRuleId": "@@stackctl+//third_party/libaws:libaws-module-extension.bzl%_libaws_archive",
             "attributes": {
               "pin": "@@stackctl+//third_party/libaws:pin.json"
-            }
-          }
-        }
-      }
-    },
-    "@@stackctl+//third_party/workspace-tools:workspace-tools-module-extension.bzl%workspace_tools": {
-      "general": {
-        "bzlTransitiveDigest": "CjjWJcnP3ohDpMk8zYiOf2howltYM2/e/soQYtKq6Ss=",
-        "usagesDigest": "XpKaoI6xRtU+eimg164fJQziTYUa47w+p9Tgd+Ngswg=",
-        "recordedInputs": [],
-        "generatedRepoSpecs": {
-          "workspace-tools-amd64": {
-            "repoRuleId": "@@stackctl+//third_party/workspace-tools:workspace-tools-module-extension.bzl%_workspace_tools_archive",
-            "attributes": {
-              "pin": "@@stackctl+//third_party/workspace-tools:pin_amd64.json"
-            }
-          },
-          "workspace-tools-arm64": {
-            "repoRuleId": "@@stackctl+//third_party/workspace-tools:workspace-tools-module-extension.bzl%_workspace_tools_archive",
-            "attributes": {
-              "pin": "@@stackctl+//third_party/workspace-tools:pin_arm64.json"
             }
           }
         }
