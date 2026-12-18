@@ -27,16 +27,24 @@ _musl_tool_transition = transition(
 def _musl_tool_transition_rule_impl(ctx):
     target = ctx.attr.target[0]
     out = ctx.actions.declare_file(ctx.attr.out)
-    ctx.actions.symlink(output = out, target_file = target[DefaultInfo].files.to_list()[0])
+    # The target is a binary; mark the exposed symlink executable so `bazel run`
+    # accepts this target as runnable.
+    ctx.actions.symlink(
+        output = out,
+        target_file = target[DefaultInfo].files.to_list()[0],
+        is_executable = True,
+    )
     return [
         DefaultInfo(
             files = depset([out]),
+            executable = out,
             runfiles = target[DefaultInfo].default_runfiles,
         ),
     ]
 
 musl_tool_transition = rule(
     implementation = _musl_tool_transition_rule_impl,
+    executable = True,
     attrs = {
         "target": attr.label(
             cfg = _musl_tool_transition,
