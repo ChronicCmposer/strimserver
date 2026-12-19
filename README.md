@@ -62,10 +62,12 @@ shell, no `ffmpeg` binary, no MediaMTX, and no controller.
 NVIDIA driver libraries and the GPU are injected at runtime via
 CDI (`nvidia.com/gpu`); they are not baked into the image.
 
-The six deployment bundle names (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar`)
+The six controller deployment bundle names (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar`)
 are retained during the migration so the on-box `deploy.sh` is shared, but
 every v2 bundle carries the same `strimserver-container.tar` image regardless
-of its `CONTROLLER_VARIANT` label.
+of its `CONTROLLER_VARIANT` label. The standalone CLI is shipped separately as
+`strimserver-deployment-cli-{amd64,arm64}.tar`, each containing the single bare
+musl-static `strimserver-cli` executable.
 
 ### NVIDIA GPU access via CDI
 
@@ -401,7 +403,7 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
   1080p60, 1440p60, and 2160p60 HEVC files.
 - Optional `iperf3` bandwidth-test container and deployment
   scripts.
-- Experimental OpenSSH RPM, bundled in the six
+- Experimental OpenSSH RPM, bundled in the six controller
   `{go,c,rust}-{amd64,arm64}` release tars: built out-of-band by
   `tools/openssh/publish.sh` and fetched from the pinned
   `@openssh_dist` / `@openssh_dist_arm64` artifacts.
@@ -453,15 +455,17 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
 > There is no registered arm64 glibc C/C++ cross toolchain, so
 > **building arm64 bundles on an amd64 host is not proven** —
 > run that direction on an arm64 host. On an aarch64 host,
-> `bazel build //:package_all` builds all six release tars
+> `bazel build //:package_all` builds all eight deployment tars
 > in one invocation. *Running* cross-arch test binaries additionally
 > requires `qemu-user` binfmt registered on the host (an OS-level
 > setup, not a Bazel one).
 >
 > `//:package` is the amd64 primary bundle, `//:package_arm64`
-> is the arm64 bundle, and `//:package_all` builds all six
-> bundles (the `{go,c,rust}-{amd64,arm64}` names). Every v2
-> bundle carries the same `strimserver-container.tar` image
+> is the arm64 bundle, `//:package_cli` / `//:package_cli_arm64`
+> are the standalone CLI tars, and `//:package_all` builds all
+> eight deployment tars (the `{go,c,rust}-{amd64,arm64}` controller
+> names plus `cli-{amd64,arm64}`). Every v2 controller bundle
+> carries the same `strimserver-container.tar` image
 > regardless of its `CONTROLLER_VARIANT` label. With no config,
 > tests run natively on the host, and the Stream Deck plugin
 > builds and tests natively (it is architecture-independent
@@ -805,36 +809,41 @@ red. The Tier 2 fallback compares a semantic fingerprint instead
 `-encoders` / `-filters` lists): weaker, but it still catches a
 pin drift that silently drops `libfdk_aac`.
 
-Build the deployment bundle. The build produces **six** bundles under the
-`{go,c,rust}-{amd64,arm64}` names from a single Bazel invocation
-(`bazel build //:package_all`), under fully-explicit filenames:
-`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar` (each with a `.sha256`).
-Every v2 bundle carries the same `strimserver-container.tar` image. The arm64
-bundles are the same tar graph rebuilt under `//tools/bazel:linux_arm64` via a
-platform transition.
+Build the deployment bundle. The build produces **eight** deployment tars:
+the six controller bundles under the `{go,c,rust}-{amd64,arm64}` names plus the
+two standalone CLI bundles `strimserver-deployment-cli-{amd64,arm64}.tar`, all
+from a single Bazel invocation (`bazel build //:package_all`), under
+fully-explicit filenames (each with a `.sha256`). Every v2 bundle carries the
+same `strimserver-container.tar` image. The arm64 bundles are the same tar
+graph rebuilt under `//tools/bazel:linux_arm64` via a platform transition. The
+CLI tars contain only the bare musl-static `strimserver-cli` executable (mode
+`0755`) for their architecture.
 There are three ways to produce and publish them, depending on how you want
 consumers to fetch them (each shown as the `make` facade and the underlying
 `bazel` command it runs):
 
 ```bash
-# A) Build all six redistributable bundles + SHA-256s locally (no upload).
+# A) Build all eight redistributable deployment tars + SHA-256s locally (no upload).
 #    Output: bazel-bin/strimserver-deployment-go-amd64.tar(.sha256)
 #            bazel-bin/strimserver-deployment-go-arm64.tar(.sha256)
 #            bazel-bin/strimserver-deployment-c-amd64.tar(.sha256)
 #            bazel-bin/strimserver-deployment-c-arm64.tar(.sha256)
 #            bazel-bin/strimserver-deployment-rust-amd64.tar(.sha256)
 #            bazel-bin/strimserver-deployment-rust-arm64.tar(.sha256)
+#            bazel-bin/strimserver-deployment-cli-amd64.tar(.sha256)
+#            bazel-bin/strimserver-deployment-cli-arm64.tar(.sha256)
 make package-all
 bazel build //:package_all
 # amd64 alone: bazel build //:package   | arm64 alone: bazel build //:package_arm64
+# CLI amd64: bazel build //:package_cli | CLI arm64: bazel build //:package_cli_arm64
 
-# B) Build, then attach all six bundles + checksums to an existing GitHub
-#    release. Requires the GitHub CLI (`gh auth login`) and a pushed annotated
+# B) Build, then attach all eight deployment tars + checksums to an existing
+#    GitHub release. Requires the GitHub CLI (`gh auth login`) and a pushed annotated
 #    tag; make release runs --config=release for strict stamped provenance.
 make release GIT_TAG=v1.0.0
 bazel run --config=release //:release   # reads GIT_TAG from the environment
 
-# C) Build and upload all six single-tenant bundles + checksums to S3 (the
+# C) Build and upload all eight single-tenant deployment tars + checksums to S3 (the
 #    default goal).
 export S3_BUCKET="s3://your-bucket-name"
 make publish-strimserver
@@ -844,21 +853,23 @@ bazel run //:publish_strimserver   # reads S3_BUCKET from the environment
 The Stream Deck plugin ships as its own distributable,
 published **alongside** the deployment tars — never inside them:
 
-- `make release` / `bazel run //:release` attach all six deployment tars
-  (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar`), all six
-  `.sha256` files, and the Stream Deck plugin bundles
+- `make release` / `bazel run //:release` attach all eight deployment tars
+  (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar` and
+  `strimserver-deployment-cli-{amd64,arm64}.tar`), all eight `.sha256` files,
+  and the Stream Deck plugin bundles
   (`com.chroniccmposer.strimserver.sdPlugin.zip` + `.tar.gz`) to the GitHub
   release.
 - `make publish-strimserver` / `bazel run
   //:publish_strimserver` also upload the plugin bundles to
   `$S3_BUCKET/strimserver-streamdeck-plugin.zip` and
-  `$S3_BUCKET/strimserver-streamdeck-plugin.tar.gz`, alongside the twelve
-  deployment keys (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar` and
-  each `.sha256`).
+  `$S3_BUCKET/strimserver-streamdeck-plugin.tar.gz`, alongside the sixteen
+  deployment keys (`strimserver-deployment-{go,c,rust,cli}-{amd64,arm64}.tar`
+  and each `.sha256`).
 - `make publish-all` / `bazel run //:publish_all` publishes
   **everything** to S3 in a single bazel run (one
-  server/analysis pass): all six strimserver deployment tars
-  (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar`), all six
+  server/analysis pass): all eight strimserver deployment tars
+  (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar` and
+  `strimserver-deployment-cli-{amd64,arm64}.tar`), all eight
   `.sha256` checksums, the Stream Deck plugin bundles (both
   `strimserver-streamdeck-plugin.zip` and `.tar.gz`), and the
   iperf3 bundle (`iperf3-deployment.tar`). Requires AWS
@@ -906,6 +917,10 @@ The `{rust,go,c}-{amd64,arm64}` deployment bundle contains:
 - `lib/nvidia.sh` (driver floor/upgrade mechanics), `lib/deploy.sh` (pure deploy helpers sourced by `deploy.sh`)
 - no `openssh-experimental.rpm` member (the RPM is baked into the AMI, not the bundle)
 - `strim-ddns-container.tar`, `strim-ddns.service`, and `strim-ddns.timer` (carried in every bundle; `deploy.sh` imports and enables them only when DDNS is enabled)
+
+The standalone CLI deployment tar (`strimserver-deployment-cli-{amd64,arm64}.tar`)
+contains only the single bare `strimserver-cli` binary at the tar root, mode
+`0755`, statically linked against musl for its architecture.
 
 Other useful targets:
 
@@ -961,7 +976,7 @@ git push github dev v1.0.0
 ```
 
 Then `make release GIT_TAG=v1.0.0` (or
-`bazel run --config=release //:release`) attaches all six deployment bundles +
+`bazel run --config=release //:release`) attaches all eight deployment tars +
 checksums (and the Stream Deck plugin bundles) to the GitHub release.
 
 `bazel test //core/v2:all` runs the v2 unit and FFI tests,

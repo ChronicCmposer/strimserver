@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+pub use strimserver_status_types::{IdleState, InstanceIdleSnapshot};
 
 use crate::config::Config;
 
@@ -44,51 +44,6 @@ impl IdleConfig {
     pub fn enabled(&self) -> bool {
         !self.terminate.is_zero()
     }
-}
-
-/// Wire state names are the exact snake_case strings serialized below.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IdleState {
-    AutoTerminateDisabled,
-    EgressRunning,
-    BootGrace,
-    IdleBelowWarning,
-    IdleWarning,
-    TerminationPending,
-}
-
-impl IdleState {
-    pub const ALL: [IdleState; 6] = [
-        IdleState::AutoTerminateDisabled,
-        IdleState::EgressRunning,
-        IdleState::BootGrace,
-        IdleState::IdleBelowWarning,
-        IdleState::IdleWarning,
-        IdleState::TerminationPending,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            IdleState::AutoTerminateDisabled => "auto_terminate_disabled",
-            IdleState::EgressRunning => "egress_running",
-            IdleState::BootGrace => "boot_grace",
-            IdleState::IdleBelowWarning => "idle_below_warning",
-            IdleState::IdleWarning => "idle_warning",
-            IdleState::TerminationPending => "termination_pending",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstanceIdleSnapshot {
-    pub state: IdleState,
-    pub remaining_sec: i64,
-    pub idle_sec: i64,
-    pub grace_remaining_sec: i64,
-    pub warn_after_sec: i64,
-    pub terminate_after_sec: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

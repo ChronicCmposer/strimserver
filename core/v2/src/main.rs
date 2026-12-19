@@ -514,8 +514,12 @@ fn set_supervisor_health(health: &RwLock<HealthSnapshot>, state: SupervisorState
 }
 
 fn publish_failed_health(health: &RwLock<HealthSnapshot>, detail: impl Into<String>) {
-    let snapshot = HealthSnapshot::failed(HealthReason::SupervisorFailed, detail)
-        .with_components(
+    let detail = detail.into();
+    let snapshot = HealthSnapshot::failed(
+        HealthReason::SupervisorFailed,
+        logging::redact_error(&detail),
+    )
+    .with_components(
             SupervisorHealth::Failed,
             reported_gpu_health(),
             SrtHealth::Listening,
@@ -536,8 +540,12 @@ fn publish_ready_health(health: &RwLock<HealthSnapshot>) {
 }
 
 fn publish_degraded_health(health: &RwLock<HealthSnapshot>, detail: impl Into<String>) {
-    let snapshot = HealthSnapshot::degraded(HealthReason::SupervisorFailed, detail)
-        .with_components(
+    let detail = detail.into();
+    let snapshot = HealthSnapshot::degraded(
+        HealthReason::SupervisorFailed,
+        logging::redact_error(&detail),
+    )
+    .with_components(
             SupervisorHealth::Degraded,
             reported_gpu_health(),
             SrtHealth::Listening,

@@ -1,72 +1,23 @@
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
-
-use super::idle::{
-    IdleConfig, IdleState, IdleTracker, IdleUpdate, InstanceIdleSnapshot,
+pub use strimserver_path_types::{PathStatus, PathsStatus};
+pub use strimserver_status_types::{
+    EgressStageStatus, StageState, StageStatus, StagesStatus, StatusSnapshot,
 };
-use super::timer::{TimerError, TimerModel, TimerSnapshot, TimerState};
+
+use super::idle::{IdleConfig, IdleState, IdleTracker, IdleUpdate, InstanceIdleSnapshot};
+use super::timer::{TimerError, TimerModel, TimerState};
 use crate::media::timer_clock::{AnchorPolicy, MediaTimerClock};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PathStatus {
-    Unknown,
-    Ready,
-    NotReady,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum StageState {
-    Running,
-    Stopped,
-}
 
 pub use crate::health::{
     ControlHealth, GpuHealth, HealthReason, HealthSnapshot, HealthStatus, SrtHealth,
     SupervisorHealth,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PathsStatus {
-    pub ingress0: PathStatus,
-    pub normalized: PathStatus,
-}
-
-impl Default for PathsStatus {
-    fn default() -> Self {
-        Self {
-            ingress0: PathStatus::Unknown,
-            normalized: PathStatus::Unknown,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PathEvent {
     pub ingress0: Option<PathStatus>,
     pub normalized: Option<PathStatus>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct StageStatus {
-    pub desired: StageState,
-    pub actual: StageState,
-}
-
-impl StageStatus {
-    pub const STOPPED: StageStatus = StageStatus {
-        desired: StageState::Stopped,
-        actual: StageState::Stopped,
-    };
-
-    pub fn from_bools(desired_running: bool, actual_running: bool) -> Self {
-        Self {
-            desired: stage_state(desired_running),
-            actual: stage_state(actual_running),
-        }
-    }
 }
 
 fn stage_state(running: bool) -> StageState {
@@ -75,40 +26,6 @@ fn stage_state(running: bool) -> StageState {
     } else {
         StageState::Stopped
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EgressStageStatus {
-    pub desired: StageState,
-    pub actual: StageState,
-    #[serde(rename = "restartCount")]
-    pub restart_count: i64,
-    #[serde(rename = "lastError")]
-    pub last_error: Option<String>,
-    #[serde(rename = "lastExit")]
-    pub last_exit: Option<String>,
-    #[serde(rename = "droppedFrames")]
-    pub dropped_frames: i64,
-    #[serde(rename = "reconnectCount")]
-    pub reconnect_count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StagesStatus {
-    pub mediamtx: StageStatus,
-    pub normalize: StageStatus,
-    pub scale_and_egress: StageStatus,
-    pub single_stage_egress: EgressStageStatus,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StatusSnapshot {
-    pub paths: PathsStatus,
-    pub stages: StagesStatus,
-    pub timer: TimerSnapshot,
-    pub health: HealthSnapshot,
-    #[serde(rename = "instanceIdle")]
-    pub instance_idle: InstanceIdleSnapshot,
 }
 
 #[derive(Debug, Clone)]

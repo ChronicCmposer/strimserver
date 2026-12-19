@@ -1,0 +1,22 @@
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "strimserver_path_types",
+    srcs = ["src/lib.rs"],
+    crate_name = "strimserver_path_types",
+    edition = "2024",
+    deps = ["//third_party/serde:serde"],
+)
+
+rust_test(
+    name = "path_types_test",
+    srcs = ["tests/path_types_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_path_types",
+        "//third_party/serde_json:serde_json",
+    ],
+)

@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+pub use strimserver_control_types::{ControlRequest, EventRequest};
+
 use super::{CommandError, ControlAction};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,20 +38,6 @@ pub fn resolve(method: &str, path: &str) -> Resolution {
     } else {
         Resolution::MethodNotAllowed
     }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ControlRequest {
-    pub component: String,
-    pub action: String,
-    #[serde(default, rename = "durationSec")]
-    pub duration_secs: Option<i64>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct EventRequest {
-    pub path: String,
-    pub status: String,
 }
 
 pub fn decode_control(body: &[u8]) -> Result<ControlAction, CommandError> {

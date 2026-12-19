@@ -17,6 +17,8 @@ use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 use crate::ffi::epoll::EventFd;
 use crate::health as runtime_health;
 
+pub use strimserver_control_types::{CommandError, ControlAction};
+
 use self::state::{ControllerState, StatusSnapshot};
 use self::timer::TimerError;
 
@@ -25,42 +27,6 @@ pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 pub const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub const CONTROLLER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommandError {
-    BadRequest(String),
-    NotImplemented(String),
-    Internal(String),
-    Unavailable(String),
-}
-
-impl CommandError {
-    pub fn status(&self) -> u16 {
-        match self {
-            Self::BadRequest(_) => 400,
-            Self::NotImplemented(_) | Self::Internal(_) => 500,
-            Self::Unavailable(_) => 503,
-        }
-    }
-
-    pub fn body(&self) -> String {
-        let message = match self {
-            Self::BadRequest(message)
-            | Self::NotImplemented(message)
-            | Self::Internal(message)
-            | Self::Unavailable(message) => message,
-        };
-        format!("{message}\n")
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ControlAction {
-    EgressStart { duration_secs: Option<i64> },
-    EgressStop,
-    TimerArm { duration_secs: i64 },
-    TimerClear,
-}
 
 #[derive(Debug)]
 pub enum ControlCommand {

@@ -1,43 +1,9 @@
-use std::fmt;
 use std::time::Duration;
 
-use serde::ser::{SerializeStruct, Serializer};
-use serde::Serialize;
+pub use strimserver_control_types::{MAX_TIMER_SECS, MIN_TIMER_SECS, TimerError};
+pub use strimserver_status_types::{TimerSnapshot, TimerState};
 
 use crate::media::timer_clock::{MediaTimerClock, TIMER_TICKS_PER_SECOND};
-
-pub const MIN_TIMER_SECS: i64 = 1;
-pub const MAX_TIMER_SECS: i64 = 604_800;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TimerState {
-    Idle,
-    Armed,
-    Running,
-    Expired,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TimerError {
-    Negative(i64),
-    OutOfRange(i64),
-}
-
-impl fmt::Display for TimerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            TimerError::Negative(got) => {
-                write!(f, "durationSec must not be negative, got {got}")
-            }
-            TimerError::OutOfRange(got) => {
-                write!(f, "durationSec must be in [1,604800], got {got}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for TimerError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimerModel {
@@ -224,23 +190,6 @@ impl TimerModel {
             target_sec: self.target_sec(),
             remaining_sec: self.remaining_sec(clock),
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TimerSnapshot {
-    pub state: TimerState,
-    pub target_sec: i64,
-    pub remaining_sec: i64,
-}
-
-impl Serialize for TimerSnapshot {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut status = serializer.serialize_struct("timer", 3)?;
-        status.serialize_field("state", &self.state)?;
-        status.serialize_field("targetSec", &self.target_sec)?;
-        status.serialize_field("remainingSec", &self.remaining_sec)?;
-        status.end()
     }
 }
 

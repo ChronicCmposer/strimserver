@@ -1,0 +1,250 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("@rules_go//go:def.bzl", "go_test")
+load("//rules:build_info.bzl", "build_info")
+load("//tools/bazel:rust_musl_transition.bzl", "rust_musl_transition")
+
+package(default_visibility = ["//visibility:public"])
+
+build_info(
+    name = "build_info_rs",
+    out = "build_info.rs",
+    mode = "rust",
+)
+
+cc_library(
+    name = "curl_native",
+    linkstatic = True,
+    linkopts = [
+        "-lpthread",
+        "-lm",
+    ],
+    deps = [
+        "@cares//:cares",
+        "@curl//:curl",
+        "@mbedtls//:mbedtls",
+    ],
+)
+
+rust_library(
+    name = "strimserver_cli",
+    srcs = [
+        "src/config.rs",
+        "src/curl.rs",
+        "src/lib.rs",
+        "src/llm/client.rs",
+        "src/llm/mod.rs",
+        "src/llm/preflight.rs",
+        "src/llm/request.rs",
+        "src/llm/sse.rs",
+        "src/render.rs",
+        "src/session.rs",
+        "src/signal.rs",
+        "src/stats.rs",
+        "src/strimserver.rs",
+        "src/theme.rs",
+        "src/tools/build_info.rs",
+        "src/tools/current_time.rs",
+        "src/tools/mod.rs",
+        "src/tools/strimserver.rs",
+    ],
+    compile_data = [":build_info_rs"],
+    crate_name = "strimserver_cli",
+    edition = "2024",
+    rustc_env = {"BUILD_INFO_RS": "$(execpath :build_info_rs)"},
+    deps = [
+        ":curl_native",
+        "//core/types/control:strimserver_control_types",
+        "//core/types/status:strimserver_status_types",
+        "//third_party/libc:libc",
+        "//third_party/serde:serde",
+        "//third_party/serde_json:serde_json",
+        "//third_party/signal-hook:signal_hook",
+    ],
+)
+
+rust_binary(
+    name = "strimserver-cli",
+    srcs = ["src/main.rs"],
+    crate_name = "strimserver_cli_bin",
+    edition = "2024",
+    deps = [":strimserver_cli"],
+)
+
+rust_musl_transition(
+    name = "strimserver_cli_amd64",
+    target = ":strimserver-cli",
+    to_arch = "amd64",
+    out = "strimserver-cli-amd64",
+)
+
+rust_musl_transition(
+    name = "strimserver_cli_arm64",
+    target = ":strimserver-cli",
+    to_arch = "arm64",
+    out = "strimserver-cli-arm64",
+)
+
+go_test(
+    name = "link_test",
+    srcs = ["link_test.go"],
+    data = [
+        ":strimserver_cli_amd64",
+        ":strimserver_cli_arm64",
+    ],
+)
+
+rust_test(
+    name = "cli_test",
+    srcs = ["tests/cli_test.rs"],
+    edition = "2024",
+    deps = [":strimserver_cli"],
+)
+
+rust_test(
+    name = "config_test",
+    srcs = ["tests/config_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "theme_test",
+    srcs = ["tests/theme_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "render_test",
+    srcs = ["tests/render_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "signal_test",
+    srcs = ["tests/signal_test.rs"],
+    edition = "2024",
+    deps = [":strimserver_cli"],
+)
+
+rust_test(
+    name = "curl_test",
+    srcs = ["tests/curl_test.rs"],
+    edition = "2024",
+    deps = [":strimserver_cli"],
+)
+
+rust_test(
+    name = "strimserver_test",
+    srcs = ["tests/strimserver_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//core/types/control:strimserver_control_types",
+        "//core/types/status:strimserver_status_types",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "tools_registry_test",
+    srcs = ["tests/tools_registry_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "tools_strimserver_test",
+    srcs = ["tests/tools_strimserver_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "current_time_test",
+    srcs = ["tests/current_time_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "build_info_test",
+    srcs = ["tests/build_info_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "llm_request_test",
+    srcs = ["tests/llm_request_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "llm_stream_test",
+    srcs = ["tests/llm_stream_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "llm_preflight_test",
+    srcs = ["tests/llm_preflight_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "stats_test",
+    srcs = ["tests/stats_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "session_integration_test",
+    srcs = ["tests/session_integration_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_cli",
+        "//third_party/serde_json:serde_json",
+    ],
+)

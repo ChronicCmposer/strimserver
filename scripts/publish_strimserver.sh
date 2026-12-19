@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `bazel run //:publish_strimserver` -- replaces `make publish-strimserver`.
-# Uploads the SIX deployment bundles (Go + C + Rust, amd64 + arm64) with their
-# checksums and the Stream Deck plugin bundles to S3. Does NOT gate on
+# Uploads the EIGHT deployment bundles (Go + C + Rust + CLI, amd64 + arm64)
+# with their checksums and the Stream Deck plugin bundles to S3. Does NOT gate on
 # check-no-twitch-key: this is the private, single-tenant S3 build path that
 # intentionally bakes the operator's own key. The tars come from the UNCHECKED
 # targets (byte-identical to the gated ones).
@@ -32,8 +32,12 @@ rust_tar_amd64="$9"
 rust_tar_arm64="${10}"
 rust_sha256_amd64="${11}"
 rust_sha256_arm64="${12}"
-streamdeck="${13}"
-streamdeck_gz="${14}"
+cli_tar_amd64="${13}"
+cli_tar_arm64="${14}"
+cli_sha256_amd64="${15}"
+cli_sha256_arm64="${16}"
+streamdeck="${17}"
+streamdeck_gz="${18}"
 bucket="${S3_BUCKET:?Set S3_BUCKET, e.g. S3_BUCKET=s3://your-bucket-name bazel run //:publish_strimserver}"
 
 require_strimserver_identity || exit 1
@@ -49,5 +53,9 @@ aws_strim s3 cp "$rust_tar_amd64" "$bucket/strimserver-deployment-rust-amd64.tar
 aws_strim s3 cp "$rust_tar_arm64" "$bucket/strimserver-deployment-rust-arm64.tar"
 aws_strim s3 cp "$rust_sha256_amd64" "$bucket/strimserver-deployment-rust-amd64.tar.sha256"
 aws_strim s3 cp "$rust_sha256_arm64" "$bucket/strimserver-deployment-rust-arm64.tar.sha256"
+aws_strim s3 cp "$cli_tar_amd64" "$bucket/strimserver-deployment-cli-amd64.tar"
+aws_strim s3 cp "$cli_tar_arm64" "$bucket/strimserver-deployment-cli-arm64.tar"
+aws_strim s3 cp "$cli_sha256_amd64" "$bucket/strimserver-deployment-cli-amd64.tar.sha256"
+aws_strim s3 cp "$cli_sha256_arm64" "$bucket/strimserver-deployment-cli-arm64.tar.sha256"
 aws_strim s3 cp "$streamdeck" "$bucket/strimserver-streamdeck-plugin.zip"
 aws_strim s3 cp "$streamdeck_gz" "$bucket/strimserver-streamdeck-plugin.tar.gz"
