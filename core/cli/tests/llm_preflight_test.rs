@@ -140,6 +140,21 @@ fn usage_body() -> Vec<u8> {
 }
 
 #[test]
+fn usage_probe_maps_openai_base_to_go_usage_endpoint() {
+    let (base, server) = serve_once(
+        "200 OK",
+        vec![("Content-Type".to_owned(), "application/json".to_owned())],
+        usage_body(),
+    );
+    let client =
+        InferenceClient::new(&format!("{base}/openai/v1/"), "usage-token", "m").expect("client");
+    client.probe_usage(None).expect("usage snapshot");
+    let captured = server.join().expect("server");
+    assert_eq!(captured.method(), "GET");
+    assert_eq!(captured.path(), "/v1/usage");
+}
+
+#[test]
 fn usage_probe_parses_windows_and_sends_auth() {
     let (base, server) = serve_once(
         "200 OK",

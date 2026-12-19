@@ -97,7 +97,8 @@ impl PreflightError {
 
 impl InferenceClient {
     pub fn probe_usage(&self, shutdown: Option<&Shutdown>) -> Result<UsageSnapshot, PreflightError> {
-        let response = self.preflight_get("/usage", true, shutdown)?;
+        let url = usage_probe_url(&self.base_url);
+        let response = self.preflight_get(url, true, shutdown)?;
         if response.truncated {
             return Err(invalid_response("usage response body exceeded 1 MiB cap"));
         }
@@ -105,7 +106,8 @@ impl InferenceClient {
     }
 
     pub fn probe_models(&self, shutdown: Option<&Shutdown>) -> Result<ModelsSnapshot, PreflightError> {
-        let response = self.preflight_get("/models", false, shutdown)?;
+        let url = probe_join_url(&self.base_url, "/models");
+        let response = self.preflight_get(url, false, shutdown)?;
         if response.truncated {
             return Err(invalid_response("models response body exceeded 1 MiB cap"));
         }
@@ -120,14 +122,13 @@ impl InferenceClient {
 
     fn preflight_get(
         &self,
-        path: &str,
+        url: String,
         with_auth: bool,
         shutdown: Option<&Shutdown>,
     ) -> Result<HttpResponse, PreflightError> {
         if shutdown.is_some_and(|flag| flag.is_shutting_down()) {
             return Err(aborted_error());
         }
-        let url = probe_join_url(&self.base_url, path);
         let mut request = HttpRequest::get(url.clone())
             .timeout_ms(PREFLIGHT_TIMEOUT_MS)
             .connect_timeout_ms(PREFLIGHT_TIMEOUT_MS)
@@ -260,6 +261,15 @@ fn model_missing(model: &str) -> PreflightError {
         body_excerpt: None,
         log_id: None,
         message: format!("configured model {model} is not present in the inference model catalog"),
+    }
+}
+
+pub fn usage_probe_url(base_url: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    if let Some(prefix) = base.strip_suffix("/openai/v1") {
+        format!("{prefix}/v1/usage")
+    } else {
+        probe_join_url(base, "/usage")
     }
 }
 
