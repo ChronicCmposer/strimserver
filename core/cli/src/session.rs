@@ -274,7 +274,7 @@ fn finish_without_client<W: Write>(
 ) {
     let usage: Result<UsageSnapshot, String> = Err(reason.to_owned());
     let summary = stats::format_session_summary(stats, wall, &usage);
-    let _ = writeln!(out, "{summary}");
+    let _ = write!(out, "{summary}");
     let _ = out.flush();
 }
 
@@ -427,19 +427,12 @@ pub fn run_session<R: LineInput, W: Write, E: Write>(
                 break 'outer;
             }
             let step_start = Instant::now();
-            let mut first_token: Option<Instant> = None;
             let result = {
                 let mut observer = |event: &StreamEvent| match event {
                     StreamEvent::Content(text) => {
-                        if first_token.is_none() {
-                            first_token = Some(Instant::now());
-                        }
                         let _ = renderer.agent_response(text);
                     }
                     StreamEvent::Reasoning(text) => {
-                        if first_token.is_none() {
-                            first_token = Some(Instant::now());
-                        }
                         let _ = renderer.thinking(text);
                     }
                     StreamEvent::ToolCallDelta { .. } | StreamEvent::Finish(_) => {}
@@ -455,14 +448,11 @@ pub fn run_session<R: LineInput, W: Write, E: Write>(
             match result {
                 Ok(outcome) => {
                     let duration = step_start.elapsed();
-                    let ttft = first_token.map(|moment| moment.duration_since(step_start));
                     let _ = renderer.end_section();
                     let step = stats.begin_step();
-                    let block =
-                        stats::format_assistant_step(step, duration, ttft, &outcome.metadata);
+                    let block = stats::format_assistant_step(step, duration, &outcome.metadata);
                     stats.record_assistant(&outcome.metadata);
                     let _ = renderer.stats(&block);
-                    let _ = renderer.blank_line();
                     let message = outcome.message;
                     if message.tool_calls.is_empty() {
                         history.push(ChatMessage::from_assistant(&message));
@@ -487,7 +477,6 @@ pub fn run_session<R: LineInput, W: Write, E: Write>(
                         let tool_block =
                             stats::format_tool_step(tool_step, &call.function.name, tool_duration, ok);
                         let _ = renderer.stats(&tool_block);
-                        let _ = renderer.blank_line();
                         history.push(ChatMessage::tool(call.id.clone(), tool_result.output));
                         tool_executed = true;
                     }

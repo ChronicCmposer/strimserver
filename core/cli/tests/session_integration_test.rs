@@ -397,7 +397,7 @@ fn bootstrap_prompts_and_writes_config_then_runs() {
     let (code, out, err) = run_with_input(&input_text, options);
     assert_eq!(code, 0, "stderr: {err}");
     assert!(out.contains("> "));
-    assert!(out.contains("── session summary"));
+    assert!(out.contains("[stats] summary"));
     assert!(!out.contains('\x1b'));
     assert!(err.contains("opencodeApiToken:"));
     assert!(err.contains("strimserverBaseUrl:"));
@@ -429,8 +429,8 @@ fn preflight_order_and_eof_graceful_summary() {
     assert_eq!(code, 0, "stderr: {err}");
     assert!(err.is_empty());
     assert!(out.contains("> "));
-    assert!(out.contains("── session summary"));
-    assert!(out.contains("usage   rolling 12.5% ok"));
+    assert!(out.contains("[stats] summary"));
+    assert!(out.contains("[stats] usage rolling=12.5% ok"));
     assert!(bodies.lock().expect("bodies").is_empty());
     let entries = log.lock().expect("log").clone();
     assert_eq!(
@@ -460,7 +460,7 @@ fn empty_and_whitespace_prompts_reprompt_without_api_call() {
     assert_eq!(code, 0, "stderr: {err}");
     assert!(err.is_empty());
     assert!(out.matches("> ").count() >= 4);
-    assert!(out.contains("── session summary"));
+    assert!(out.contains("[stats] summary"));
     assert!(bodies.lock().expect("bodies").is_empty());
 }
 
@@ -680,18 +680,32 @@ fn multi_turn_tool_loop_streaming_stats_and_reasoning_replay() {
     assert!(out.contains("second"));
     assert!(out.contains("[current_time]\n"));
     assert!(out.contains("  {\"iso\":"));
-    assert!(out.contains("── assistant step 1"));
-    assert!(out.contains("── tool step 2"));
-    assert!(out.contains("── assistant step 3"));
-    assert!(out.contains("── assistant step 4"));
-    assert!(out.contains("tokens  in 100 (cached 40, uncached 60)  out 20 (reasoning 7)  total 120  cache-write 5  ttft "));
-    assert!(out.contains("finish  tool_calls   cost $0.0012 (subscription, allowance $12.5)   log log-0   req resp-0   http 200   retry=3   x-ratelimit-remaining=42"));
-    assert!(out.contains("── tool step 2 · current_time"));
-    assert!(out.contains("opencode  input 100  output 20  reasoning 7  cache-read 40  cache-write-5m 5  cache-write-1h 0  estimated false"));
-    assert!(out.contains("turns 2   assistant steps 3   tool calls 1"));
-    assert!(out.contains("cost    $0.0036 (subscription, allowance $12.5)"));
-    assert!(out.contains("usage   rolling 12.5% ok"));
-    assert!(out.contains("tools   current_time x1"));
+    assert!(out.contains("[stats] assistant step=1 "));
+    assert!(out.contains("[stats] tool step=2 current_time "));
+    assert!(out.contains("[stats] assistant step=3 "));
+    assert!(out.contains("[stats] assistant step=4 "));
+    assert!(out.contains(
+        "in=100 cached=40 uncached=60 out=20 reasoning=7 total=120 finish=tool_calls cost=$0.0012 allowance=$12.5 billing=subscription log=log-0 req=resp-0\n"
+    ));
+    let tool_line = out
+        .lines()
+        .find(|line| line.starts_with("[stats] tool step=2 current_time "))
+        .expect("tool stats line");
+    assert!(tool_line.ends_with("s ok"));
+    assert!(!out.contains("── assistant step"));
+    assert!(!out.contains("── tool step"));
+    assert!(!out.contains("ttft"));
+    assert!(!out.contains("cache-write"));
+    assert!(!out.contains("http 200"));
+    assert!(!out.contains("retry="));
+    assert!(!out.contains("x-ratelimit-remaining"));
+    assert!(!out.contains("opencode  input"));
+    assert!(!out.contains("req=resp-0\n\n\n"));
+    assert!(!out.contains("ok\n\n\n"));
+    assert!(out.contains("turns=2 assistant_steps=3 tool_calls=1"));
+    assert!(out.contains("cost=$0.0036 allowance=$12.5 billing=subscription"));
+    assert!(out.contains("[stats] usage rolling=12.5% ok"));
+    assert!(out.contains("[stats] tools current_time x1"));
 
     let captured = bodies.lock().expect("bodies").clone();
     assert_eq!(captured.len(), 3);
@@ -850,9 +864,9 @@ fn shutdown_midstream_aborts_stream_prints_summary_and_exits_zero() {
     assert_eq!(code, 0, "stderr: {err}");
     assert!(err.is_empty());
     assert!(out.contains("partial"));
-    assert!(out.contains("── session summary"));
-    assert!(out.contains("turns 1   assistant steps 0   tool calls 0"));
-    assert!(out.contains("usage   rolling 12.5% ok"));
+    assert!(out.contains("[stats] summary"));
+    assert!(out.contains("turns=1 assistant_steps=0 tool_calls=0"));
+    assert!(out.contains("[stats] usage rolling=12.5% ok"));
     assert_eq!(shutdown.state(), ShutdownState::ShuttingDown);
     assert_eq!(shutdown.trigger(), ShutdownState::ForceExit);
     assert!(shutdown.force_exit_requested());
@@ -892,5 +906,23 @@ fn tty_output_uses_ansi_while_stderr_stays_plain() {
     assert_eq!(code, 0, "stderr: {err}");
     assert!(err.is_empty());
     assert!(out.contains("\x1b[38;5;"));
-    assert!(out.contains("── session summary"));
+    assert!(out.contains("[stats] summary wall=00:00:00 turns=0"));
+}
+
+#[test]
+fn aborted_startup_summary_has_single_trailing_newline() {
+    let (_temp, path) = temp_config("aborted-startup");
+    let shutdown = Shutdown::new();
+    assert_eq!(shutdown.trigger(), ShutdownState::ShuttingDown);
+    let options = options_for(&path, &closed_http_base(), shutdown);
+    let (code, out, err) = run_with_input("", options);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(
+        out,
+        concat!(
+            "[stats] summary wall=00:00:00 turns=0 assistant_steps=0 tool_calls=0 in=0 cached=0 uncached=0 out=0 reasoning=0 total=0 cost=$0\n",
+            "[stats] usage unavailable (aborted during startup)\n",
+            "[stats] tools none\n",
+        )
+    );
 }

@@ -163,123 +163,90 @@ fn format_decimal(value: f64, precision: usize) -> String {
     }
 }
 
-fn format_allowance(value: Option<&Value>) -> String {
+pub fn format_money(value: f64) -> String {
+    format!("${}", format_decimal(value, 4))
+}
+
+fn format_step_allowance(value: &Value) -> String {
     match value {
-        None | Some(Value::Null) => "n/a".to_owned(),
-        Some(Value::Number(number)) => {
-            let text = match number.as_f64() {
-                Some(float) => format_decimal(float, 6),
-                None => number.to_string(),
-            };
-            format!("${text}")
-        }
-        Some(Value::String(text)) => {
+        Value::Number(number) => match number.as_f64() {
+            Some(float) => format_money(float),
+            None => format!("${number}"),
+        },
+        Value::String(text) => {
             if text.starts_with('$') {
                 text.clone()
             } else {
                 format!("${text}")
             }
         }
-        Some(other) => other.to_string(),
+        other => other.to_string(),
     }
 }
 
-pub fn format_assistant_step(
-    step: u64,
-    duration: Duration,
-    ttft: Option<Duration>,
-    metadata: &StreamMetadata,
-) -> String {
+fn push_optional_field(line: &mut String, key: &str, value: Option<&str>) {
+    if let Some(value) = value {
+        line.push_str(&format!(" {key}={value}"));
+    }
+}
+
+pub fn format_assistant_step(step: u64, duration: Duration, metadata: &StreamMetadata) -> String {
     let usage = &metadata.usage;
     let cached = usage.cached_tokens;
     let uncached = usage.prompt_tokens.saturating_sub(cached);
     let reasoning = effective_reasoning(usage);
-    let mut tokens_line = format!(
-        "   tokens  in {} (cached {}, uncached {})  out {} (reasoning {})  total {}",
+    let total = if usage.total_tokens > 0 {
+        usage.total_tokens
+    } else {
+        usage
+            .prompt_tokens
+            .saturating_add(usage.completion_tokens)
+    };
+    let mut line = format!(
+        "[stats] assistant step={step} {}s in={} cached={} uncached={} out={} reasoning={} total={}",
+        format_seconds(duration),
         usage.prompt_tokens,
         cached,
         uncached,
         usage.completion_tokens,
         reasoning,
-        usage.total_tokens
+        total
     );
-    if usage.cache_write_tokens > 0 {
-        tokens_line.push_str(&format!("  cache-write {}", usage.cache_write_tokens));
-    }
-    if let Some(ttft) = ttft {
-        tokens_line.push_str(&format!("  ttft {}s", format_seconds(ttft)));
-    }
-    let finish = metadata.finish_reason.as_deref().unwrap_or("-");
-    let billing_source = usage
+    push_optional_field(&mut line, "finish", metadata.finish_reason.as_deref());
+    line.push_str(&format!(" cost={}", format_money(effective_cost(usage))));
+    if let Some(allowance) = usage
         .opencode
         .as_ref()
-        .and_then(|opencode| opencode.billing_source.as_deref())
-        .unwrap_or("unknown");
-    let allowance = format_allowance(
+        .and_then(|opencode| opencode.allowance.as_ref())
+        .filter(|allowance| !allowance.is_null())
+    {
+        line.push_str(&format!(" allowance={}", format_step_allowance(allowance)));
+    }
+    push_optional_field(
+        &mut line,
+        "billing",
         usage
             .opencode
             .as_ref()
-            .and_then(|opencode| opencode.allowance.as_ref()),
+            .and_then(|opencode| opencode.billing_source.as_deref()),
     );
-    let log = metadata.log_id.as_deref().unwrap_or("-");
-    let request_id = metadata.response_id.as_deref().unwrap_or("-");
-    let mut finish_line = format!(
-        "   finish  {}   cost ${} ({}, allowance {})   log {}   req {}",
-        finish,
-        format_decimal(effective_cost(usage), 6),
-        billing_source,
-        allowance,
-        log,
-        request_id
-    );
-    if metadata.http_status != 0 {
-        finish_line.push_str(&format!("   http {}", metadata.http_status));
-    }
-    if let Some(retry_after) = &metadata.retry_after {
-        finish_line.push_str(&format!("   retry={retry_after}"));
-    }
-    if let Some(retry_after_ms) = &metadata.retry_after_ms {
-        finish_line.push_str(&format!("   retry-ms={retry_after_ms}"));
-    }
-    for (name, value) in &metadata.rate_limit_headers {
-        finish_line.push_str(&format!("   {name}={value}"));
-    }
-    let mut lines = vec![
-        format!("── assistant step {step} · {}s ──", format_seconds(duration)),
-        tokens_line,
-        finish_line,
-    ];
-    if let Some(opencode) = &usage.opencode {
-        if let Some(tokens) = &opencode.tokens {
-            let mut breakdown = format!(
-                "   opencode  input {}  output {}  reasoning {}  cache-read {}  cache-write-5m {}  cache-write-1h {}",
-                tokens.input,
-                tokens.output,
-                tokens.reasoning,
-                tokens.cache_read,
-                tokens.cache_write_5m,
-                tokens.cache_write_1h
-            );
-            if let Some(estimated) = opencode.estimated {
-                breakdown.push_str(&format!("  estimated {estimated}"));
-            }
-            lines.push(breakdown);
-        }
-    }
-    lines.join("\n")
+    push_optional_field(&mut line, "log", metadata.log_id.as_deref());
+    push_optional_field(&mut line, "req", metadata.response_id.as_deref());
+    line.push('\n');
+    line
 }
 
 pub fn format_tool_step(step: u64, name: &str, duration: Duration, ok: bool) -> String {
     let status = if ok { "ok" } else { "error" };
     format!(
-        "── tool step {step} · {name} · {}s · {status} ──",
+        "[stats] tool step={step} {name} {}s {status}\n",
         format_seconds(duration)
     )
 }
 
 fn format_quota_window(label: &str, window: &QuotaWindow) -> String {
     format!(
-        "{label} {}% {} (resets {})",
+        "{label}={}% {} resets={}",
         format_decimal(window.percent, 2),
         window.status,
         window.resets_at
@@ -292,32 +259,29 @@ pub fn format_session_summary(
     usage: &Result<UsageSnapshot, String>,
 ) -> String {
     let tokens = &stats.tokens;
-    let billing_source = stats.billing_source.as_deref().unwrap_or("unknown");
-    let allowance = format_allowance(stats.allowance.as_ref());
-    let mut lines = Vec::new();
-    lines.push(format!(
-        "── session summary · wall {} ──",
-        format_wall_clock(wall)
-    ));
-    lines.push(format!(
-        "   turns {}   assistant steps {}   tool calls {}",
-        stats.turns, stats.assistant_steps, stats.tool_calls
-    ));
-    lines.push(format!(
-        "   tokens  in {} (cached {}, uncached {})  out {} (reasoning {})  total {}",
+    let mut summary = format!(
+        "[stats] summary wall={} turns={} assistant_steps={} tool_calls={} in={} cached={} uncached={} out={} reasoning={} total={} cost={}",
+        format_wall_clock(wall),
+        stats.turns,
+        stats.assistant_steps,
+        stats.tool_calls,
         tokens.prompt,
         tokens.cached,
         tokens.uncached,
         tokens.completion,
         tokens.reasoning,
-        tokens.total
-    ));
-    lines.push(format!(
-        "   cost    ${} ({}, allowance {})",
-        format_decimal(stats.cost, 6),
-        billing_source,
-        allowance
-    ));
+        tokens.total,
+        format_money(stats.cost),
+    );
+    if let Some(allowance) = stats.allowance.as_ref().filter(|value| !value.is_null()) {
+        summary.push_str(&format!(" allowance={}", format_step_allowance(allowance)));
+    }
+    push_optional_field(
+        &mut summary,
+        "billing",
+        stats.billing_source.as_deref(),
+    );
+    let mut lines = vec![summary];
     match usage {
         Ok(snapshot) => {
             let windows = [
@@ -325,14 +289,14 @@ pub fn format_session_summary(
                 format_quota_window("weekly", &snapshot.weekly),
                 format_quota_window("monthly", &snapshot.monthly),
             ];
-            lines.push(format!("   usage   {}", windows.join("  ")));
+            lines.push(format!("[stats] usage {}", windows.join(" ")));
         }
         Err(reason) => {
-            lines.push(format!("   usage unavailable ({reason})"));
+            lines.push(format!("[stats] usage unavailable ({reason})"));
         }
     }
     if stats.tools.is_empty() {
-        lines.push("   tools   none".to_owned());
+        lines.push("[stats] tools none".to_owned());
     } else {
         let rendered = stats
             .tools
@@ -347,7 +311,9 @@ pub fn format_session_summary(
             })
             .collect::<Vec<_>>()
             .join(" · ");
-        lines.push(format!("   tools   {rendered}"));
+        lines.push(format!("[stats] tools {rendered}"));
     }
-    lines.join("\n")
+    let mut output = lines.join("\n");
+    output.push('\n');
+    output
 }

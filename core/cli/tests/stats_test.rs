@@ -4,7 +4,7 @@ use serde_json::json;
 use strimserver_cli::llm::preflight::{QuotaWindow, UsageSnapshot};
 use strimserver_cli::llm::{OpenCodeUsage, StreamMetadata, UsageMetadata};
 use strimserver_cli::stats::{
-    SessionStats, format_assistant_step, format_session_summary, format_tool_step,
+    SessionStats, format_assistant_step, format_money, format_session_summary, format_tool_step,
     format_wall_clock,
 };
 
@@ -31,12 +31,9 @@ fn usage_snapshot() -> UsageSnapshot {
 #[test]
 fn assistant_step_formats_missing_fields() {
     let metadata = StreamMetadata::default();
-    let block = format_assistant_step(1, Duration::from_millis(1234), None, &metadata);
-    let expected = concat!(
-        "── assistant step 1 · 1.23s ──\n",
-        "   tokens  in 0 (cached 0, uncached 0)  out 0 (reasoning 0)  total 0\n",
-        "   finish  -   cost $0 (unknown, allowance n/a)   log -   req -",
-    );
+    let block = format_assistant_step(1, Duration::from_millis(1234), &metadata);
+    let expected =
+        "[stats] assistant step=1 1.23s in=0 cached=0 uncached=0 out=0 reasoning=0 total=0 cost=$0\n";
     assert_eq!(block, expected);
 }
 
@@ -75,30 +72,78 @@ fn assistant_step_formats_all_optional_fields() {
         retry_after: Some("4".to_owned()),
         retry_after_ms: None,
     };
-    let block = format_assistant_step(
-        3,
-        Duration::from_millis(2050),
-        Some(Duration::from_millis(250)),
-        &metadata,
-    );
-    let expected = concat!(
-        "── assistant step 3 · 2.05s ──\n",
-        "   tokens  in 100 (cached 40, uncached 60)  out 20 (reasoning 5)  total 120  cache-write 7  ttft 0.25s\n",
-        "   finish  tool_calls   cost $0.0012 (subscription, allowance $12.5)   log log-abc   req resp-xyz   http 200   retry=4   x-ratelimit-remaining=3\n",
-        "   opencode  input 100  output 20  reasoning 5  cache-read 40  cache-write-5m 7  cache-write-1h 0  estimated false",
-    );
+    let block = format_assistant_step(3, Duration::from_millis(2050), &metadata);
+    let expected = "[stats] assistant step=3 2.05s in=100 cached=40 uncached=60 out=20 reasoning=5 total=120 finish=tool_calls cost=$0.0012 allowance=$12.5 billing=subscription log=log-abc req=resp-xyz\n";
     assert_eq!(block, expected);
+}
+
+#[test]
+fn assistant_step_trims_money_and_falls_back_to_prompt_plus_completion() {
+    let metadata = StreamMetadata {
+        usage: UsageMetadata {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            total_tokens: 0,
+            cost: Some(0.005),
+            opencode: Some(OpenCodeUsage {
+                billing_source: None,
+                list_cost: None,
+                estimated: None,
+                allowance: Some(json!(0.0055)),
+                tokens: None,
+            }),
+            ..UsageMetadata::default()
+        },
+        ..StreamMetadata::default()
+    };
+    let block = format_assistant_step(2, Duration::from_millis(1000), &metadata);
+    assert_eq!(
+        block,
+        "[stats] assistant step=2 1.00s in=10 cached=0 uncached=10 out=5 reasoning=0 total=15 cost=$0.005 allowance=$0.0055\n"
+    );
+    assert_eq!(format_money(0.0), "$0");
+    assert_eq!(format_money(0.005), "$0.005");
+    assert_eq!(format_money(0.0055), "$0.0055");
+}
+
+#[test]
+fn assistant_step_reasoning_falls_back_to_opencode_tokens() {
+    let metadata = StreamMetadata {
+        usage: UsageMetadata {
+            reasoning_tokens: 0,
+            opencode: Some(OpenCodeUsage {
+                billing_source: None,
+                list_cost: None,
+                estimated: None,
+                allowance: None,
+                tokens: Some(strimserver_cli::llm::OpenCodeTokens {
+                    input: 10,
+                    output: 4,
+                    reasoning: 9,
+                    cache_read: 0,
+                    cache_write_5m: 0,
+                    cache_write_1h: 0,
+                }),
+            }),
+            ..UsageMetadata::default()
+        },
+        ..StreamMetadata::default()
+    };
+    assert_eq!(
+        format_assistant_step(1, Duration::from_millis(500), &metadata),
+        "[stats] assistant step=1 0.50s in=0 cached=0 uncached=0 out=0 reasoning=9 total=0 cost=$0\n"
+    );
 }
 
 #[test]
 fn tool_step_formats_ok_and_error() {
     assert_eq!(
         format_tool_step(2, "current_time", Duration::from_millis(12), true),
-        "── tool step 2 · current_time · 0.01s · ok ──"
+        "[stats] tool step=2 current_time 0.01s ok\n"
     );
     assert_eq!(
         format_tool_step(5, "strimserver_status", Duration::from_millis(1040), false),
-        "── tool step 5 · strimserver_status · 1.04s · error ──"
+        "[stats] tool step=5 strimserver_status 1.04s error\n"
     );
 }
 
@@ -118,12 +163,9 @@ fn summary_formats_zero_stats_and_quota() {
         &Ok(usage_snapshot()),
     );
     let expected = concat!(
-        "── session summary · wall 00:00:00 ──\n",
-        "   turns 0   assistant steps 0   tool calls 0\n",
-        "   tokens  in 0 (cached 0, uncached 0)  out 0 (reasoning 0)  total 0\n",
-        "   cost    $0 (unknown, allowance n/a)\n",
-        "   usage   rolling 12.5% ok (resets 2026-12-19T12:00:00Z)  weekly 80% warning (resets 2026-12-25T00:00:00Z)  monthly 45.25% ok (resets 2027-01-01T00:00:00Z)\n",
-        "   tools   none",
+        "[stats] summary wall=00:00:00 turns=0 assistant_steps=0 tool_calls=0 in=0 cached=0 uncached=0 out=0 reasoning=0 total=0 cost=$0\n",
+        "[stats] usage rolling=12.5% ok resets=2026-12-19T12:00:00Z weekly=80% warning resets=2026-12-25T00:00:00Z monthly=45.25% ok resets=2027-01-01T00:00:00Z\n",
+        "[stats] tools none\n",
     );
     assert_eq!(summary, expected);
 }
@@ -162,15 +204,12 @@ fn summary_accumulates_tools_and_reports_usage_unavailable() {
         Duration::from_secs(3723),
         &Err("connection refused".to_owned()),
     );
-    assert!(summary.contains("── session summary · wall 01:02:03 ──"));
-    assert!(summary.contains("   turns 2   assistant steps 2   tool calls 3"));
     assert!(summary.contains(
-        "   tokens  in 20 (cached 4, uncached 16)  out 8 (reasoning 2)  total 28"
+        "[stats] summary wall=01:02:03 turns=2 assistant_steps=2 tool_calls=3 in=20 cached=4 uncached=16 out=8 reasoning=2 total=28 cost=$0.0006 allowance=$5 billing=allowance"
     ));
-    assert!(summary.contains("   cost    $0.0006 (allowance, allowance $5)"));
-    assert!(summary.contains("   usage unavailable (connection refused)"));
+    assert!(summary.contains("[stats] usage unavailable (connection refused)"));
     assert!(summary.contains(
-        "   tools   current_time x2 0.14s · strimserver_status x1 0.50s"
+        "[stats] tools current_time x2 0.14s · strimserver_status x1 0.50s"
     ));
 }
 
