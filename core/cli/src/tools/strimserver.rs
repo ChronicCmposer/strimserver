@@ -1,6 +1,6 @@
 use serde_json::{Map, Value, json};
 use strimserver_control_types::{ControlRequest, MAX_TIMER_SECS, MIN_TIMER_SECS};
-use strimserver_status_types::{StageState, TimerState as SharedTimerState};
+use strimserver_status_types::{StageState, StatusSnapshot, TimerState as SharedTimerState};
 
 use super::{Tool, ToolResult, require_object};
 use crate::curl::TransportKind;
@@ -13,7 +13,7 @@ const EGRESS_START_TOOL: &str = "strimserver_egress_start";
 
 const INVALID_STATUS_PREFIX: &str = "controller returned an invalid status response: ";
 
-const STATUS_DESCRIPTION: &str = "Read the strimserver controller's egress and timer state. Reports the two egress stages (scale_and_egress and single_stage_egress) and the timer (idle, armed, running, or expired) with its target and remaining time. The controller is authoritative: never estimate or guess the countdown from wall-clock time; always call this tool for the current value. A controller that reports no timer is treated as idle. A transport failure means the controller is unreachable; an HTTP, decode, or response-shape failure is a controller error, not an unreachable host. This tool never throws.";
+const STATUS_DESCRIPTION: &str = "Read the strimserver controller's /status response and return it as JSON, including paths, stages, timer, health, and instanceIdle. The controller is authoritative: never estimate or guess the countdown from wall-clock time; always call this tool for the current value. A transport failure means the controller is unreachable; an HTTP, decode, or response-shape failure is a controller error, not an unreachable host. This tool never throws.";
 
 const ARM_DESCRIPTION: &str = "Set the timer target to durationSec seconds (1..604800). Arming does NOT start a stopped stream — it only sets the target; the timer counts down only once egress is running. Arming while a timer is running restarts the countdown from the new target. If the timer is expired but egress is still running, arming cancels the committed stop and counts down from now. If egress is stopped, arming just sets the target and waits. To stream for N seconds starting from a stopped stream, use strimserver_egress_start with durationSec instead. The controller enforces the deadline.";
 
@@ -462,9 +462,9 @@ fn optional_duration(
     }
 }
 
-fn fetch_status_with_retry(client: &StrimserverClient) -> Result<Value, ClientError> {
-    match client.status_json() {
-        Ok(value) => Ok(value),
+fn fetch_status_with_retry(client: &StrimserverClient) -> Result<StatusSnapshot, ClientError> {
+    match client.status() {
+        Ok(snapshot) => Ok(snapshot),
         Err(error) => {
             let retryable = error.class == ErrorClass::Transport
                 && matches!(
@@ -472,7 +472,7 @@ fn fetch_status_with_retry(client: &StrimserverClient) -> Result<Value, ClientEr
                     Some(TransportKind::Timeout) | Some(TransportKind::Reset)
                 );
             if retryable {
-                client.status_json()
+                client.status()
             } else {
                 Err(error)
             }
@@ -512,30 +512,30 @@ impl Tool for StrimserverStatusTool {
             return result;
         }
         match fetch_status_with_retry(&self.client) {
-            Ok(raw) => match render_status(&raw) {
-                Ok(summary) => {
-                    let serialized = serde_json::to_string(&raw).unwrap_or_default();
-                    let status_truncated = serialized.len() > 65_536;
-                    let metadata = json!({
-                        "reachable": true,
-                        "ok": true,
-                        "timerPresent": summary.timer.present,
-                        "status": if status_truncated { Value::Null } else { raw.clone() },
-                        "statusTruncated": status_truncated
-                    });
-                    ToolResult::new(self.name(), summary.text).with_metadata(metadata)
-                }
-                Err(detail) => {
-                    let message = format!("{INVALID_STATUS_PREFIX}{detail}");
-                    ToolResult::new(self.name(), format!("{STATUS_TOOL}: {message}"))
-                        .with_metadata(json!({
-                            "reachable": true,
-                            "ok": false,
-                            "error": message
-                        }))
-                        .with_error()
-                }
-            },
+            Ok(snapshot) => {
+                let serialized = match serde_json::to_string(&snapshot) {
+                    Ok(serialized) => serialized,
+                    Err(error) => {
+                        return error_result(
+                            self.name(),
+                            &format!("encode status response: {error}"),
+                        );
+                    }
+                };
+                let status_truncated = serialized.len() > 65_536;
+                let metadata = json!({
+                    "reachable": true,
+                    "ok": true,
+                    "timerPresent": true,
+                    "status": if status_truncated {
+                        Value::Null
+                    } else {
+                        serde_json::to_value(&snapshot).unwrap_or(Value::Null)
+                    },
+                    "statusTruncated": status_truncated
+                });
+                ToolResult::new(self.name(), serialized).with_metadata(metadata)
+            }
             Err(error) => {
                 if error.class == ErrorClass::Transport {
                     let output = format!(

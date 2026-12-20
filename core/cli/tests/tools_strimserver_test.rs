@@ -189,31 +189,68 @@ fn status_body(timer: Option<Value>) -> Value {
     Value::Object(body)
 }
 
+
+fn status_snapshot_body(timer: Value) -> Value {
+    json!({
+        "paths": {"ingress0": "unknown", "normalized": "unknown"},
+        "stages": {
+            "mediamtx": {"desired": "stopped", "actual": "stopped"},
+            "normalize": {"desired": "stopped", "actual": "stopped"},
+            "scale_and_egress": {"desired": "running", "actual": "running"},
+            "single_stage_egress": {
+                "desired": "running",
+                "actual": "running",
+                "restartCount": 0,
+                "lastError": null,
+                "lastExit": null,
+                "droppedFrames": 0,
+                "reconnectCount": 0
+            }
+        },
+        "timer": timer,
+        "health": {
+            "status": "ok",
+            "supervisor": "healthy",
+            "gpu": "ok",
+            "srt": "listening",
+            "control": "listening",
+            "reason": null
+        },
+        "instanceIdle": {
+            "state": "egress_running",
+            "remainingSec": 0,
+            "idleSec": 0,
+            "graceRemainingSec": 0,
+            "warnAfterSec": 1200,
+            "terminateAfterSec": 1800
+        }
+    })
+}
+
 fn valid_status_with_timer(timer: Option<Value>) -> Value {
     status_body(timer)
 }
 
 #[test]
-fn status_success_renders_summary_and_metadata() {
-    let body = status_body(Some(json!({
+fn status_success_returns_snapshot_json_and_metadata() {
+    let body = status_snapshot_body(json!({
         "state": "armed",
         "targetSec": 2700,
         "remainingSec": 2700
-    })));
-    let (base, server) = serve(1, move |_, _| ok_json(body.clone()));
+    }));
+    let reply = body.clone();
+    let (base, server) = serve(1, move |_, _| ok_json(reply.clone()));
     let registry = registry_for(&base);
     let result = registry.execute_raw("strimserver_status", "");
     assert_eq!(result.title, "strimserver_status");
-    assert_eq!(
-        result.output,
-        "egress: running\ntimer: armed, target 45m (not counting until egress runs)"
-    );
+    let output: Value = serde_json::from_str(&result.output).expect("status json");
+    assert_eq!(output, body);
     let metadata = result.metadata.expect("metadata");
     assert_eq!(metadata["reachable"], json!(true));
     assert_eq!(metadata["ok"], json!(true));
     assert_eq!(metadata["timerPresent"], json!(true));
     assert_eq!(metadata["statusTruncated"], json!(false));
-    assert!(metadata["status"].is_object());
+    assert_eq!(metadata["status"], body);
     let captured = server.join().expect("server");
     assert_eq!(captured.len(), 1);
     assert_eq!(captured[0].method(), "GET");
@@ -252,8 +289,11 @@ fn status_error_classes_map_to_plugin_text() {
             "strimserver_status: controller returned an invalid status response: not JSON",
         ),
         (
-            ok_json(json!({"paths": {}, "stages": {"mediamtx": null}})),
-            "strimserver_status: controller returned an invalid status response: stages.mediamtx is not an object",
+            ok_json(json!({
+                "paths": {"ingress0": "unknown", "normalized": "unknown"},
+                "stages": {"mediamtx": null}
+            })),
+            "strimserver_status: controller returned an invalid status response: invalid shape: invalid type: null, expected struct StageStatus at line 1 column 80",
         ),
     ];
 
@@ -291,20 +331,20 @@ fn status_transport_failure_appends_no_timer_suffix() {
 }
 
 #[test]
-fn status_truncates_oversized_metadata_but_still_renders() {
+fn status_truncates_oversized_metadata_but_returns_full_snapshot() {
     let padding = "x".repeat(70_000);
-    let body = json!({
-        "paths": {"pad": padding},
-        "stages": {
-            "scale_and_egress": {"desired": "running", "actual": "running"},
-            "single_stage_egress": {"desired": "running", "actual": "running"}
-        },
-        "timer": {"state": "idle"}
-    });
-    let (base, server) = serve(1, move |_, _| ok_json(body.clone()));
+    let mut body = status_snapshot_body(json!({
+        "state": "idle",
+        "targetSec": 0,
+        "remainingSec": 0
+    }));
+    body["stages"]["single_stage_egress"]["lastError"] = json!(padding);
+    let reply = body.clone();
+    let (base, server) = serve(1, move |_, _| ok_json(reply.clone()));
     let registry = registry_for(&base);
     let result = registry.execute_raw("strimserver_status", "");
-    assert_eq!(result.output, "egress: running\ntimer: idle");
+    let output: Value = serde_json::from_str(&result.output).expect("status json");
+    assert_eq!(output, body);
     let metadata = result.metadata.expect("metadata");
     assert_eq!(metadata["statusTruncated"], json!(true));
     assert!(metadata["status"].is_null());

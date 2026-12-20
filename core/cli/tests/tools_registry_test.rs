@@ -75,7 +75,7 @@ fn descriptions_match_plugin_text_verbatim() {
     let status = registry.get("strimserver_status").expect("status");
     assert_eq!(
         status.description(),
-        "Read the strimserver controller's egress and timer state. Reports the two egress stages (scale_and_egress and single_stage_egress) and the timer (idle, armed, running, or expired) with its target and remaining time. The controller is authoritative: never estimate or guess the countdown from wall-clock time; always call this tool for the current value. A controller that reports no timer is treated as idle. A transport failure means the controller is unreachable; an HTTP, decode, or response-shape failure is a controller error, not an unreachable host. This tool never throws."
+        "Read the strimserver controller's /status response and return it as JSON, including paths, stages, timer, health, and instanceIdle. The controller is authoritative: never estimate or guess the countdown from wall-clock time; always call this tool for the current value. A transport failure means the controller is unreachable; an HTTP, decode, or response-shape failure is a controller error, not an unreachable host. This tool never throws."
     );
     let arm = registry.get("strimserver_timer_arm").expect("arm");
     assert_eq!(
