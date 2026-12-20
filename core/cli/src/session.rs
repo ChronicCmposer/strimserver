@@ -368,23 +368,21 @@ pub fn run_session<R: LineInput, W: Write, E: Write>(
         Ok(inference) => inference,
         Err(error) => return write_failure(err, &error.message),
     };
-    let preflight_usage = match inference.probe_usage(Some(&shutdown)) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            if error.is_aborted() || shutdown.is_shutting_down() {
-                let stats = SessionStats::new();
-                finish_graceful(
-                    &mut renderer,
-                    &inference,
-                    &stats,
-                    session_start.elapsed(),
-                );
-                return 0;
-            }
+    if let Err(error) = inference.probe_usage(Some(&shutdown)) {
+        if error.is_aborted() || shutdown.is_shutting_down() {
+            let stats = SessionStats::new();
+            finish_graceful(
+                &mut renderer,
+                &inference,
+                &stats,
+                session_start.elapsed(),
+            );
+            return 0;
+        }
+        if !error.is_not_found() {
             return write_failure(err, &error.message);
         }
-    };
-    let _ = preflight_usage;
+    }
     if let Err(error) = inference.probe_models(Some(&shutdown)) {
         if error.is_aborted() || shutdown.is_shutting_down() {
             let stats = SessionStats::new();

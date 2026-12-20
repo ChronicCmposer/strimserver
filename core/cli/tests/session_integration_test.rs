@@ -567,6 +567,37 @@ fn usage_failure_classes_are_distinct() {
 }
 
 #[test]
+fn missing_usage_endpoint_does_not_block_session() {
+    let (_temp, path) = temp_config("usage-404");
+    let log = new_log();
+    let health = spawn_health(log.clone());
+    let inference = start_server("inference", log, move |request, stream| match request.path.as_str() {
+        "/models" => {
+            let body = json!({"object": "list", "data": [{"id": "test-model"}]}).to_string();
+            write_response(
+                stream,
+                "200 OK",
+                &[("Content-Type", "application/json")],
+                body.as_bytes(),
+            );
+        }
+        _ => write_response(
+            stream,
+            "404 Not Found",
+            &[("Content-Type", "application/json")],
+            br#"{"error":{"message":"File Not Found","type":"not_found_error","code":404}}"#,
+        ),
+    });
+    write_config(&path, &health.base, "test-model", "");
+    let options = options_for(&path, &inference.base, Shutdown::new());
+    let (code, out, err) = run_with_input("", options);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(err.is_empty(), "stderr: {err}");
+    assert!(out.contains("[stats] summary"), "out: {out}");
+    assert!(out.contains("usage unavailable"), "out: {out}");
+}
+
+#[test]
 fn models_missing_and_malformed_fail_preflight() {
     for (body, expected) in [
         (

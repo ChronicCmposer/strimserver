@@ -93,6 +93,10 @@ impl PreflightError {
     pub fn is_aborted(&self) -> bool {
         self.class == PreflightErrorClass::Aborted
     }
+
+    pub fn is_not_found(&self) -> bool {
+        self.http_status == Some(404)
+    }
 }
 
 impl InferenceClient {
