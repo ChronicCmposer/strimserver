@@ -129,10 +129,7 @@ impl Config {
         }
         self.strimserver_base_url = strip_trailing_slash(&self.strimserver_base_url);
 
-        let (inference_scheme, _) = parse_absolute_url(&self.inference_base_url, "inferenceBaseUrl")?;
-        if inference_scheme != "https" {
-            return Err(ConfigError::new("inferenceBaseUrl must use https"));
-        }
+        parse_absolute_url(&self.inference_base_url, "inferenceBaseUrl")?;
 
         validate_model(&self.model)?;
 

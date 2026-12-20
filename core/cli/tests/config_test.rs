@@ -154,9 +154,17 @@ fn auth_token_requires_https_base_url() {
 }
 
 #[test]
-fn inference_url_must_be_https_without_userinfo() {
+fn inference_url_allows_http_and_https_without_userinfo() {
     for url in [
         "http://inference.example.com/v1",
+        "https://inference.example.com/v1",
+    ] {
+        let json = format!(
+            r#"{{"opencodeApiToken":"tok","strimserverBaseUrl":"https://example.com","inferenceBaseUrl":"{url}"}}"#
+        );
+        assert!(Config::parse_json(&json).is_ok(), "url {url} should be accepted");
+    }
+    for url in [
         "https://user@inference.example.com/v1",
         "inference.example.com/v1",
     ] {
