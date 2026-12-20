@@ -219,19 +219,27 @@ fn clamp_remaining(state: TimerStateView, remaining: i64, target: i64) -> i64 {
 }
 
 pub fn format_target(sec: i64) -> String {
-    let minutes = if sec <= 0 {
-        0
-    } else {
-        sec / 60 + if sec % 60 == 0 { 0 } else { 1 }
-    };
-    if minutes <= 0 {
+    if sec <= 0 {
         return "0m".to_owned();
     }
-    if minutes >= 60 {
-        format!("{}h {:02}m", minutes / 60, minutes % 60)
-    } else {
-        format!("{minutes}m")
+    let hours = sec / 3600;
+    let minutes = (sec % 3600) / 60;
+    let seconds = sec % 60;
+    let mut parts = Vec::new();
+    if hours > 0 {
+        parts.push(format!("{hours}h"));
+        parts.push(format!("{minutes:02}m"));
+    } else if minutes > 0 {
+        parts.push(format!("{minutes}m"));
     }
+    if seconds > 0 {
+        if hours > 0 || minutes > 0 {
+            parts.push(format!("{seconds:02}s"));
+        } else {
+            parts.push(format!("{seconds}s"));
+        }
+    }
+    parts.join(" ")
 }
 
 pub fn format_countdown(sec: i64) -> String {

@@ -387,12 +387,13 @@ fn status_validation_reports_exact_details() {
 fn formatting_helpers_match_plugin_contract() {
     assert_eq!(format_target(7200), "2h 00m");
     assert_eq!(format_target(2700), "45m");
-    assert_eq!(format_target(3599), "1h 00m");
-    assert_eq!(format_target(7201), "2h 01m");
+    assert_eq!(format_target(3599), "59m 59s");
+    assert_eq!(format_target(7201), "2h 00m 01s");
     assert_eq!(format_target(0), "0m");
-    assert_eq!(format_target(1), "1m");
+    assert_eq!(format_target(1), "1s");
     assert_eq!(format_target(60), "1m");
-    assert_eq!(format_target(61), "2m");
+    assert_eq!(format_target(61), "1m 01s");
+    assert_eq!(format_target(3661), "1h 01m 01s");
     assert_eq!(format_target(-5), "0m");
 
     assert_eq!(format_countdown(0), "0:00");
