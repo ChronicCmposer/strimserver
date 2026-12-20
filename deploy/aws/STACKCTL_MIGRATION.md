@@ -6,7 +6,9 @@ stackctl repository. The old `deploy/aws/` shell pipeline stays in place and is
 the rollback path until the final phase.
 
 Pinned deploy tool: stackctl **v0.2.1** (`3db53de`), via `MODULE.bazel`'s
-`git_override`. Operators run it through `bazel run //deploy/aws:stackctl --`.
+`git_override`. Operators run it through `bazel run //deploy/aws:stackctl --`;
+mutating verbs (`provision`, `deploy`, `launch`, etc.) require the stamped
+release build, `bazel run --config=release //deploy/aws:stackctl --`.
 
 ## Upgrading to v0.2.0
 
@@ -168,7 +170,7 @@ annotated-tag sequence, latest `v1.0.79`).
       bazel run @stackctl//deploy/check:template_check -- \
         infra "$PWD/deploy/stackctl-infra.yaml"
 
-- [ ] `bazel run //deploy/aws:stackctl -- provision` (runs as `[default]`)
+- [ ] `bazel run --config=release //deploy/aws:stackctl -- provision` (runs as `[default]`)
       recreates the canonical operator stack — operator user + policy,
       instance role/profile with new-bucket read
       (`strimserver-artifacts-<acct>-*/releases/*`) and SSM secret read —
@@ -189,7 +191,7 @@ annotated-tag sequence, latest `v1.0.79`).
         //:strimserver_deployment_tar_go_arm64 \
         //:strimserver_deployment_tar_c_arm64
 
-- [ ] `bazel run //deploy/aws:stackctl -- deploy` (now running as the
+- [ ] `bazel run --config=release //deploy/aws:stackctl -- deploy` (now running as the
       `[strimserver]` profile) creates `strimserver-infra` + the new bucket
       and publishes `releases/<tag>/`.
 - [ ] Copy legacy artifacts (ffmpeg/, openssh/, offline/, root tars) from the
@@ -205,12 +207,13 @@ annotated-tag sequence, latest `v1.0.79`).
 
 ### Phase 3 -- Launch cutover
 
-- [ ] `bazel run //deploy/aws:stackctl -- launch` succeeds; `stackctl-setup.sh`
+- [ ] `bazel run --config=release //deploy/aws:stackctl -- launch` succeeds; `stackctl-setup.sh`
       mounted the instance store, fetched the Twitch key from SSM, rendered
       `config/strimserver.env`, and `deploy.sh` exited 0.
 - [ ] Instance carries the new project tags; DDNS points at the new IP; the
       dedicated stackctl known-hosts store is used.
-- [ ] `stackctl terminate` is now the only teardown path.
+- [ ] `bazel run --config=release //deploy/aws:stackctl -- terminate` is now
+      the only teardown path.
 - [ ] Raise the DDNS TTL back to normal.
 
 ### Phase 4 -- Decommission

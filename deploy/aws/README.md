@@ -361,14 +361,20 @@ GIT_TAG=v1.0.0 bazel run --config=release //:release
 
 ### Release provenance workflow (stackctl v0.3.4)
 
-`deploy/aws:stackctl` is pinned to **v0.3.4**. A fresh stamped deploy/release
-build requires the strict provenance contract:
+`deploy/aws:stackctl` is pinned to **v0.3.4**. The Bazel wrapper enforces a
+stamped-provenance guard: mutating verbs (`provision`, `deploy`, `refresh-ami`,
+`launch`, `terminate`, `start`, `stop`, `reset-ddns`) exit nonzero unless built
+with `--config=release` so `STABLE_GIT_TAG`/`STABLE_GIT_COMMIT` carry a real
+release tag and commit. Read-only invocations (`status`, `logs`, `--help`/`-h`,
+and `--version`) remain usable without `--config=release`.
+
+A fresh stamped deploy/release build requires the strict provenance contract:
 
 - `HEAD` must carry exactly one **annotated** `vX.Y.Z` tag, and that tag must
   resolve to the same commit on **every configured remote** (`origin` and
   `github` here). Commit the release changes, create the annotated tag, and
   push both the branch and tag to both remotes **before** the release build or
-  `stackctl deploy`.
+  `bazel run --config=release //deploy/aws:stackctl -- deploy`.
 - The release build must use the same Bazel config that stackctl passes to
   Bazel for its freshness cquery/build and publish enumeration. In
   `deploy/aws/.env` set `BAZEL_RELEASE_CONFIG=release` (stackctl defaults to
@@ -381,6 +387,10 @@ build requires the strict provenance contract:
 - Bootstrap `workspace_status` once after checkout or a pin bump
   (`make bootstrap-workspace-status`); stackctl's Bazel calls rely on the same
   `.bazelrc` status command.
+- Invoke mutating wrapper verbs as
+  `bazel run --config=release //deploy/aws:stackctl -- <verb>`; the wrapper
+  refuses mutating verbs from the unstamped default build and prints the
+  `--config=release` remediation.
 
 Each bundle carries the same generated `strimserver.service` systemd unit
 (expanded by Bazel from `deploy/aws/strimserver.service.template`). The unit
@@ -1099,7 +1109,8 @@ has a `CreateTagsSelfTerminate` exception allowing `ec2:CreateTags` with
 `aws:RequestTag/SelfTerminate=true` and only the `SelfTerminate` tag key on
 Project-tagged instances; the normal `CreateTagsOnLaunch` statement still
 covers the initial launch tags. Apply the updated operator stack with
-`stackctl provision` before relying on self-termination.
+`bazel run --config=release //deploy/aws:stackctl -- provision` before relying
+on self-termination.
 
 Two operational limitations are intentional and documented here:
 

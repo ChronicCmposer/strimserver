@@ -18,6 +18,8 @@ const (
 	missingBinMessage      = "stackctl: STACKCTL_BIN is not set; run this target through bazel run\n"
 	projectFlag            = "--project"
 	projectValue           = "deploy/aws"
+	placeholderVersion     = "0.0.0"
+	placeholderCommit      = "0000000000000000000000000000000000000000"
 )
 
 type execFunc func(argv0 string, argv []string, envv []string) error
@@ -26,6 +28,64 @@ type execPlan struct {
 	path string
 	argv []string
 	env  []string
+}
+
+type provenance struct {
+	version string
+	commit  string
+}
+
+var valueFlags = map[string]bool{
+	"--project":      true,
+	"--region":       true,
+	"--lock-timeout": true,
+}
+
+var mutatingVerbs = map[string]bool{
+	"provision":   true,
+	"deploy":      true,
+	"refresh-ami": true,
+	"launch":      true,
+	"terminate":   true,
+	"start":       true,
+	"stop":        true,
+	"reset-ddns":  true,
+}
+
+// extractVerb returns the first non-flag argument, skipping stackctl global
+// flags and any values they consume. Global help/version flags short-circuit
+// before any command runs regardless of position, so they yield no verb.
+func extractVerb(args []string) string {
+	verb := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			if verb == "" {
+				verb = arg
+			}
+			continue
+		}
+		name, value, hasValue := strings.Cut(arg, "=")
+		if name == "-h" || name == "--help" || name == "--version" {
+			if !hasValue || value == "true" {
+				return ""
+			}
+			continue
+		}
+		if valueFlags[name] && !hasValue {
+			i++
+		}
+	}
+	return verb
+}
+
+func isStamped(p provenance) bool {
+	return p.version != "" && p.version != placeholderVersion &&
+		p.commit != "" && p.commit != placeholderCommit
+}
+
+func blockedVerbMessage(verb string) string {
+	return fmt.Sprintf("stackctl: verb %q requires a stamped release build; run with --config=release\n", verb)
 }
 
 // stripLeadingParentDirs removes any leading "../" components from a runfile
@@ -117,7 +177,12 @@ func planExec(environ []string, invokedPath string, args []string) (plan execPla
 	}, "", true
 }
 
-func run(environ []string, invokedPath string, args []string, stderr io.Writer, exec execFunc) int {
+func runWithProvenance(environ []string, invokedPath string, args []string, stderr io.Writer, build provenance, exec execFunc) int {
+	verb := extractVerb(args)
+	if mutatingVerbs[verb] && !isStamped(build) {
+		fmt.Fprint(stderr, blockedVerbMessage(verb))
+		return 1
+	}
 	plan, errMsg, ok := planExec(environ, invokedPath, args)
 	if !ok {
 		fmt.Fprint(stderr, errMsg)
@@ -128,6 +193,10 @@ func run(environ []string, invokedPath string, args []string, stderr io.Writer, 
 		return 1
 	}
 	return 0
+}
+
+func run(environ []string, invokedPath string, args []string, stderr io.Writer, exec execFunc) int {
+	return runWithProvenance(environ, invokedPath, args, stderr, provenance{version: Version, commit: Commit}, exec)
 }
 
 func main() {

@@ -1,5 +1,6 @@
 load("@rules_go//go:def.bzl", "go_binary", "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//rules:build_info.bzl", "build_info")
 load("//tools/bazel:musl_tool_transition.bzl", "musl_tool_transition")
 
 exports_files(
@@ -60,9 +61,18 @@ alias(
 # Stdlib-only Go wrapper replacing the former stackctl.sh shell script. It
 # locates the runfiles tree, exports RUNFILES_DIR for stackctl's VERSION
 # lookup, and execs the pinned binary with `--project deploy/aws` prepended.
+build_info(
+    name = "build_info_go",
+    out = "version.go",
+    mode = "go",
+)
+
 go_binary(
     name = "stackctl",
-    srcs = ["stackctl_wrapper.go"],
+    srcs = [
+        "stackctl_wrapper.go",
+        ":build_info_go",
+    ],
     pure = "on",
     data = [":stackctl_bin"],
     env = {
@@ -77,6 +87,7 @@ go_test(
     srcs = [
         "stackctl_wrapper.go",
         "stackctl_wrapper_test.go",
+        ":build_info_go",
     ],
 )
 
