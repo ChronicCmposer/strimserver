@@ -215,6 +215,11 @@ fn control_body_decodes_frozen_component_action_pairs() {
             .expect("valid timer.clear"),
         ControlAction::TimerClear
     );
+    assert_eq!(
+        routes::decode_control(br#"{"component":"instance","action":"terminate"}"#)
+            .expect("valid instance.terminate"),
+        ControlAction::Terminate
+    );
 }
 
 #[test]

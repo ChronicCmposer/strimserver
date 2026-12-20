@@ -824,6 +824,136 @@
     }
 
     #[test]
+    fn terminate_control_command_forces_termination_while_egress_runs() {
+        use strimserver_v2::control::ControlAction;
+        use strimserver_v2::control::idle::IdleConfig;
+        use strimserver_v2::termination::RetryPolicy;
+
+        let imds = MiniFake::start(|request, _body| match request {
+            "PUT /latest/api/token" => (200, "text/plain", "test-token".to_owned()),
+            "GET /latest/meta-data/iam/security-credentials/" => {
+                (200, "text/plain", "fake-role".to_owned())
+            }
+            "GET /latest/meta-data/iam/security-credentials/fake-role" => (
+                200,
+                "application/json",
+                r#"{"Code":"Success","AccessKeyId":"AKIAFAKE","SecretAccessKey":"secret-fake","Token":"token-fake","Expiration":"2099-01-01T00:00:00Z"}"#.to_owned(),
+            ),
+            _ => (404, "text/plain", "not found".to_owned()),
+        });
+        let ec2 = MiniFake::start(|_request, _body| {
+            (
+                200,
+                "text/xml",
+                "<TerminateInstancesResponse><instancesSet><item><instanceId>i-0123456789abcdef0</instanceId><currentState><name>shutting-down</name></currentState></item></instancesSet></TerminateInstancesResponse>".to_owned(),
+            )
+        });
+        let settings = TerminationSettings {
+            imds_endpoint: Some(imds.endpoint()),
+            ec2_endpoint: Some(ec2.endpoint()),
+            retry_policy: Some(RetryPolicy {
+                base_delay: Duration::from_millis(20),
+                max_delay: Duration::from_millis(80),
+                jitter_max: Duration::ZERO,
+                log_interval: Duration::from_millis(10),
+            }),
+        };
+        let worker = TerminationWorker::spawn(
+            "i-0123456789abcdef0".to_owned(),
+            "us-east-1".to_owned(),
+            settings,
+        )
+        .expect("spawn termination worker");
+        let idle = IdleConfig {
+            grace: Duration::ZERO,
+            warn: Duration::from_secs(1),
+            terminate: Duration::from_secs(1_800),
+            termination_grace: Duration::ZERO,
+        };
+        let state = seeded_state_with_clock_and_idle(
+            Duration::from_secs(3_600),
+            MediaTimerClock::new(),
+            idle,
+            Instant::now(),
+        );
+        let bus = Arc::new(StatusBus::new(state.snapshot()));
+        let health = Arc::new(RwLock::new(HealthSnapshot::starting()));
+        let metrics = Arc::new(metrics::Metrics::new(VERSION, "terminate-command"));
+        let (command_tx, command_rx) = bounded(8);
+        let (desired_tx, _desired_rx) = bounded(8);
+        let (_event_tx, event_rx) = bounded(8);
+        let (_path_tx, path_rx) = bounded(8);
+        let (done_tx, done_rx) = bounded(1);
+        let control_thread = {
+            let bus = bus.clone();
+            let health = health.clone();
+            let metrics = metrics.clone();
+            thread::spawn(move || {
+                run_control_thread(
+                    state,
+                    command_rx,
+                    desired_tx,
+                    event_rx,
+                    path_rx,
+                    bus,
+                    health,
+                    metrics,
+                    MediaTimerClock::new(),
+                    Duration::from_millis(20),
+                    Some(worker),
+                    Duration::from_secs(1),
+                    done_tx,
+                );
+            })
+        };
+
+        let (reply_tx, _reply_rx) = bounded(1);
+        command_tx
+            .send(ControlCommand::Apply {
+                action: ControlAction::EgressStart { duration_secs: None },
+                reply: reply_tx,
+            })
+            .expect("send egress start");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if bus.current().instance_idle.state.as_str() == "egress_running" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "egress start did not become visible");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let (reply_tx, reply_rx) = bounded(1);
+        command_tx
+            .send(ControlCommand::Apply {
+                action: ControlAction::Terminate,
+                reply: reply_tx,
+            })
+            .expect("send terminate");
+        assert_eq!(
+            reply_rx.recv_timeout(Duration::from_secs(2)).expect("terminate reply"),
+            Ok(())
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if !ec2.bodies().is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "explicit terminate must reach the worker even with egress running"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let bodies = ec2.bodies();
+        assert!(bodies[0].contains("InstanceId.1=i-0123456789abcdef0"));
+
+        drop(command_tx);
+        assert!(done_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        control_thread.join().expect("control thread joins");
+    }
+
+    #[test]
     fn initial_seeded_state_primes_idle_metrics_before_control_tick() {
         use strimserver_v2::control::idle::IdleConfig;
 

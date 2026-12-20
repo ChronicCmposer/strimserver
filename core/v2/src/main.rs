@@ -12,7 +12,8 @@ use strimserver_v2::config::Config;
 use strimserver_v2::control::{
     apply_command, auth, metrics, server::ControlServer,
     state::{seeded_state, seeded_state_with_clock, seeded_state_with_clock_and_idle},
-    ControlCommand, ControlContext, ControlHandle, DesiredEgress, StatusBus,
+    CommandError, ControlAction, ControlCommand, ControlContext, ControlHandle, DesiredEgress,
+    StatusBus,
 };
 use strimserver_v2::control::idle::{IdleConfig, IdleUpdate};
 use strimserver_v2::preflight::{self, PreflightSettings};
@@ -314,6 +315,24 @@ fn run_control_thread(
     loop {
         crossbeam_channel::select! {
             recv(command_rx) -> message => match message {
+                Ok(ControlCommand::Apply {
+                    action: ControlAction::Terminate,
+                    reply,
+                }) => {
+                    let result = match termination_worker.as_ref() {
+                        Some(worker) => {
+                            worker.request_terminate();
+                            Ok(())
+                        }
+                        None => Err(CommandError::Unavailable(
+                            "instance termination unavailable: auto-termination is disabled"
+                                .to_owned(),
+                        )),
+                    };
+                    let _ = reply.send(result);
+                    refresh_idle(&mut state, &termination_worker);
+                    publish_current(&mut state, &health, &metrics, &bus);
+                }
                 Ok(command) => {
                     let applied = apply_command(&mut state, command);
                     if let Some(intent) = applied.desired_egress {

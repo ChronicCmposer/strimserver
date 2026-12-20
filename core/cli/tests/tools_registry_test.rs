@@ -3,8 +3,8 @@ use strimserver_cli::strimserver::StrimserverClient;
 use strimserver_cli::tools::{Tool, ToolRegistry};
 use strimserver_cli::tools::current_time::CurrentTimeTool;
 use strimserver_cli::tools::strimserver::{
-    StrimserverEgressStartTool, StrimserverStatusTool, StrimserverTimerArmTool,
-    StrimserverTimerClearTool,
+    StrimserverEgressStartTool, StrimserverStatusTool, StrimserverTerminateTool,
+    StrimserverTimerArmTool, StrimserverTimerClearTool,
 };
 
 fn offline_registry() -> ToolRegistry {
@@ -13,7 +13,7 @@ fn offline_registry() -> ToolRegistry {
 }
 
 #[test]
-fn registry_contains_exactly_six_tools_in_order() {
+fn registry_contains_exactly_seven_tools_in_order() {
     let registry = offline_registry();
     assert_eq!(
         registry.names(),
@@ -22,19 +22,20 @@ fn registry_contains_exactly_six_tools_in_order() {
             "strimserver_timer_arm",
             "strimserver_timer_clear",
             "strimserver_egress_start",
+            "strimserver_terminate",
             "current_time",
             "build_info",
         ]
     );
-    assert_eq!(registry.tools().len(), 6);
+    assert_eq!(registry.tools().len(), 7);
 }
 
 #[test]
 fn openai_definitions_have_function_shape_and_valid_schemas() {
     let registry = offline_registry();
     let definitions = registry.definitions();
-    assert_eq!(definitions.len(), 6);
-    assert_eq!(registry.openai_tools().as_array().map(Vec::len), Some(6));
+    assert_eq!(definitions.len(), 7);
+    assert_eq!(registry.openai_tools().as_array().map(Vec::len), Some(7));
 
     for definition in &definitions {
         assert_eq!(definition["type"], "function");
@@ -92,6 +93,11 @@ fn descriptions_match_plugin_text_verbatim() {
         egress.description(),
         "Start egress. With durationSec, first GET /status as a preflight, and only when the timer carries a string state send a single atomic POST /control that arms and starts egress — do not also call strimserver_timer_arm. An absent timer means the controller predates the timer wire (version mismatch): use a plain start or upgrade the controller. A present-but-malformed timer is reported as a malformed-timer error. Without durationSec it is a plain start with no preflight. Starting egress is consequential because there is no stop tool."
     );
+    let terminate = registry.get("strimserver_terminate").expect("terminate");
+    assert_eq!(
+        terminate.description(),
+        "Request termination of this strimserver EC2 instance. This is irreversible: it stops all streaming and terminates the instance using the same self-termination path as idle auto-termination. Use only when the user explicitly requests instance termination."
+    );
     let current_time = registry.get("current_time").expect("current_time");
     assert_eq!(
         current_time.description(),
@@ -106,12 +112,14 @@ fn tool_types_share_registry_contract() {
     let status = StrimserverStatusTool::new(client.clone());
     let arm = StrimserverTimerArmTool::new(client.clone());
     let clear = StrimserverTimerClearTool::new(client.clone());
-    let egress = StrimserverEgressStartTool::new(client);
+    let egress = StrimserverEgressStartTool::new(client.clone());
+    let terminate = StrimserverTerminateTool::new(client);
     let time = CurrentTimeTool::new();
     assert_eq!(status.name(), "strimserver_status");
     assert_eq!(arm.name(), "strimserver_timer_arm");
     assert_eq!(clear.name(), "strimserver_timer_clear");
     assert_eq!(egress.name(), "strimserver_egress_start");
+    assert_eq!(terminate.name(), "strimserver_terminate");
     assert_eq!(time.name(), "current_time");
     assert_eq!(status.parameters(), json!({"type": "object", "properties": {}}));
 }

@@ -10,6 +10,7 @@ const STATUS_TOOL: &str = "strimserver_status";
 const ARM_TOOL: &str = "strimserver_timer_arm";
 const CLEAR_TOOL: &str = "strimserver_timer_clear";
 const EGRESS_START_TOOL: &str = "strimserver_egress_start";
+const TERMINATE_TOOL: &str = "strimserver_terminate";
 
 const INVALID_STATUS_PREFIX: &str = "controller returned an invalid status response: ";
 
@@ -20,6 +21,8 @@ const ARM_DESCRIPTION: &str = "Set the timer target to durationSec seconds (1..6
 const CLEAR_DESCRIPTION: &str = "Clear the timer target. Idempotent: clearing when no timer is set is a no-op success. Clearing does not resume egress and does not cancel an already-committed stop. Because this is an explicit clear, it suppresses the environment-default auto-arm until an explicit arm, an explicit egress start, or an egress stop from another client.";
 
 const EGRESS_START_DESCRIPTION: &str = "Start egress. With durationSec, first GET /status as a preflight, and only when the timer carries a string state send a single atomic POST /control that arms and starts egress — do not also call strimserver_timer_arm. An absent timer means the controller predates the timer wire (version mismatch): use a plain start or upgrade the controller. A present-but-malformed timer is reported as a malformed-timer error. Without durationSec it is a plain start with no preflight. Starting egress is consequential because there is no stop tool.";
+
+const TERMINATE_DESCRIPTION: &str = "Request termination of this strimserver EC2 instance. This is irreversible: it stops all streaming and terminates the instance using the same self-termination path as idle auto-termination. Use only when the user explicitly requests instance termination.";
 
 const EGRESS_STAGE_NAMES: [&str; 2] = ["scale_and_egress", "single_stage_egress"];
 
@@ -740,6 +743,45 @@ impl Tool for StrimserverEgressStartTool {
                     format_target(duration)
                 ),
             ),
+            Err(error) => error_result(self.name(), &error.message),
+        }
+    }
+}
+
+pub struct StrimserverTerminateTool {
+    client: StrimserverClient,
+}
+
+impl StrimserverTerminateTool {
+    pub fn new(client: StrimserverClient) -> Self {
+        Self { client }
+    }
+}
+
+impl Tool for StrimserverTerminateTool {
+    fn name(&self) -> &'static str {
+        TERMINATE_TOOL
+    }
+
+    fn description(&self) -> &'static str {
+        TERMINATE_DESCRIPTION
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+
+    fn execute(&self, arguments: &Value) -> ToolResult {
+        if let Err(result) = require_object(self.name(), arguments) {
+            return result;
+        }
+        let request = ControlRequest {
+            component: "instance".to_owned(),
+            action: "terminate".to_owned(),
+            duration_secs: None,
+        };
+        match self.client.control(&request) {
+            Ok(()) => ToolResult::new(self.name(), "Instance termination requested."),
             Err(error) => error_result(self.name(), &error.message),
         }
     }

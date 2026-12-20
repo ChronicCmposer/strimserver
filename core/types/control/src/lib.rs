@@ -39,6 +39,7 @@ pub enum ControlAction {
     EgressStop,
     TimerArm { duration_secs: i64 },
     TimerClear,
+    Terminate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

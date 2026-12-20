@@ -51,6 +51,7 @@ pub fn decode_control(body: &[u8]) -> Result<ControlAction, CommandError> {
             duration_secs: request.duration_secs.unwrap_or(0),
         }),
         ("timer", "clear") => Ok(ControlAction::TimerClear),
+        ("instance", "terminate") => Ok(ControlAction::Terminate),
         (component, action) => Err(CommandError::NotImplemented(format!(
             "control not implemented: {component}.{action}"
         ))),

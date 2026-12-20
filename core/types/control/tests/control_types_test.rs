@@ -83,6 +83,7 @@ fn control_action_variants_hold_expected_payloads() {
         ControlAction::TimerArm { duration_secs: 0 }
     );
     assert_ne!(ControlAction::EgressStop, ControlAction::TimerClear);
+    assert_ne!(ControlAction::Terminate, ControlAction::EgressStop);
 }
 
 #[test]

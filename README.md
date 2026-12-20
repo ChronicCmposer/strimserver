@@ -307,6 +307,17 @@ states are `auto_terminate_disabled`, `egress_running`, `boot_grace`,
 `strimserver_instance_idle_remaining_seconds` and
 `strimserver_instance_idle_state{state="..."}`.
 
+A manual termination uses the same worker and retry path without waiting for
+the idle thresholds, and is not cancelled by egress:
+
+```bash
+curl -sS -X POST http://strim.example.com:4000/control \
+  -d '{"component":"instance","action":"terminate"}'
+```
+
+It returns HTTP `204` once the worker accepts the request, or HTTP `503` when
+self-termination is unavailable because auto-termination is disabled.
+
 The Stream Deck action shows a red state with an `m:ss` countdown and one
 deduplicated alert when entering `idle_warning` and `termination_pending`; it
 never stops egress or terminates the instance itself. An older controller

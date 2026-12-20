@@ -84,6 +84,7 @@ pub fn apply_command(
             state.clear_timer();
             (Ok(()), None)
         }
+        ControlAction::Terminate => (Ok(()), None),
     };
     let _ = reply.send(result.clone());
     AppliedCommand {

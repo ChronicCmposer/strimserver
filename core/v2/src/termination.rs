@@ -173,7 +173,7 @@ where
 }
 
 enum WorkerCommand {
-    Attempt,
+    Attempt { force: bool },
     Shutdown,
 }
 
@@ -220,7 +220,11 @@ impl TerminationWorker {
     }
 
     pub fn request_attempt(&self) {
-        let _ = self.commands.send(WorkerCommand::Attempt);
+        let _ = self.commands.send(WorkerCommand::Attempt { force: false });
+    }
+
+    pub fn request_terminate(&self) {
+        let _ = self.commands.send(WorkerCommand::Attempt { force: true });
     }
 
     pub fn set_egress_active(&self, active: bool) {
@@ -267,12 +271,15 @@ fn run_worker(
 
     loop {
         match commands.recv() {
-            Ok(WorkerCommand::Attempt) => {
-                if stop.load(Ordering::SeqCst) || egress_active.load(Ordering::SeqCst) {
+            Ok(WorkerCommand::Attempt { force }) => {
+                if stop.load(Ordering::SeqCst)
+                    || (!force && egress_active.load(Ordering::SeqCst))
+                {
                     continue;
                 }
                 let gate = || {
-                    !stop.load(Ordering::SeqCst) && !egress_active.load(Ordering::SeqCst)
+                    !stop.load(Ordering::SeqCst)
+                        && (force || !egress_active.load(Ordering::SeqCst))
                 };
                 let mut api = |id: &str| -> Result<(), TerminationFailure> {
                     terminate_once(id, &region, &settings)
@@ -280,7 +287,9 @@ fn run_worker(
                 let mut sleep = |duration: Duration| -> bool {
                     let deadline = Instant::now() + duration;
                     loop {
-                        if stop.load(Ordering::SeqCst) || egress_active.load(Ordering::SeqCst) {
+                        if stop.load(Ordering::SeqCst)
+                            || (!force && egress_active.load(Ordering::SeqCst))
+                        {
                             return false;
                         }
                         let now = Instant::now();

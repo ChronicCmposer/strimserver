@@ -794,3 +794,43 @@ fn egress_duration_bounds_reject_without_network() {
         );
     }
 }
+
+#[test]
+fn terminate_posts_exact_body_and_reports_success() {
+    let (base, server) = serve(1, |_, _| ok_text("ok"));
+    let registry = registry_for(&base);
+    let result = registry.execute_raw("strimserver_terminate", "");
+    assert_eq!(result.title, "strimserver_terminate");
+    assert_eq!(result.output, "Instance termination requested.");
+    let captured = server.join().expect("server");
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].method(), "POST");
+    assert_eq!(captured[0].path(), "/control");
+    assert_eq!(
+        String::from_utf8(captured[0].body.clone()).expect("body"),
+        r#"{"component":"instance","action":"terminate"}"#
+    );
+}
+
+#[test]
+fn terminate_error_is_prefixed() {
+    let (base, server) = serve(1, |_, _| error_reply("503 Service Unavailable", "disabled"));
+    let registry = registry_for(&base);
+    let result = registry.execute_raw("strimserver_terminate", "{}");
+    assert_eq!(
+        result.output,
+        "strimserver_terminate: controller error (HTTP 503): disabled"
+    );
+    let _ = server.join();
+}
+
+#[test]
+fn terminate_rejects_non_object_arguments_without_network() {
+    let base = closed_base();
+    let registry = registry_for(&base);
+    let result = registry.execute_raw("strimserver_terminate", "[]");
+    assert_eq!(
+        result.output,
+        "strimserver_terminate: arguments must be a JSON object"
+    );
+}
