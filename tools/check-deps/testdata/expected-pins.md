@@ -27,10 +27,10 @@ from the **actual working tree** (no invented values).
 
 | Metric | Count |
 |---|---|
-| Total pin tokens | **233** |
-| Currently tracked (`tracked_now=yes`) | **115** |
-| Newly to track (`tracked_now=no`) | **118** |
-| Distinct sources | **32** |
+| Total pin tokens | **220** |
+| Currently tracked (`tracked_now=yes`) | **112** |
+| Newly to track (`tracked_now=no`) | **108** |
+| Distinct sources | **28** |
 
 ### Counts by source
 
@@ -38,19 +38,15 @@ from the **actual working tree** (no invented values).
 |---|---|
 | MODULE.bazel:http_archive | 35 |
 | MODULE.bazel:http_file | 4 |
-| MODULE.bazel:bazel_dep | 15 |
-| MODULE.bazel:single_version_override | 2 |
-| MODULE.bazel:apt.sources_list | 1 |
-| MODULE.bazel:apt.install | 13 |
+| MODULE.bazel:bazel_dep | 14 |
+| MODULE.bazel:single_version_override | 3 |
 | MODULE.bazel:oci.pull | 1 |
 | MODULE.bazel:tarball_strip_symlinks | 2 |
 | MODULE.bazel:deb_extract | 6 |
 | MODULE.bazel:amd64_sysroot | 6 |
 | MODULE.bazel:s3_http_archive | 4 |
 | MODULE.bazel:s3_http_file | 6 |
-| MODULE.bazel:qemu_x86_64 repo rule | 1 |
 | tools/qemu/build-qemu.sh | 7 |
-| tools/bazel/qemu_x86_64.bzl | 1 |
 | tools/openssh/build.sh | 5 |
 | tools/openssh/publish.sh | 4 |
 | tools/ffmpeg-dist/build.sh | 7 |
@@ -59,7 +55,7 @@ from the **actual working tree** (no invented values).
 | deploy/aws/fish-deploy.sh | 2 |
 | deploy/aws/.env.example | 1 |
 | third_party/cuda/manifest.json | 16 |
-| third_party/pin.json | 28 |
+| third_party/pin.json | 31 |
 | .env | 14 |
 | streamdeck manifest | 4 |
 | package.json | 10 |
@@ -120,7 +116,6 @@ from the **actual working tree** (no invented values).
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_go | 0.65.0 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | gazelle | 0.54.0 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | aspect_bazel_lib | 2.22.5 | version | yes |
-| MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_distroless | 0.9.4 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_oci | 2.3.5 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_pkg | 1.3.0 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | aspect_rules_js | 3.6.1 | version | yes |
@@ -129,20 +124,7 @@ from the **actual working tree** (no invented values).
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | stackctl | 0.3.4 | version | yes |
 | MODULE.bazel:single_version_override | `MODULE.bazel` | aspect_bazel_lib | 2.22.5 | version | yes |
 | MODULE.bazel:single_version_override | `MODULE.bazel` | bazel_lib | 3.8.0 | version | yes |
-| MODULE.bazel:apt.sources_list | `MODULE.bazel` | debian | 20261104T000000Z | version | yes |
-| MODULE.bazel:apt.install | `MODULE.bazel` | dash | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | busybox-static | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | gettext-base | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | ca-certificates | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | libfdk-aac2t64 | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | libc6 | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | coreutils | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | libbinutils | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | libsframe1 | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | zlib1g | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | libzstd1 | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | libgcc-s1 | — | version | no |
-| MODULE.bazel:apt.install | `MODULE.bazel` | binutils-x86-64-linux-gnu | — | version | no |
+| MODULE.bazel:single_version_override | `MODULE.bazel` | rules_cc | 0.2.28 | version | yes |
 | MODULE.bazel:oci.pull | `MODULE.bazel` | alpine | sha256:25109184c71bdad752c8312a8623239686a9a2071e8825f20acb8f2198c3f659 | integrity | yes |
 | MODULE.bazel:tarball_strip_symlinks | `MODULE.bazel` | libwebsockets | 5.1.0 | version | no |
 | MODULE.bazel:tarball_strip_symlinks | `MODULE.bazel` | libwebsockets:sha256 | 22d44a6440c424388e8a52aaf433cb519c631802d8f146e53eb346520c07376d | integrity | no |
@@ -168,7 +150,6 @@ from the **actual working tree** (no invented values).
 | MODULE.bazel:s3_http_file | `MODULE.bazel` | openssh_dist:sha256 | 74d02eeb7e4eb60c5218fcd7e6c62da5470a6a01264534ea51277ec4eee8946d | integrity | no |
 | MODULE.bazel:s3_http_file | `MODULE.bazel` | openssh_dist_arm64 | — | version | no |
 | MODULE.bazel:s3_http_file | `MODULE.bazel` | openssh_dist_arm64:sha256 | c306f6388f3f5fbd37bca9421c9c89b08d6201da980a778f4589618779311f34 | integrity | no |
-| MODULE.bazel:qemu_x86_64 repo rule | `MODULE.bazel` | qemu_x86_64_patched | 11.0.4 | version | yes |
 | tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | distlib | 0.4.4 | version | yes |
 | tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | distlib-0.4.4-py2.py3-none-any.whl:sha256 | cf09d55b1e85a89576b036aeb71550bfd68320f3f21761ca329eadadad918638 | integrity | no |
 | tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | qemu | 8.2.2 | version | no |
@@ -176,7 +157,6 @@ from the **actual working tree** (no invented values).
 | tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | qemu-9.2.4.tar.xz:sha256 | f3cc1c4eabfdb288218ac3e33763dbe9e276d8bc890b867a2335d58de2ddd39a | integrity | no |
 | tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | qemu-11.0.2.tar.xz:sha256 | 3745f6ea88e2e87fe0dc838b2b1d4e0a770bf48e01a1d5a186842a1fff76ccf5 | integrity | no |
 | tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | qemu-11.0.4.tar.xz:sha256 | b099a10abe4a98ac1a53a4f52cb2367651ad9fcd1c0531beb14921f1524ca9ae | integrity | no |
-| tools/bazel/qemu_x86_64.bzl | `tools/bazel/qemu_x86_64.bzl` | qemu | 11.0.4 | version | yes |
 | tools/openssh/build.sh | `tools/openssh/build.sh` | openssh-portable | 10.6p2 | version | yes |
 | tools/openssh/build.sh | `tools/openssh/build.sh` | OPENSSH_TAG | V_10_6_P2 | version | no |
 | tools/openssh/build.sh | `tools/openssh/build.sh` | GNU m4 | 1.4.21 | version | yes |
@@ -249,6 +229,9 @@ from the **actual working tree** (no invented values).
 | third_party/pin.json | `third_party/cuda/pin.json` | cuda:sha256 | 401529e951b845788177f999c0756c520c4d0db1cd4cd05c0a295e331884b596 | integrity | no |
 | third_party/pin.json | `third_party/libav/pin.json` | FFmpeg | 1a748fe2cd43e3ead22fafb1b5b7d77f153898a8 | version | no |
 | third_party/pin.json | `third_party/libav/pin.json` | FFmpeg:sha256 | 519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477 | integrity | no |
+| third_party/pin.json | `third_party/debian/pin.json` | debian-donors | 20261104T000000Z | version | no |
+| third_party/pin.json | `third_party/qemu/pin.json` | qemu | 11.0.4 | version | no |
+| third_party/pin.json | `third_party/qemu/pin.json` | qemu:sha256 | b099a10abe4a98ac1a53a4f52cb2367651ad9fcd1c0531beb14921f1524ca9ae | integrity | no |
 | .env | `.env` | PROJECT_GO_VERSION_TAG | go1.27.4 | version | no |
 | .env | `.env` | S3_BUCKET_NAME | strimserver.cvbn.cc | version | no |
 | .env | `.env` | DEPLOYMENT_SRC | s3://strimserver.cvbn.cc/${STRIMSERVER_C_X86_64_DEPLOYMENT_FILE_NAME} | version | no |
@@ -306,23 +289,3 @@ from the **actual working tree** (no invented values).
 | lockfile transitive inventory | `tools/streamdeck-plugin/pnpm-lock.yaml` | pnpm-lock:transitive-packages | 53 | version | no |
 | lockfile transitive inventory | `MODULE.bazel.lock` | MODULE.bazel.lock:bcr-registry-modules | 49 | version | no |
 | lockfile transitive inventory | `MODULE.bazel.lock` | MODULE.bazel.lock:bcr-registry-file-hashes | 281 | version | no |
-
-## Notes / caveats
-
-- **Transitive inventory counts are approximate** (as specified): `go.sum`
-  yields 128 unique `(module,version)` pairs not covered by a `require`;
-  `pnpm-lock.yaml` yields 53 package instances not declared by an importer;
-  `MODULE.bazel.lock` records 49 distinct BCR modules across 281 registry file
-  hashes. The wave extractors (`gosum.go`, `pnpmlock.go`) emit these as
-  `inventory:transitive` records.
-- `protoc_linux_{aarch64,x86_64}` currently surface only as extraction
-  unknowns (version lives solely in the URL, `36.2` has no third component);
-  the oracle expects the new extractor to resolve them.
-- `openssh_dist` / `openssh_dist_arm64` are bare-file (`s3_http_file`) pins: no
-  version token is encoded in the name, so only their sha256 is enumerated.
-- `third_party/*/pin.json` covers all 14 vendored libs. They arrive via
-  different fetch mechanisms: CUDA through the `cuda_redist` module extension,
-  libav through `libav_archive`, libwebsockets through
-  `tarball_strip_symlinks`, and the rest via `MODULE.bazel` `http_archive`
-  (§http_archive). Libs are listed under both sources because dedupe keys on
-  file.

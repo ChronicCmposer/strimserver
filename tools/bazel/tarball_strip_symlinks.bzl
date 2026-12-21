@@ -17,6 +17,22 @@ to a committed file next to its consumers) or `build_file_content` (an inline
 string). Passing both or neither fails at analysis time rather than writing an
 ambiguous or empty BUILD file.
 """
+
+_LIBWEBSOCKETS_LINK_LOOPS = [
+    "minimal-examples/embedded/esp32/esp-c3dev/libwebsockets",
+    "minimal-examples/embedded/esp32/esp-heltec-wb32/libwebsockets",
+    "minimal-examples/embedded/esp32/esp-wrover-kit/libwebsockets",
+    "minimal-examples/embedded/lhp/esp32-heltec-128-64/libwebsockets",
+    "minimal-examples/embedded/lhp/esp32-waveshare-104-212/libwebsockets",
+    "minimal-examples/embedded/lhp/esp32-waveshare-122-250-bw/libwebsockets",
+    "minimal-examples/embedded/lhp/esp32-waveshare-400-300-4gray/libwebsockets",
+    "minimal-examples/embedded/lhp/esp32-waveshare-600-448-7col/libwebsockets",
+    "minimal-examples/embedded/lhp/esp32-wrover-kit-320-200/libwebsockets",
+    "minimal-examples/embedded/lhp/esp32s2-kaluga-320-200/libwebsockets",
+    "minimal-examples/embedded/pico/pico-sspc-binance/libwebsockets",
+    "minimal-examples/embedded/rt595/hello_world/libwebsockets",
+]
+
 def _tarball_strip_symlinks_impl(ctx):
     if ctx.attr.build_file and ctx.attr.build_file_content:
         fail(
@@ -35,22 +51,8 @@ def _tarball_strip_symlinks_impl(ctx):
         sha256 = ctx.attr.sha256,
         stripPrefix = ctx.attr.strip_prefix,
     )
-    # Guard: deleting every symlink named `libwebsockets` under the tree is
-    # scoped to the embedded-example dirs (other symlinks, e.g. a docs
-    # mount-origin link, are legitimate). `find -type l` is POSIX.
-    result = ctx.execute(
-        ["find", "minimal-examples", "minimal-examples-lowlevel", "-type", "l",
-         "-name", "libwebsockets", "-delete"],
-        quiet = True,
-    )
-    if result.return_code != 0:
-        fail(
-            "{name}: find -delete failed (exit {code}):\n{stderr}".format(
-                name = ctx.name,
-                code = result.return_code,
-                stderr = result.stderr,
-            ),
-        )
+    for path in _LIBWEBSOCKETS_LINK_LOOPS:
+        ctx.delete(path)
     if ctx.attr.build_file:
         ctx.file("BUILD.bazel", ctx.read(ctx.attr.build_file))
     else:

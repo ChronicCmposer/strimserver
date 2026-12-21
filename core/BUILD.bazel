@@ -6,6 +6,7 @@ load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "pkg_mklink"
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("//tools/bazel:c_controller_transition.bzl", "c_controller_transition")
 load("//tools/bazel:deb_file.bzl", "deb_file")
+load("//tools/bazel:hermetic_actions.bzl", "strip_binary", "write_file")
 
 exports_files([
     "strimserver.env.example",
@@ -59,7 +60,7 @@ write_source_files(
 #
 # All three are built statically against musl with the hermetic zig toolchain
 # (the same Wave 0-A convention as the C controller). They MUST be musl even
-# in the GO bundle configs: the default clang/glibc toolchain would otherwise
+# in the GO bundle configs: the default zig glibc toolchain would otherwise
 # link a dynamic glibc binary into a FROM-scratch image with no loader. Bazel
 # cannot define a new arch-agnostic transition rule from this BUILD file, so
 # each cc_binary is consumed through //tools/bazel:c_controller_transition --
@@ -215,47 +216,34 @@ filegroup(
 # mediamtx image (FROM scratch). Assembled by rules_oci from the pinned
 # @mediamtx_dist tarball plus the musl-static /entrypoint C binary defined
 # above. The old busybox/glibc/envsubst shell-toolchain content is gone; the
-# ffmpeg image right below still pulls Debian trixie donor packages from
-# @trixie (the apt extension in MODULE.bazel).
+# ffmpeg image right below still pulls Debian donor packages from the pinned
+# third_party/debian snapshot via @debian_donors.
 # =============================================================================
 
-# The mediamtx binary is linux/amd64. On an x86_64 host the native `strip`
-# (from PATH) handles it, exactly as before. On any other host, the amd64 GNU
-# strip from the pinned @trixie binutils deb is run under the
-# buildkit-direct-execve patched qemu-x86_64 (built by tools/qemu/build-qemu.sh
-# via the @qemu_x86_64_patched repo rule, with the amd64 loader + libc + the
-# strip binary's own libs supplied hermetically through qemu's -L sysroot).
-# Stripping is a pure size optimization for this static Go binary, so on a
-# non-x86_64 host a missing/broken qemu or a strip failure falls back to
-# skipping with a loud note instead of failing the whole build; the amd64
-# bytes are otherwise identical, and the smoke test does not depend on
-# stripping. On x86_64 hosts nothing changes: the alias below resolves the
-# qemu tool to a local placeholder (its value is only ever expanded into an
-# unused shell variable), so @qemu_x86_64_patched is never fetched there.
+# The mediamtx binaries are stripped with the pinned @llvm llvm-strip tool,
+# which handles both linux/amd64 and linux/arm64 ELF outputs from the exec
+# host without a host strip or qemu dependency.
 
-# The patched qemu-x86_64 as a genrule tool, selected away on x86_64 exec
-# hosts so amd64 builds never fetch the (source-built) emulator repo.
+# The pinned hermetic qemu-x86_64 as a Bazel tool. amd64 hosts select the
+# empty placeholder so they never fetch or build the aarch64 QEMU target.
 alias(
     name = "qemu_x86_64_patched_tool",
     actual = select({
         "//tools/bazel:is_x86_64_exec": ":qemu_x86_64_patched_placeholder",
-        "//conditions:default": "@qemu_x86_64_patched//:qemu-x86_64",
+        "//conditions:default": "//third_party/qemu:qemu-x86-64",
     }),
 )
 
-genrule(
+write_file(
     name = "qemu_x86_64_patched_placeholder",
-    outs = ["qemu-x86_64.placeholder"],
-    cmd = "touch $@",
+    content = "",
+    out = "qemu-x86-64.placeholder",
 )
 
 # The mediamtx release ships one binary per architecture; the strip genrule
 # consumes whichever matches the target platform (the amd64 build uses
 # @mediamtx_dist, the arm64 build @mediamtx_dist_arm64 -- both pinned in
-# MODULE.bazel). Both binaries are statically linked Go; stripping is a pure
-# size optimization. The arm64 binary is stripped natively when the exec host
-# is aarch64 (the host's GNU strip handles aarch64 ELFs directly); on any
-# other host there is no arm64 cross-strip toolchain, so it skips fail-soft.
+# MODULE.bazel). Both binaries are statically linked Go.
 filegroup(
     name = "mediamtx_dist_bin",
     srcs = select({
@@ -264,190 +252,121 @@ filegroup(
     }),
 )
 
-genrule(
+strip_binary(
     name = "mediamtx_bin_stripped",
-    srcs = [":mediamtx_dist_bin"],
-    tools = [
-        ":amd64_strip_bin",
-        ":amd64_strip_libbfd",
-        ":amd64_strip_libsframe",
-        ":amd64_strip_libz",
-        ":amd64_strip_libzstd",
-        ":amd64_strip_libgcc_s",
-        # The qemu sysroot below needs the *amd64* loader + libc regardless of
-        # target arch, and tools are built for the exec platform, so these are
-        # amd64-only deb_files (strip_ld_linux / strip_libc_so), not the
-        # arch-aware :ld_linux / :libc_so used by the ffmpeg image layers.
-        ":strip_ld_linux",
-        ":strip_libc_so",
-        ":qemu_x86_64_patched_tool",
-    ],
-    outs = ["mediamtx"],
-    cmd = """
-set -eu
-cp $(location :mediamtx_dist_bin) $@
-chmod +w $@
-host="$$(uname -m)"
-machine="$$(readelf -h $@ | awk -F': *' '/Machine:/{print $$2}' | tr '[:upper:]' '[:lower:]')"
-case "$$machine" in
-  *x86-64*)
-    if [ "$$host" = x86_64 ]; then
-      # Native host strip: unchanged behavior.
-      strip $@
-    else
-      # Cross-strip on a non-x86_64 host: run the amd64 GNU strip under the
-      # patched qemu-x86_64, with the amd64 runtime closure (loader, libc,
-      # and the libs strip itself links against) supplied hermetically via
-      # qemu's -L sysroot. Fail-soft: any qemu/strip failure skips with a
-      # loud note -- the unstripped binary is fine.
-      qemu="$(location :qemu_x86_64_patched_tool)"
-      strip_tool="$(location :amd64_strip_bin)"
-      sysroot="$$(mktemp -d)"
-      trap 'rm -rf "$$sysroot"' EXIT
-      mkdir -p "$$sysroot/lib64" "$$sysroot/lib/x86_64-linux-gnu"
-      cp "$(location :strip_ld_linux)" "$$sysroot/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
-      ln -s ../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 "$$sysroot/lib64/ld-linux-x86-64.so.2"
-      cp "$(location :strip_libc_so)" "$$sysroot/lib/x86_64-linux-gnu/libc.so.6"
-      cp "$(location :amd64_strip_libbfd)" "$$sysroot/lib/x86_64-linux-gnu/libbfd-2.44-system.so"
-      cp "$(location :amd64_strip_libsframe)" "$$sysroot/lib/x86_64-linux-gnu/libsframe.so.1"
-      cp "$(location :amd64_strip_libz)" "$$sysroot/lib/x86_64-linux-gnu/libz.so.1"
-      cp "$(location :amd64_strip_libzstd)" "$$sysroot/lib/x86_64-linux-gnu/libzstd.so.1"
-      cp "$(location :amd64_strip_libgcc_s)" "$$sysroot/lib/x86_64-linux-gnu/libgcc_s.so.1"
-      if ! "$$qemu" -L "$$sysroot" "$$strip_tool" "$@"; then
-        echo "note: skipping strip of $$machine mediamtx on $$host host (qemu cross-strip failed)" >&2
-      fi
-    fi
-    ;;
-  *aarch64*)
-    if [ "$$host" = aarch64 ]; then
-      # Native host strip: the exec host's GNU strip handles aarch64 ELFs
-      # directly, exactly like the amd64 native case above.
-      strip $@
-    else
-      # No arm64 cross-strip toolchain (deliberately no qemu-aarch64 here):
-      # fail-soft with a loud note -- the unstripped binary is fine.
-      echo "note: skipping strip of $$machine mediamtx on $$host host (no cross strip)" >&2
-    fi
-    ;;
-  *)
-    echo "note: skipping strip of $$machine mediamtx on $$host host (no cross strip)" >&2
-    ;;
-esac
-""",
+    src = ":mediamtx_dist_bin",
+    out = "mediamtx",
 )
 
 # busybox + nice for the ffmpeg image only (its /bin/sh toolchain and the
 # ffmpeg transcode nice level); the mediamtx image no longer uses them.
 deb_file(
     name = "busybox_bin",
-    data = "@trixie//busybox-static:data",
+    data = "@debian_donors//busybox-static:data",
     path = "usr/bin/busybox",
 )
 
 deb_file(
     name = "nice_bin",
-    data = "@trixie//coreutils:data",
+    data = "@debian_donors//coreutils:data",
     path = "usr/bin/nice",
 )
 
 deb_file(
     name = "ld_linux",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
     path_arm64 = "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
 )
 
 deb_file(
     name = "libc_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libc.so.6",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libc.so.6",
 )
 
 deb_file(
     name = "libm_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libm.so.6",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libm.so.6",
 )
 
 deb_file(
     name = "libpthread_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libpthread.so.0",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libpthread.so.0",
 )
 
 deb_file(
     name = "libresolv_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libresolv.so.2",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libresolv.so.2",
 )
 
-# --- amd64 GNU strip tool ----------------------------------------------------
-# Used to cross-strip the amd64 @mediamtx_dist binary on non-x86_64 hosts by
-# running it under the patched qemu-x86_64 (see mediamtx_bin_stripped below).
+# --- pinned amd64 GNU strip donor closure ------------------------------------
+# Retained as pinned @debian_donors targets from the former strip toolchain;
+# mediamtx_bin_stripped now strips with the hermetic @llvm llvm-strip tool.
 # The real ELF is x86_64-linux-gnu-strip (the /usr/bin/strip symlink in the
 # deb points at it, and deb_file cannot copy a dangling symlink); the libs are
 # the strip binary's own runtime closure. libsframe/libz/libzstd ship soname
-# symlinks in the deb, so the real versioned files are extracted here and
-# renamed to their sonames when the qemu sysroot is assembled in the genrule.
+# symlinks in the deb, so the real versioned files are extracted here.
 # libgcc_s.so.1 is also in the closure (binutils links it for stack
-# unwinding); libgcc-s1 is already in the @trixie donor set transitively, so
-# it costs nothing extra to supply.
+# unwinding); libgcc-s1 is in the pinned @debian_donors donor set, so it is
+# supplied from the same snapshot.
 deb_file(
     name = "amd64_strip_bin",
-    data = "@trixie//binutils-x86-64-linux-gnu/amd64:data",
+    data = "@debian_donors//binutils-x86-64-linux-gnu/amd64:data",
     path = "usr/bin/x86_64-linux-gnu-strip",
 )
 
 deb_file(
     name = "amd64_strip_libbfd",
-    data = "@trixie//libbinutils/amd64:data",
+    data = "@debian_donors//libbinutils/amd64:data",
     path = "usr/lib/x86_64-linux-gnu/libbfd-2.44-system.so",
 )
 
 deb_file(
     name = "amd64_strip_libsframe",
-    data = "@trixie//libsframe1/amd64:data",
+    data = "@debian_donors//libsframe1/amd64:data",
     path = "usr/lib/x86_64-linux-gnu/libsframe.so.1.0.0",
 )
 
 deb_file(
     name = "amd64_strip_libz",
-    data = "@trixie//zlib1g/amd64:data",
+    data = "@debian_donors//zlib1g/amd64:data",
     path = "usr/lib/x86_64-linux-gnu/libz.so.1.3.1",
 )
 
 deb_file(
     name = "amd64_strip_libzstd",
-    data = "@trixie//libzstd1/amd64:data",
+    data = "@debian_donors//libzstd1/amd64:data",
     path = "usr/lib/x86_64-linux-gnu/libzstd.so.1.5.7",
 )
 
 deb_file(
     name = "amd64_strip_libgcc_s",
-    data = "@trixie//libgcc-s1/amd64:data",
+    data = "@debian_donors//libgcc-s1/amd64:data",
     path = "usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
 )
 
-# The amd64 loader + libc for the qemu cross-strip sysroot (mediamtx_bin_stripped
-# above). These are exec tools, so they are deliberately amd64-ONLY: the
-# qemu-x86_64 emulator rejects a non-x86-64 ELF loader with "Invalid ELF image
-# for this architecture". Do NOT point them at the arch-selecting alias or add
-# path_arm64 -- the arch-aware :ld_linux / :libc_so above serve the ffmpeg
-# image layers instead.
+# The amd64 loader + libc donor targets (amd64-ONLY by design: these were the
+# qemu cross-strip sysroot files). Do NOT point them at the arch-selecting alias
+# or add path_arm64 -- the arch-aware :ld_linux / :libc_so above serve the
+# ffmpeg image layers instead.
 deb_file(
     name = "strip_ld_linux",
-    data = "@trixie//libc6/amd64:data",
+    data = "@debian_donors//libc6/amd64:data",
     path = "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
     out = "strip-ld-linux-x86-64.so.2",
 )
 
 deb_file(
     name = "strip_libc_so",
-    data = "@trixie//libc6/amd64:data",
+    data = "@debian_donors//libc6/amd64:data",
     path = "usr/lib/x86_64-linux-gnu/libc.so.6",
     out = "strip-libc.so.6",
 )
@@ -521,48 +440,48 @@ sh_test(
 # ffmpeg image (FROM scratch). The binary comes from the pinned, checksummed
 # @ffmpeg_dist artifact (built out-of-band by tools/ffmpeg-dist/publish.sh);
 # the runtime debs below (busybox + nice + the libc6 set + libfdk-aac2t64)
-# come from the @trixie apt snapshot and serve the ffmpeg image only -- the
+# come from the pinned @debian_donors snapshot and serve the ffmpeg image only -- the
 # mediamtx image above is a bare static-Go binary plus the static musl
 # /entrypoint and needs none of them.
 # =============================================================================
 
 deb_file(
     name = "libdl_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libdl.so.2",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libdl.so.2",
 )
 
 deb_file(
     name = "librt_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/librt.so.1",
     path_arm64 = "usr/lib/aarch64-linux-gnu/librt.so.1",
 )
 
 deb_file(
     name = "libnss_dns_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libnss_dns.so.2",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libnss_dns.so.2",
 )
 
 deb_file(
     name = "libnss_files_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libnss_files.so.2",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libnss_files.so.2",
 )
 
 # libfdk-aac2t64 ships libfdk-aac.so.2 as a SYMLINK to libfdk-aac.so.2.0.3, and
-# deb_file (tar -xzf of a single member + cp -p) cannot copy a dangling symlink
-# (the target member is not extracted). Extract the real versioned file here and
-# recreate the soname symlink in :libfdk_aac_soname_link below -- matching the
-# Debian package layout (and the soname symlink the Debian package ships). The
-# versioned filename is identical on both architectures.
+# deb_file copies a single regular file member (not the symlink). Extract the
+# real versioned file here and recreate the soname symlink in
+# :libfdk_aac_soname_link below -- matching the Debian package layout (and the
+# soname symlink the Debian package ships). The versioned filename is identical
+# on both architectures.
 deb_file(
     name = "libfdk_aac_real",
-    data = "@trixie//libfdk-aac2t64:data",
+    data = "@debian_donors//libfdk-aac2t64:data",
     path = "usr/lib/x86_64-linux-gnu/libfdk-aac.so.2.0.3",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libfdk-aac.so.2.0.3",
 )
@@ -647,10 +566,10 @@ pkg_mklink(
 
 # /etc/nsswitch.conf for the ffmpeg image's glibc resolver (the mediamtx
 # image no longer ships glibc and needs no nsswitch).
-genrule(
+write_file(
     name = "nsswitch_conf",
-    outs = ["nsswitch.conf.gen"],
-    cmd = "printf 'hosts: files dns\\n' > $@",
+    content = "hosts: files dns\n",
+    out = "nsswitch.conf.gen",
 )
 
 pkg_files(
@@ -709,13 +628,13 @@ pkg_tar(
 # multiarch dir where the glibc set lands. The amd64 bytes are identical to
 # the old dict literal (same key=value lines, same order, no trailing
 # newline).
-genrule(
+write_file(
     name = "ffmpeg_env",
-    outs = ["ffmpeg.env.txt"],
-    cmd = select({
-        "//tools/bazel:is_amd64_target": "printf 'NVIDIA_VISIBLE_DEVICES=all\\nNVIDIA_DRIVER_CAPABILITIES=compute,utility,video\\nLD_LIBRARY_PATH=/usr/lib64\\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' > $@",
-        "//tools/bazel:is_arm64_target": "printf 'NVIDIA_VISIBLE_DEVICES=all\\nNVIDIA_DRIVER_CAPABILITIES=compute,utility,video\\nLD_LIBRARY_PATH=/lib/aarch64-linux-gnu\\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' > $@",
+    content = select({
+        "//tools/bazel:is_amd64_target": "NVIDIA_VISIBLE_DEVICES=all\nNVIDIA_DRIVER_CAPABILITIES=compute,utility,video\nLD_LIBRARY_PATH=/usr/lib64\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "//tools/bazel:is_arm64_target": "NVIDIA_VISIBLE_DEVICES=all\nNVIDIA_DRIVER_CAPABILITIES=compute,utility,video\nLD_LIBRARY_PATH=/lib/aarch64-linux-gnu\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     }),
+    out = "ffmpeg.env.txt",
 )
 
 oci_image(

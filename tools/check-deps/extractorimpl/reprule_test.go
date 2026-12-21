@@ -12,8 +12,7 @@ import (
 // strip_prefix/url fallbacks), deb_extract
 // (Debian version from the .deb filename), amd64_sysroot (three url+sha pairs in
 // one call), apt.install (a comment-laced package list), s3_http_archive /
-// s3_http_file (self-published, sha-only), and the qemu_x86_64 use_repo_rule
-// call (version from the bzl default).
+// and s3_http_file (self-published, sha-only).
 const repoRuleFixture = `
 tarball_strip_symlinks(
     name = "libwebsockets",
@@ -81,14 +80,7 @@ s3_http_file(
     sha256 = "05a2869d27c59c22aaccbad738a91b08f397a82a066c2d6ade4ed68ac00cc8fd",
 )
 
-qemu_x86_64(name = "qemu_x86_64_patched")
 `
-
-// repoRuleFixtureDefaults supplies the out-of-band qemu bzl default the fixture
-// call needs (the version lives in tools/bazel/qemu_x86_64.bzl, not the call).
-func repoRuleFixtureDefaults() repoRuleDefaults {
-	return repoRuleDefaults{qemuVersion: "11.0.4"}
-}
 
 // TestScanRepoRule proves scanRepoRule generalizes scanCallArgs: balanced
 // parentheses (a nested call inside build_file_content), comments, strings, and
@@ -118,12 +110,6 @@ func TestScanRepoRule(t *testing.T) {
 			ruleName: "http_archive",
 			want:     "",
 		},
-		{
-			name:     "word-boundary guard skips qemu_x86_64.bzl string",
-			content:  `qemu_x86_64 = use_repo_rule("//tools/bazel:qemu_x86_64.bzl", "qemu_x86_64")`,
-			ruleName: "qemu_x86_64",
-			want:     "",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -144,7 +130,7 @@ func TestScanRepoRule(t *testing.T) {
 // TestParseRepoRulesSpecTable drives the whole fixture through the spec table
 // and asserts every rule shape lands with the right name/version/category/role.
 func TestParseRepoRulesSpecTable(t *testing.T) {
-	deps, unknowns := parseModuleBazelWithDefaults([]byte(repoRuleFixture), "MODULE.bazel", repoRuleFixtureDefaults())
+	deps, unknowns := parseModuleBazel([]byte(repoRuleFixture), "MODULE.bazel")
 	if len(unknowns) != 0 {
 		t.Fatalf("unknowns = %v, want none", unknowns)
 	}
@@ -164,7 +150,6 @@ func TestParseRepoRulesSpecTable(t *testing.T) {
 		{common.CategoryBaseImage, "binutils-x86-64-linux-gnu", "", ""},
 		{common.CategoryToolBinary, "ffmpeg_dist", "8.1", common.RoleIntegrity},
 		{common.CategoryRuntime, "openssh_dist", "", common.RoleIntegrity},
-		{common.CategoryToolBinary, "qemu_x86_64_patched", "11.0.4", ""},
 	}
 	for _, tc := range cases {
 		got := findDepVersion(t, deps, tc.category, tc.name, tc.version)
@@ -185,7 +170,7 @@ func TestParseRepoRulesSpecTable(t *testing.T) {
 // versionless base-image dependency per package, in declaration order, with the
 // comment-laced list skipped correctly.
 func TestParseRepoRulesAptInstallPackages(t *testing.T) {
-	deps, unknowns := parseRepoRules(repoRuleFixture, "MODULE.bazel", repoRuleFixtureDefaults())
+	deps, unknowns := parseRepoRules(repoRuleFixture, "MODULE.bazel")
 	if len(unknowns) != 0 {
 		t.Fatalf("unknowns = %v, want none", unknowns)
 	}
@@ -219,7 +204,7 @@ func aptPackageNames(deps []common.Dependency) []string {
 // emitted as an integrity pin, and that a sha-only pin (no version) is not a
 // failure.
 func TestParseRepoRulesS3RoleIntegrity(t *testing.T) {
-	deps, unknowns := parseRepoRules(repoRuleFixture, "MODULE.bazel", repoRuleFixtureDefaults())
+	deps, unknowns := parseRepoRules(repoRuleFixture, "MODULE.bazel")
 	if len(unknowns) != 0 {
 		t.Fatalf("unknowns = %v, want none", unknowns)
 	}
@@ -247,7 +232,7 @@ tarball_strip_symlinks(
     build_file_content = "exports_files([\"x\"])",
 )
 `
-	_, unknowns := parseRepoRules(module, "MODULE.bazel", repoRuleDefaults{})
+	_, unknowns := parseRepoRules(module, "MODULE.bazel")
 	if len(unknowns) != 1 {
 		t.Fatalf("unknowns = %v, want exactly one fail-closed unknown", unknowns)
 	}
@@ -266,7 +251,7 @@ deb_extract(
     url = "https://snapshot.debian.org/archive/debian/20261005T000000Z/pool/main/p/protobuf/weird-package_arm64.deb",
 )
 `
-	deps, unknowns := parseRepoRules(module, "MODULE.bazel", repoRuleDefaults{})
+	deps, unknowns := parseRepoRules(module, "MODULE.bazel")
 	if len(unknowns) != 0 {
 		t.Fatalf("unknowns = %v, want none (sha present)", unknowns)
 	}

@@ -40,7 +40,7 @@ const (
 
 	// valuesTrackedTotal is the fixture's tracked_now total; a non-vacuous run
 	// must verify exactly this many rows.
-	valuesTrackedTotal = 115
+	valuesTrackedTotal = 112
 )
 
 // TestExtractionValuesMatchFixture is the GREEN value oracle: it runs the live

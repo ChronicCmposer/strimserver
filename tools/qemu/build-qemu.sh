@@ -23,8 +23,8 @@
 #
 # Pins (env-overridable):
 #   QEMU_VERSION       8.2.2 (ffmpeg-dist's pin; openssh-dist overrides to
-#                      9.2.4; 11.0.2 and 11.0.4 also supported -- the
-#                      qemu_x86_64 repo-rule's cross-strip default is 11.0.4)
+#                      9.2.4; 11.0.2 and 11.0.4 also supported for
+#                      out-of-band consumers)
 #   QEMU_SOURCE_SHA256 verified per pin (see the case below; env-overridable)
 #   QEMU_SOURCE_URL    https://download.qemu.org/qemu-${QEMU_VERSION}.tar.xz
 #   QEMU_PATCH_DIR     per QEMU_VERSION: 8.2.2 -> qemu-patches-8.2.2 (v8.1

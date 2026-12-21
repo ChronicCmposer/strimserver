@@ -20,8 +20,8 @@ configs set:
   --linkopt=-Wl,--build-id=none
 
 Without the transition, the C controller would resolve the DEFAULT
-clang/glibc toolchain (registered before zig) and link a dynamic glibc
-binary -- the very thing the FROM-scratch, no-donor image forbids.
+zig glibc toolchain and link a dynamic glibc binary -- the very thing the
+FROM-scratch, no-donor image forbids.
 
 Binary-size reduction (same flags as the .bazelrc configs): the zig
 toolchain's fastbuild mode passes no -O flag (i.e. -O0), which made the

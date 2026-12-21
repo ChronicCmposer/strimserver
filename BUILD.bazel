@@ -5,6 +5,7 @@ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//tools/bazel:c_controller_transition.bzl", "c_controller_transition")
 load("//tools/bazel:platform_transition.bzl", "arch_transition", "glibc_arch_transition")
+load("//tools/bazel:hermetic_actions.bzl", "check_env_file", "copy_file", "sha256_file")
 
 # --- Offline fallback segment --------------------------------------------
 # The fallback clip is fetched by default through MODULE.bazel's
@@ -19,38 +20,10 @@ load("//tools/bazel:platform_transition.bzl", "arch_transition", "glibc_arch_tra
 # matching the Makefile exactly (verified: `package`'s recipe calls
 # check-no-twitch-key explicitly; `publish-*` depends only on the unchecked
 # tars, which never invoked the check itself).
-genrule(
+check_env_file(
     name = "check_no_twitch_key",
-    srcs = ["//core:strimserver.env"],
-    outs = ["check_no_twitch_key.ok"],
-    cmd = """
-key="$$(set -a; . $(location //core:strimserver.env); set +a; printf '%s' "$$TWITCH_STREAM_KEY")"
-if [ -n "$$key" ]; then
-  echo "ERROR: TWITCH_STREAM_KEY is set in core/strimserver.env." >&2
-  echo "Redistributable bundles must ship an EMPTY key (injected at deploy time)." >&2
-  echo "Empty it for :strimserver_deployment_tar_go_amd64 / :release, or use" >&2
-  echo ":publish_strimserver for a private, single-tenant build that bakes your own key." >&2
-  exit 1
-fi
-ddns_enabled="$$(set -a; . $(location //core:strimserver.env); set +a; printf '%s' "$$ENABLE_DDNS")"
-if [ "$$ddns_enabled" = "true" ]; then
-  echo "ERROR: ENABLE_DDNS is 'true' in core/strimserver.env." >&2
-  echo "Redistributable bundles must ship DDNS disabled (box reachable by IP only)." >&2
-  echo "Set ENABLE_DDNS=false for :strimserver_deployment_tar_go_amd64 / :release, or use" >&2
-  echo ":publish_strimserver for a private, single-tenant build that bakes your own domain." >&2
-  exit 1
-fi
-ddns_domain="$$(set -a; . $(location //core:strimserver.env); set +a; printf '%s' "$$DDNS_DOMAIN")"
-if [ -n "$$ddns_domain" ]; then
-  echo "ERROR: DDNS_DOMAIN is set in core/strimserver.env." >&2
-  echo "Redistributable bundles must ship an EMPTY domain (the real domain is an" >&2
-  echo "operator secret injected at deploy time)." >&2
-  echo "Empty it for :strimserver_deployment_tar_go_amd64 / :release, or use" >&2
-  echo ":publish_strimserver for a private, single-tenant build that bakes your own domain." >&2
-  exit 1
-fi
-touch $@
-""",
+    src = "//core:strimserver.env",
+    out = "check_no_twitch_key.ok",
 )
 
 # --- Bundle ----------------------------------------------------------------
@@ -335,7 +308,7 @@ pkg_files(
 # and the arm64 bundle to //tools/bazel:linux_arm64. The C bundles go through
 # //:c_controller_transition. The C graph is `manual`-tagged: it pulls the C
 # controller into the graph, and a plain `bazel build //...` (default
-# clang/glibc toolchain) must never build it.
+# zig glibc toolchain) must never build it.
 
 pkg_tar(
     name = "_strimserver_deployment_go_tar_unchecked",
@@ -372,22 +345,18 @@ arch_transition(
     out = "strimserver-deployment-go-amd64.unchecked.tar",
 )
 
-genrule(
+copy_file(
     name = "strimserver_deployment_tar_go_amd64",
-    srcs = [
-        ":deployment_go_amd64_transition",
-        ":check_no_twitch_key",
-    ],
-    outs = ["strimserver-deployment-go-amd64.tar"],
-    cmd = "cp $(location :deployment_go_amd64_transition) $@",
+    src = ":deployment_go_amd64_transition",
+    deps = [":check_no_twitch_key"],
+    out = "strimserver-deployment-go-amd64.tar",
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_go_amd64",
-    srcs = [":strimserver_deployment_tar_go_amd64"],
-    outs = ["strimserver-deployment-go-amd64.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-go-amd64.tar\\n' " +
-          "\"$$(sha256sum $(location :strimserver_deployment_tar_go_amd64) | cut -d' ' -f1)\" > $@",
+    src = ":strimserver_deployment_tar_go_amd64",
+    display_name = "strimserver-deployment-go-amd64.tar",
+    out = "strimserver-deployment-go-amd64.tar.sha256",
 )
 
 # --- Go arm64 bundle (the same graph rebuilt under //tools/bazel:linux_arm64)
@@ -405,22 +374,18 @@ arch_transition(
     out = "strimserver-deployment-go-arm64.unchecked.tar",
 )
 
-genrule(
+copy_file(
     name = "strimserver_deployment_tar_go_arm64",
-    srcs = [
-        ":deployment_go_arm64_transition",
-        ":check_no_twitch_key",
-    ],
-    outs = ["strimserver-deployment-go-arm64.tar"],
-    cmd = "cp $(location :deployment_go_arm64_transition) $@",
+    src = ":deployment_go_arm64_transition",
+    deps = [":check_no_twitch_key"],
+    out = "strimserver-deployment-go-arm64.tar",
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_go_arm64",
-    srcs = [":strimserver_deployment_tar_go_arm64"],
-    outs = ["strimserver-deployment-go-arm64.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-go-arm64.tar\\n' " +
-          "\"$$(sha256sum $(location :strimserver_deployment_tar_go_arm64) | cut -d' ' -f1)\" > $@",
+    src = ":strimserver_deployment_tar_go_arm64",
+    display_name = "strimserver-deployment-go-arm64.tar",
+    out = "strimserver-deployment-go-arm64.tar.sha256",
 )
 
 # --- C amd64 + arm64 bundles ------------------------------------------------
@@ -464,43 +429,35 @@ c_controller_transition(
     tags = ["manual"],
 )
 
-genrule(
+copy_file(
     name = "strimserver_deployment_tar_c_amd64",
-    srcs = [
-        ":deployment_c_amd64_transition",
-        ":check_no_twitch_key",
-    ],
-    outs = ["strimserver-deployment-c-amd64.tar"],
-    cmd = "cp $(location :deployment_c_amd64_transition) $@",
+    src = ":deployment_c_amd64_transition",
+    deps = [":check_no_twitch_key"],
+    out = "strimserver-deployment-c-amd64.tar",
     tags = ["manual"],
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_c_amd64",
-    srcs = [":strimserver_deployment_tar_c_amd64"],
-    outs = ["strimserver-deployment-c-amd64.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-c-amd64.tar\\n' " +
-          "\"$$(sha256sum $(location :strimserver_deployment_tar_c_amd64) | cut -d' ' -f1)\" > $@",
+    src = ":strimserver_deployment_tar_c_amd64",
+    display_name = "strimserver-deployment-c-amd64.tar",
+    out = "strimserver-deployment-c-amd64.tar.sha256",
     tags = ["manual"],
 )
 
-genrule(
+copy_file(
     name = "strimserver_deployment_tar_c_arm64",
-    srcs = [
-        ":deployment_c_arm64_transition",
-        ":check_no_twitch_key",
-    ],
-    outs = ["strimserver-deployment-c-arm64.tar"],
-    cmd = "cp $(location :deployment_c_arm64_transition) $@",
+    src = ":deployment_c_arm64_transition",
+    deps = [":check_no_twitch_key"],
+    out = "strimserver-deployment-c-arm64.tar",
     tags = ["manual"],
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_c_arm64",
-    srcs = [":strimserver_deployment_tar_c_arm64"],
-    outs = ["strimserver-deployment-c-arm64.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-c-arm64.tar\\n' " +
-          "\"$$(sha256sum $(location :strimserver_deployment_tar_c_arm64) | cut -d' ' -f1)\" > $@",
+    src = ":strimserver_deployment_tar_c_arm64",
+    display_name = "strimserver-deployment-c-arm64.tar",
+    out = "strimserver-deployment-c-arm64.tar.sha256",
     tags = ["manual"],
 )
 
@@ -542,40 +499,32 @@ glibc_arch_transition(
     out = "strimserver-deployment-rust-arm64.unchecked.tar",
 )
 
-genrule(
+copy_file(
     name = "strimserver_deployment_tar_rust_amd64",
-    srcs = [
-        ":deployment_rust_amd64_transition",
-        ":check_no_twitch_key",
-    ],
-    outs = ["strimserver-deployment-rust-amd64.tar"],
-    cmd = "cp $(location :deployment_rust_amd64_transition) $@",
+    src = ":deployment_rust_amd64_transition",
+    deps = [":check_no_twitch_key"],
+    out = "strimserver-deployment-rust-amd64.tar",
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_rust_amd64",
-    srcs = [":strimserver_deployment_tar_rust_amd64"],
-    outs = ["strimserver-deployment-rust-amd64.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-rust-amd64.tar\\n' " +
-          "\"$$(sha256sum $(location :strimserver_deployment_tar_rust_amd64) | cut -d' ' -f1)\" > $@",
+    src = ":strimserver_deployment_tar_rust_amd64",
+    display_name = "strimserver-deployment-rust-amd64.tar",
+    out = "strimserver-deployment-rust-amd64.tar.sha256",
 )
 
-genrule(
+copy_file(
     name = "strimserver_deployment_tar_rust_arm64",
-    srcs = [
-        ":deployment_rust_arm64_transition",
-        ":check_no_twitch_key",
-    ],
-    outs = ["strimserver-deployment-rust-arm64.tar"],
-    cmd = "cp $(location :deployment_rust_arm64_transition) $@",
+    src = ":deployment_rust_arm64_transition",
+    deps = [":check_no_twitch_key"],
+    out = "strimserver-deployment-rust-arm64.tar",
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_rust_arm64",
-    srcs = [":strimserver_deployment_tar_rust_arm64"],
-    outs = ["strimserver-deployment-rust-arm64.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-rust-arm64.tar\\n' " +
-          "\"$$(sha256sum $(location :strimserver_deployment_tar_rust_arm64) | cut -d' ' -f1)\" > $@",
+    src = ":strimserver_deployment_tar_rust_arm64",
+    display_name = "strimserver-deployment-rust-arm64.tar",
+    out = "strimserver-deployment-rust-arm64.tar.sha256",
 )
 
 # --- CLI static musl deployment tars ---------------------------------------
@@ -602,61 +551,51 @@ c_controller_transition(
     tags = ["manual"],
 )
 
-genrule(
+copy_file(
     name = "strimserver_deployment_tar_cli_amd64",
-    srcs = [
-        ":deployment_cli_amd64_transition",
-        ":check_no_twitch_key",
-    ],
-    outs = ["strimserver-deployment-cli-amd64.tar"],
-    cmd = "cp $(location :deployment_cli_amd64_transition) $@",
+    src = ":deployment_cli_amd64_transition",
+    deps = [":check_no_twitch_key"],
+    out = "strimserver-deployment-cli-amd64.tar",
     tags = ["manual"],
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_cli_amd64",
-    srcs = [":strimserver_deployment_tar_cli_amd64"],
-    outs = ["strimserver-deployment-cli-amd64.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-cli-amd64.tar\\n' " +
-          "\"$$(sha256sum $(location :strimserver_deployment_tar_cli_amd64) | cut -d' ' -f1)\" > $@",
+    src = ":strimserver_deployment_tar_cli_amd64",
+    display_name = "strimserver-deployment-cli-amd64.tar",
+    out = "strimserver-deployment-cli-amd64.tar.sha256",
     tags = ["manual"],
 )
 
-genrule(
+copy_file(
     name = "strimserver_deployment_tar_cli_arm64",
-    srcs = [
-        ":deployment_cli_arm64_transition",
-        ":check_no_twitch_key",
-    ],
-    outs = ["strimserver-deployment-cli-arm64.tar"],
-    cmd = "cp $(location :deployment_cli_arm64_transition) $@",
+    src = ":deployment_cli_arm64_transition",
+    deps = [":check_no_twitch_key"],
+    out = "strimserver-deployment-cli-arm64.tar",
     tags = ["manual"],
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_cli_arm64",
-    srcs = [":strimserver_deployment_tar_cli_arm64"],
-    outs = ["strimserver-deployment-cli-arm64.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-cli-arm64.tar\\n' " +
-          "\"$$(sha256sum $(location :strimserver_deployment_tar_cli_arm64) | cut -d' ' -f1)\" > $@",
+    src = ":strimserver_deployment_tar_cli_arm64",
+    display_name = "strimserver-deployment-cli-arm64.tar",
+    out = "strimserver-deployment-cli-arm64.tar.sha256",
     tags = ["manual"],
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_cli_amd64_unchecked",
-    srcs = [":deployment_cli_amd64_transition"],
-    outs = ["strimserver-deployment-cli-amd64.unchecked.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-cli-amd64.tar\\n' " +
-          "\"$$(sha256sum $(location :deployment_cli_amd64_transition) | cut -d' ' -f1)\" > $@",
+    src = ":deployment_cli_amd64_transition",
+    display_name = "strimserver-deployment-cli-amd64.tar",
+    out = "strimserver-deployment-cli-amd64.unchecked.tar.sha256",
     tags = ["manual"],
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_cli_arm64_unchecked",
-    srcs = [":deployment_cli_arm64_transition"],
-    outs = ["strimserver-deployment-cli-arm64.unchecked.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-cli-arm64.tar\\n' " +
-          "\"$$(sha256sum $(location :deployment_cli_arm64_transition) | cut -d' ' -f1)\" > $@",
+    src = ":deployment_cli_arm64_transition",
+    display_name = "strimserver-deployment-cli-arm64.tar",
+    out = "strimserver-deployment-cli-arm64.unchecked.tar.sha256",
     tags = ["manual"],
 )
 
@@ -665,54 +604,48 @@ genrule(
 # same tars as :package*/:release -- the gated genrules are byte-copies -- so
 # the publish data hashes the unchecked tars directly; the .sha256 contents
 # still name the published basenames.
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_go_amd64_unchecked",
-    srcs = [":deployment_go_amd64_transition"],
-    outs = ["strimserver-deployment-go-amd64.unchecked.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-go-amd64.tar\\n' " +
-          "\"$$(sha256sum $(location :deployment_go_amd64_transition) | cut -d' ' -f1)\" > $@",
+    src = ":deployment_go_amd64_transition",
+    display_name = "strimserver-deployment-go-amd64.tar",
+    out = "strimserver-deployment-go-amd64.unchecked.tar.sha256",
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_go_arm64_unchecked",
-    srcs = [":deployment_go_arm64_transition"],
-    outs = ["strimserver-deployment-go-arm64.unchecked.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-go-arm64.tar\\n' " +
-          "\"$$(sha256sum $(location :deployment_go_arm64_transition) | cut -d' ' -f1)\" > $@",
+    src = ":deployment_go_arm64_transition",
+    display_name = "strimserver-deployment-go-arm64.tar",
+    out = "strimserver-deployment-go-arm64.unchecked.tar.sha256",
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_c_amd64_unchecked",
-    srcs = [":deployment_c_amd64_transition"],
-    outs = ["strimserver-deployment-c-amd64.unchecked.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-c-amd64.tar\\n' " +
-          "\"$$(sha256sum $(location :deployment_c_amd64_transition) | cut -d' ' -f1)\" > $@",
+    src = ":deployment_c_amd64_transition",
+    display_name = "strimserver-deployment-c-amd64.tar",
+    out = "strimserver-deployment-c-amd64.unchecked.tar.sha256",
     tags = ["manual"],
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_c_arm64_unchecked",
-    srcs = [":deployment_c_arm64_transition"],
-    outs = ["strimserver-deployment-c-arm64.unchecked.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-c-arm64.tar\\n' " +
-          "\"$$(sha256sum $(location :deployment_c_arm64_transition) | cut -d' ' -f1)\" > $@",
+    src = ":deployment_c_arm64_transition",
+    display_name = "strimserver-deployment-c-arm64.tar",
+    out = "strimserver-deployment-c-arm64.unchecked.tar.sha256",
     tags = ["manual"],
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_rust_amd64_unchecked",
-    srcs = [":deployment_rust_amd64_transition"],
-    outs = ["strimserver-deployment-rust-amd64.unchecked.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-rust-amd64.tar\\n' " +
-          "\"$$(sha256sum $(location :deployment_rust_amd64_transition) | cut -d' ' -f1)\" > $@",
+    src = ":deployment_rust_amd64_transition",
+    display_name = "strimserver-deployment-rust-amd64.tar",
+    out = "strimserver-deployment-rust-amd64.unchecked.tar.sha256",
 )
 
-genrule(
+sha256_file(
     name = "strimserver_deployment_sha256_rust_arm64_unchecked",
-    srcs = [":deployment_rust_arm64_transition"],
-    outs = ["strimserver-deployment-rust-arm64.unchecked.tar.sha256"],
-    cmd = "printf '%s  strimserver-deployment-rust-arm64.tar\\n' " +
-          "\"$$(sha256sum $(location :deployment_rust_arm64_transition) | cut -d' ' -f1)\" > $@",
+    src = ":deployment_rust_arm64_transition",
+    display_name = "strimserver-deployment-rust-arm64.tar",
+    out = "strimserver-deployment-rust-arm64.unchecked.tar.sha256",
 )
 
 # `bazel build //:package` replaces `make package` (the Makefile's default

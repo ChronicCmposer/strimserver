@@ -1,0 +1,187 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load(":sources.bzl", "QEMU_SOURCES")
+
+package(default_visibility = ["//visibility:public"])
+
+_COMPAT = ["@llvm//constraints/libc:gnu.2.41"]
+
+_COPTS = [
+    "-std=gnu11",
+    "-UNDEBUG",
+    "-D_GNU_SOURCE",
+    "-D_FILE_OFFSET_BITS=64",
+    "-D_LARGEFILE_SOURCE",
+    "-fno-strict-aliasing",
+    "-fno-common",
+    "-fwrapv",
+    "-ftrivial-auto-var-init=zero",
+    "-fzero-call-used-regs=used-gpr",
+    "-fstack-protector-strong",
+    "-pthread",
+]
+
+_SOURCE_HDRS = glob([
+    "**/*.h",
+    "**/*.inc",
+    "common-user/**/*.inc.S",
+    "linux-headers/**",
+], exclude = [
+    "docs/**",
+    "pc-bios/**",
+    "roms/**",
+    "subprojects/**",
+    "tests/**",
+    "config-host.h",
+    "config-poison.h",
+    "qemu-version.h",
+    "x86_64-linux-user-config-target.h",
+    "syscall_64_nr.h",
+    "decode-insns.c.inc",
+    "vdso.c.inc",
+    "qapi/qapi-*.h",
+    "trace/trace-*.h",
+    "ui/shader/texture-blit-*.h",
+], allow_empty = True)
+
+_GEN_HDRS = [
+    "config-host.h",
+    "config-poison.h",
+    "qemu-version.h",
+    "x86_64-linux-user-config-target.h",
+    "syscall_64_nr.h",
+    "decode-insns.c.inc",
+    "qemu-options.def",
+    "vdso.c.inc",
+] + glob([
+    "qapi/qapi-*.h",
+    "trace/trace-*.h",
+    "ui/shader/texture-blit-*.h",
+], allow_empty = True)
+
+_BASE_INCLUDES = [
+    ".",
+    "include",
+    "host/include/aarch64",
+    "host/include/generic",
+    "tcg/aarch64",
+    "linux-headers",
+    "qapi",
+    "trace",
+    "ui/shader",
+]
+
+_USER_INCLUDES = _BASE_INCLUDES + [
+    "common-user/host/aarch64",
+    "linux-user/include",
+    "linux-user/include/host/aarch64",
+]
+
+_TARGET_INCLUDES = _USER_INCLUDES + [
+    "linux-user",
+    "linux-user/x86_64",
+    "target/i386",
+]
+
+cc_library(
+    name = "qemu_headers",
+    hdrs = _SOURCE_HDRS + _GEN_HDRS,
+    textual_hdrs = [
+        "linux-user/i386/cpu_loop.c",
+        "linux-user/i386/signal.c",
+        "linux-user/strace.list",
+    ],
+    includes = _BASE_INCLUDES,
+    target_compatible_with = _COMPAT,
+    deps = [
+        "@//third_party/glib:glib",
+        "@//tools/bazel:arm64_sysroot",
+    ],
+)
+
+cc_library(
+    name = "common",
+    srcs = QEMU_SOURCES["common"],
+    copts = _COPTS,
+    alwayslink = True,
+    target_compatible_with = _COMPAT,
+    deps = [":qemu_headers"],
+)
+
+cc_library(
+    name = "event_loop",
+    srcs = QEMU_SOURCES["event_loop"],
+    copts = _COPTS,
+    alwayslink = True,
+    target_compatible_with = _COMPAT,
+    deps = [":qemu_headers"],
+)
+
+cc_library(
+    name = "hwcore",
+    srcs = QEMU_SOURCES["hwcore"],
+    copts = _COPTS,
+    alwayslink = True,
+    target_compatible_with = _COMPAT,
+    deps = [":qemu_headers"],
+)
+
+cc_library(
+    name = "qemuutil",
+    srcs = QEMU_SOURCES["qemuutil"],
+    copts = _COPTS,
+    target_compatible_with = _COMPAT,
+    deps = [":qemu_headers"],
+)
+
+cc_library(
+    name = "qom",
+    srcs = QEMU_SOURCES["qom"],
+    copts = _COPTS,
+    alwayslink = True,
+    target_compatible_with = _COMPAT,
+    deps = [":qemu_headers"],
+)
+
+cc_library(
+    name = "user",
+    srcs = QEMU_SOURCES["user"],
+    copts = _COPTS + [
+        "-DCONFIG_USER_ONLY",
+        "-DCOMPILING_SYSTEM_VS_USER",
+    ],
+    includes = _USER_INCLUDES,
+    alwayslink = True,
+    target_compatible_with = _COMPAT,
+    deps = [":qemu_headers"],
+)
+
+cc_library(
+    name = "target",
+    srcs = QEMU_SOURCES["target"],
+    copts = _COPTS + [
+        "-DCOMPILING_PER_TARGET",
+        "-DCONFIG_TARGET=\\\"x86_64-linux-user-config-target.h\\\"",
+    ],
+    includes = _TARGET_INCLUDES,
+    alwayslink = True,
+    target_compatible_with = _COMPAT,
+    deps = [":qemu_headers"],
+)
+
+cc_binary(
+    name = "qemu-x86-64",
+    linkopts = ["-static"],
+    linkstatic = True,
+    target_compatible_with = _COMPAT,
+    deps = [
+        ":common",
+        ":event_loop",
+        ":hwcore",
+        ":qemuutil",
+        ":qom",
+        ":target",
+        ":user",
+        "@//third_party/glib:glib",
+        "@//tools/bazel:arm64_sysroot",
+    ],
+)

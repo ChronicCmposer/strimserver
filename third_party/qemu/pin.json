@@ -1,0 +1,8 @@
+{
+  "name": "qemu",
+  "version": "11.0.4",
+  "upstream": "https://download.qemu.org/qemu-11.0.4.tar.xz",
+  "sha256": "b099a10abe4a98ac1a53a4f52cb2367651ad9fcd1c0531beb14921f1524ca9ae",
+  "strip_prefix": "qemu-11.0.4",
+  "owner_repo": "qemu/qemu"
+}

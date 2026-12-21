@@ -7,6 +7,7 @@ load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//rules:build_info.bzl", "build_info")
+load("//tools/bazel:hermetic_actions.bzl", "sha256_file")
 
 exports_files([
     ".nvmrc",
@@ -171,12 +172,11 @@ pkg_zip(
     visibility = ["//visibility:public"],
 )
 
-genrule(
+sha256_file(
     name = "streamdeck_plugin_bundle_sha256",
-    srcs = [":streamdeck_plugin_bundle"],
-    outs = ["com.chroniccmposer.strimserver.sdPlugin.zip.sha256"],
-    cmd = "printf '%s  com.chroniccmposer.strimserver.sdPlugin.zip\\n' " +
-          "\"$$(sha256sum $(location :streamdeck_plugin_bundle) | cut -d' ' -f1)\" > $@",
+    src = ":streamdeck_plugin_bundle",
+    display_name = "com.chroniccmposer.strimserver.sdPlugin.zip",
+    out = "com.chroniccmposer.strimserver.sdPlugin.zip.sha256",
     visibility = ["//visibility:public"],
 )
 
@@ -197,12 +197,11 @@ pkg_tar(
     visibility = ["//visibility:public"],
 )
 
-genrule(
+sha256_file(
     name = "streamdeck_plugin_tar_gz_sha256",
-    srcs = [":streamdeck_plugin_tar_gz"],
-    outs = ["com.chroniccmposer.strimserver.sdPlugin.tar.gz.sha256"],
-    cmd = "printf '%s  com.chroniccmposer.strimserver.sdPlugin.tar.gz\\n' " +
-          "\"$$(sha256sum $(location :streamdeck_plugin_tar_gz) | cut -d' ' -f1)\" > $@",
+    src = ":streamdeck_plugin_tar_gz",
+    display_name = "com.chroniccmposer.strimserver.sdPlugin.tar.gz",
+    out = "com.chroniccmposer.strimserver.sdPlugin.tar.gz.sha256",
     visibility = ["//visibility:public"],
 )
 

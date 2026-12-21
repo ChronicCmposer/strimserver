@@ -299,13 +299,13 @@ controller split at runtime: every bundle carries the same
 `strimserver:latest` image, and the `{go,c}-{amd64,arm64}` bundle names are
 retained only for migration.
 
-The bundle build path is per-architecture. The **amd64** release bundles build
-under the hermetic zig-musl `--config=amd64` transition
-(`c_controller_transition`), because the clang/glibc `amd64_sysroot` path
-cannot compile libav's atomics; the **arm64** bundles build on the host-native
-glibc `//tools/bazel:linux_arm64` platform (`arch_transition`). No arm64 glibc
-C/C++ cross toolchain is registered, so cross-building arm64 bundles on an
-amd64 host is not proven; build that direction on an arm64 host.
+The bundle build path is per-architecture. The Go bundles force their target
+architecture with `arch_transition` (`//tools/bazel:linux_amd64` /
+`//tools/bazel:linux_arm64`), the C bundles use the hermetic zig-musl
+`c_controller_transition`, and the Rust v2 bundles use the zig-glibc
+`glibc_arch_transition`; the deployment bundle C/C++ targets use the
+registered hermetic zig toolchains, while the static aarch64 QEMU/GLib path
+uses the separate hermetic LLVM toolchain documented in `README.md`.
 
 The deployment matrix publishes **six bundles under fully-explicit names —
 `strimserver-deployment-{rust,go,c}-{amd64,arm64}.tar`** (all with `.sha256`) —
@@ -337,6 +337,11 @@ bazel build //:package   # equivalent: //:package_rust
 ```
 
 `bazel build //:package` (amd64) / `//:package_arm64` (arm64) build one bundle.
+No host compiler, `pkg-config`, `meson`, `ninja`, `curl`, `tar`, or `patch` is
+required: the in-repo QEMU/GLib inputs are pinned under `third_party/qemu` and
+`third_party/glib` and built with the hermetic LLVM toolchain
+(`--config=hermetic_llvm`), and the mediamtx binary is stripped with the pinned
+`@llvm` `llvm-strip`.
 The amd64 bundle goes through the hermetic zig-musl `--config=amd64` transition
 (`tools/bazel/c_controller_transition.bzl`); the arm64 bundle runs the same
 unchecked tar under `//tools/bazel:linux_arm64` via the native glibc platform

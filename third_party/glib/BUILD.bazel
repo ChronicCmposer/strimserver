@@ -1,0 +1,63 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_go//go:def.bzl", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "NOTICE",
+    "README.md",
+    "glib.bzl",
+    "pin.json",
+])
+
+alias(
+    name = "glib",
+    actual = "@glib_arm64//:glib",
+)
+
+alias(
+    name = "glib_headers",
+    actual = "@glib_arm64//:glib_headers",
+)
+
+alias(
+    name = "pcre2_8",
+    actual = "@glib_arm64//:pcre2_8",
+)
+
+alias(
+    name = "sysprof_capture_4",
+    actual = "@glib_arm64//:sysprof_capture_4",
+)
+
+alias(
+    name = "static_archives",
+    actual = "@glib_arm64//:static_archives",
+)
+
+alias(
+    name = "licenses",
+    actual = "@glib_arm64//:licenses",
+)
+
+_HERMETIC_LLVM = ["@llvm//constraints/libc:gnu.2.41"]
+
+cc_binary(
+    name = "glib_smoke",
+    srcs = ["glib_smoke.c"],
+    linkopts = ["-static"],
+    linkstatic = True,
+    target_compatible_with = _HERMETIC_LLVM,
+    deps = [
+        ":glib",
+        "//tools/bazel:arm64_sysroot",
+    ],
+)
+
+go_test(
+    name = "glib_smoke_test",
+    srcs = ["glib_smoke_test.go"],
+    data = [":glib_smoke"],
+    env = {"GLIB_SMOKE_BINARY": "$(location :glib_smoke)"},
+    target_compatible_with = _HERMETIC_LLVM,
+)

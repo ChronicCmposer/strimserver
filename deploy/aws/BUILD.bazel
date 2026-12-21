@@ -32,7 +32,7 @@ exports_files(
 #
 # Toolchain: @stackctl's own MODULE.bazel registers @zig_sdk's musl toolchains,
 # but bzlmod ignores toolchain registration outside the root module, so a plain
-# dependency build would use the host compiler (e.g. /usr/bin/gcc). These
+# dependency build would use the host compiler. These
 # transitioned targets rebuild the binary for //tools/bazel:linux_<arch>_musl,
 # selecting the same hermetic zig musl toolchain upstream registers. The arch
 # is chosen from the target platform (the host, for a plain `bazel run`).

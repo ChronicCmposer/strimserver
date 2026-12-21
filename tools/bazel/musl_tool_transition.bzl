@@ -2,8 +2,8 @@
 
 stackctl's own MODULE.bazel registers @zig_sdk's musl C toolchains, but bzlmod
 only honors `register_toolchains` in the ROOT module. Built as a dependency of
-this repo, @stackctl would therefore fall back to the host C++ toolchain
-(e.g. /usr/bin/gcc). This transition forces the dependency's binary onto
+this repo, @stackctl would therefore fall back to the host C++ toolchain.
+This transition forces the dependency's binary onto
 //tools/bazel:linux_<arch>_musl, which selects the same
 @zig_sdk//libc_aware/toolchain:linux_<arch>_musl that upstream registers, so
 the tool is compiled hermetically instead of with the host compiler.

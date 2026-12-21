@@ -93,8 +93,8 @@ var pins = []pin{
 	},
 	{
 		name:    "debian-snapshot",
-		file:    "MODULE.bazel",
-		needles: []string{`uris = ["https://snapshot.debian.org/archive/debian/20261104T000000Z"]`},
+		file:    "third_party/debian/pin.json",
+		needles: []string{`"snapshot": "20261104T000000Z"`},
 	},
 	{
 		// D3: the @ffmpeg_dist artifact and the runtime debs converge on one

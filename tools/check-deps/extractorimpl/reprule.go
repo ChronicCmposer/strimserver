@@ -1,8 +1,6 @@
 package extractorimpl
 
 import (
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -177,18 +175,11 @@ type repoRuleArtifact struct {
 	shaAttr     string
 }
 
-// repoRuleDefaults carries out-of-band version defaults that are not present in
-// the MODULE.bazel call itself: qemu_x86_64's version is the qemu_version attr
-// default in tools/bazel/qemu_x86_64.bzl, not an argument of the call.
-type repoRuleDefaults struct {
-	qemuVersion string
-}
-
 // repoRuleSpec declares how one Bazel repo rule's calls become dependencies.
 // The declarative fields cover the common single-artifact shape; artifacts,
-// packageListAttr, and versionDefault cover the multi-artifact, package-list,
-// and external-default shapes. A call that yields neither a version nor a
-// sha256 is fail-closed (an ExtractionUnknown) unless versionless is set.
+// and packageListAttr cover the multi-artifact and package-list shapes. A call
+// that yields neither a version nor a sha256 is fail-closed (an
+// ExtractionUnknown) unless versionless is set.
 type repoRuleSpec struct {
 	ruleName string
 	category string
@@ -201,8 +192,6 @@ type repoRuleSpec struct {
 	// priority order; versionRe extracts the token from each value.
 	versionAttrs []string
 	versionRe    *regexp.Regexp
-	// versionDefault, when set, supplies the version out-of-band (qemu).
-	versionDefault func(repoRuleDefaults) string
 	// shaAttr is the attribute holding the integrity sha256 (usually "sha256").
 	shaAttr string
 	// sourceAttr names the attribute holding the source location; fixedSource
@@ -231,14 +220,7 @@ var (
 	// debVersionRe extracts the Debian version between the package-name and
 	// architecture fields of a .deb filename, e.g. .../libprotobuf-dev_3.21.12-11+deb13u1_arm64.deb.
 	debVersionRe = regexp.MustCompile(`_([^_/]+)_[^_/]+\.deb`)
-	// qemuRepoRuleVersionRe extracts the qemu_version attr default from
-	// tools/bazel/qemu_x86_64.bzl.
-	qemuRepoRuleVersionRe = regexp.MustCompile(`"qemu_version":\s*attr\.string\(\s*default\s*=\s*"([^"]+)"`)
 )
-
-// qemuRepoRuleBzlPath is the repo-relative file declaring the qemu_x86_64
-// repo-rule's version default.
-const qemuRepoRuleBzlPath = "tools/bazel/qemu_x86_64.bzl"
 
 // repoRuleSpecs is the declarative dispatch table for the MODULE.bazel repo
 // rules that carry a pin. Order is the emission order of parseRepoRules.
@@ -304,25 +286,17 @@ var repoRuleSpecs = []repoRuleSpec{
 		sourceAttr:   "s3_key",
 		note:         "self-published S3 artifact",
 	},
-	{
-		ruleName:       "qemu_x86_64",
-		category:       common.CategoryToolBinary,
-		nameAttr:       "name",
-		fixedSource:    "https://download.qemu.org",
-		versionDefault: func(d repoRuleDefaults) string { return d.qemuVersion },
-		note:           "patched qemu-x86_64 repo rule",
-	},
 }
 
 // parseRepoRules scans every rule in the spec table and turns each call into
 // dependencies (or a fail-closed unknown). The ordered aggregation preserves
 // the spec-table order.
-func parseRepoRules(content, file string, defaults repoRuleDefaults) ([]common.Dependency, []common.ExtractionUnknown) {
+func parseRepoRules(content, file string) ([]common.Dependency, []common.ExtractionUnknown) {
 	var deps []common.Dependency
 	var unknowns []common.ExtractionUnknown
 	for _, spec := range repoRuleSpecs {
 		for _, args := range scanRepoRule(content, spec.ruleName) {
-			drafts := spec.derive(args, defaults)
+			drafts := spec.derive(args)
 			if len(drafts) == 0 {
 				unknowns = append(unknowns, common.ExtractionUnknown{
 					File:   file,
@@ -347,7 +321,7 @@ func parseRepoRules(content, file string, defaults repoRuleDefaults) ([]common.D
 
 // derive turns one call's argument text into the drafts it declares. It returns
 // nil when the call has no name, which the caller reports as an unknown.
-func (s repoRuleSpec) derive(args string, defaults repoRuleDefaults) []repoRuleDraft {
+func (s repoRuleSpec) derive(args string) []repoRuleDraft {
 	if s.packageListAttr != "" {
 		return s.packageDrafts(args)
 	}
@@ -360,16 +334,13 @@ func (s repoRuleSpec) derive(args string, defaults repoRuleDefaults) []repoRuleD
 	}
 	return []repoRuleDraft{{
 		name:    name,
-		version: s.deriveVersion(args, defaults),
+		version: s.deriveVersion(args),
 		source:  s.deriveSource(args),
 		sha256:  attrValue(args, s.shaAttr),
 	}}
 }
 
-func (s repoRuleSpec) deriveVersion(args string, defaults repoRuleDefaults) string {
-	if s.versionDefault != nil {
-		return s.versionDefault(defaults)
-	}
+func (s repoRuleSpec) deriveVersion(args string) string {
 	for _, attr := range s.versionAttrs {
 		if v := firstCapture(s.versionRe, attrValue(args, attr)); v != "" {
 			return v
@@ -421,15 +392,4 @@ func (s repoRuleSpec) dependency(dr repoRuleDraft, file string) common.Dependenc
 		Note:     noteWithSHA256(s.note, dr.sha256),
 		Role:     role,
 	}
-}
-
-// readQemuRepoRuleDefault reads the qemu_x86_64 repo rule's version default
-// from tools/bazel/qemu_x86_64.bzl. A missing or unreadable file yields "",
-// which makes the qemu call fail closed rather than silently inventing a pin.
-func readQemuRepoRuleDefault(root string) string {
-	data, err := os.ReadFile(filepath.Join(root, qemuRepoRuleBzlPath))
-	if err != nil {
-		return ""
-	}
-	return firstCapture(qemuRepoRuleVersionRe, string(data))
 }

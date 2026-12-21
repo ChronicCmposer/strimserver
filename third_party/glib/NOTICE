@@ -1,0 +1,29 @@
+GLib static build inputs
+=======================
+
+The files extracted by the @glib_arm64 repository rule are taken verbatim
+from the Debian trixie snapshot 20261104T000000Z
+(https://snapshot.debian.org/archive/debian/20261104T000000Z):
+
+  libgio-2.0-dev 2.84.4-3~deb13u5 (arm64)  -- GLib headers, glibconfig.h,
+                                              libglib-2.0.a
+  libpcre2-dev 10.46-1~deb13u2 (arm64)    -- PCRE2 headers, libpcre2-8.a
+  libsysprof-capture-4-dev 48.0-2 (arm64) -- sysprof capture headers,
+                                              libsysprof-capture-4.a
+
+Each package's exact snapshot URL and SHA-256 is recorded in
+third_party/glib/pin.json. The Debian source packages are glib2.0
+(2.84.4-3~deb13u5), pcre2 (10.46-1~deb13u2), and sysprof (48.0-2).
+
+The extracted package copyright files are exposed as
+@glib_arm64//licenses/<package>/copyright and via
+//third_party/glib:licenses.
+
+License summary (per the Debian copyright files):
+  GLib     -- LGPL-2.1-or-later for the library; some files carry other
+              terms (LGPL-2+, LGPL-3+, Expat, GPL-2+, Unicode-DFS-2016,
+              CC0-1.0, public domain) as listed in the copyright file.
+  PCRE2    -- BSD-3-Clause-Cambridge with the binary library-like packages
+              exception.
+  sysprof  -- GPL-2.0+, GPL-3.0+, LGPL-2.0+, LGPL-3.0+, BSD-2-Clause-Patent,
+              BSD-3-Clause, and public domain, per the copyright file.

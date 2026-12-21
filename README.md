@@ -430,7 +430,10 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg) | `8.1` at commit `1a748fe` (tip of `release/8.1`, 2026-08-28; pinned and baked into the prebuilt artifact) | Custom FFmpeg build with NVENC/NVDEC, CUDA filters, RTSP/SRT/RTMP-related muxing, and `libfdk_aac` |
 | [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | `n13.1.15.0` at commit `0a6fba9` (pinned in the artifact build) | NVIDIA codec integration for FFmpeg |
 | FFmpeg CUDA `-gencode` | `arch=compute_75,code=sm_75` (Turing / T4 class) | Baked into the prebuilt artifact; see the EC2 note below |
-| Runtime Debian snapshot | `20261104T000000Z` | The single Debian snapshot for the prebuilt FFmpeg artifact (`DEBIAN_SNAPSHOT` in `tools/ffmpeg-dist/{build,publish}.sh`) and the `strimserver:latest` runtime image (`@trixie` rules_distroless apt extension in `MODULE.bazel`); see FFmpeg reproducibility below |
+| Runtime Debian snapshot | `20261104T000000Z` | The single Debian snapshot for the prebuilt FFmpeg artifact (`DEBIAN_SNAPSHOT` in `tools/ffmpeg-dist/{build,publish}.sh`) and the `strimserver:latest` runtime image (`third_party/debian/pin.json` direct donor packages via `@debian_donors`); see FFmpeg reproducibility below |
+| [QEMU](https://www.qemu.org) | `11.0.4` source archive (sha256 pinned in `third_party/qemu/pin.json`, fetched as `@qemu`) | Static aarch64 `x86_64-linux-user` emulator `//third_party/qemu:qemu-x86-64` for in-tree non-x86_64 exec tooling (`//core/controller/c:codegen`); the mediamtx strip path uses `@llvm` `llvm-strip` and no QEMU |
+| GLib static closure | Debian trixie `20261104T000000Z`: `libgio-2.0-dev` `2.84.4-3~deb13u5`, `libpcre2-dev` `10.46-1~deb13u2`, `libsysprof-capture-4-dev` `48.0-2` (arm64, pinned in `third_party/glib/pin.json`, fetched as `@glib_arm64`) | Static `libglib-2.0.a`/`libpcre2-8.a`/`libsysprof-capture-4.a` closure linked by `//third_party/qemu:qemu-x86-64` |
+| Hermetic aarch64 sysroot | Debian trixie `libc6-dev-arm64-cross` `2.41-11cross1`, `libgcc-14-dev-arm64-cross` `14.2.0-19cross1`, `linux-libc-dev-arm64-cross` `6.12.38-1cross1` (pinned in `tools/bazel/arm64_sysroot.bzl`, fetched as `@arm64_sysroot`) | Static glibc 2.41 headers, CRT objects, and archives for `--config=hermetic_llvm` (GLib/QEMU/probe) |
 | Rust toolchain | GNU targets `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` (registered in `MODULE.bazel`) | Builds `//core/v2:strimserver` and its tests |
 | Go toolchain | `go 1.27.4` (rules_go `go_sdk` from `core/controller/go.mod`) | Legacy v1 controller build/test targets (retained for rollback) |
 | [Bazel](https://bazel.build) | `9.3.3` (pinned in `.bazelversion`; launched via Bazelisk) | Build system for every target; downloads the pinned Rust, Go, Node.js, and other toolchains |
@@ -440,8 +443,8 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
 | Vendored nv-codec-headers | `n13.1.15.0` (`@nv_codec_headers` `http_archive`, sha256 `2255bc74…`) | FFmpeg NVENC/NVDEC/ffnvcodec headers for the out-of-band FFmpeg build |
 | Vendored libav | `1a748fe` (`@libav` commit archive, sha256 `519e42c1…`) | FFmpeg `libav*` family (avutil/avcodec/avformat/avfilter/swresample/swscale) linked directly by `//core/v2:strimserver` |
 | Vendored serde | `1.0.229` (plus serde_json `1.0.154` closure; each crate is its own crates.io archive pinned in the single central `third_party/rust/pins.json` and fetched by `third_party/rust/rust_crate.bzl`, exposed through the split packages `third_party/serde`, `third_party/serde_core`, `third_party/serde_derive`, and `third_party/serde_json`) | Rust JSON/serialization rlibs for `//core/v2` |
-| `libfdk-aac` | `libfdk-aac2t64` (Debian trixie package from `@trixie`) | Legacy v1 ffmpeg image; v2 links the vendored `@libfdk_aac` build above |
-| busybox / `gettext-base` (`envsubst`) | Debian trixie packages from `@trixie` | Legacy v1 scratch ffmpeg image only |
+| `libfdk-aac` | `libfdk-aac2t64` (Debian trixie package from `@debian_donors`) | Legacy v1 ffmpeg image; v2 links the vendored `@libfdk_aac` build above |
+| busybox | `busybox-static` (Debian trixie package from `@debian_donors`) | Legacy v1 scratch ffmpeg image only (`gettext-base`/`ca-certificates` Debian packages were dropped because no image consumes them: envsubst is replaced in C and the CA bundle comes from `third_party/ca-certificates`) |
 | iperf3 | `3.19.1-r1` `.apk` (`@iperf3_apk` http_file) on alpine `3.23.3` (digest-pinned `@alpine_linux_amd64` oci.pull) | Optional bandwidth-test image |
 | Node.js | `26.13.1` (from `tools/streamdeck-plugin/.nvmrc` via rules_nodejs `node_version_from_nvmrc`) | Stream Deck plugin build |
 | [pnpm](https://pnpm.io) | `12.23.0` (from `tools/streamdeck-plugin/package.json` `packageManager`) | Stream Deck plugin dependency install and build |
@@ -456,18 +459,14 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
 > **Architecture: host-native by default, per-arch release
 > bundles.** The `strimserver` targets build for the
 > architecture of whatever host runs Bazel — amd64 on an x86_64
-> host, arm64 on an aarch64 host. The release bundles use a
-> per-architecture build path: the **amd64** bundles build under
-> the hermetic zig-musl `--config=amd64` transition
-> (`c_controller_transition`), because the clang/glibc
-> `amd64_sysroot` path cannot compile libav's atomics; the
-> **arm64** bundles build on the host-native glibc
-> `//tools/bazel:linux_arm64` platform (`arch_transition`).
-> There is no registered arm64 glibc C/C++ cross toolchain, so
-> **building arm64 bundles on an amd64 host is not proven** —
-> run that direction on an arm64 host. On an aarch64 host,
-> `bazel build //:package_all` builds all eight deployment tars
-> in one invocation. *Running* cross-arch test binaries additionally
+> host, arm64 on an aarch64 host. The deployment bundle C/C++ targets
+> use the registered hermetic zig toolchains: the Go bundles force their
+> target arch with `arch_transition` (`//tools/bazel:linux_amd64`
+> / `//tools/bazel:linux_arm64`), the C bundles use the hermetic
+> zig-musl `c_controller_transition` (both arches), and the Rust v2
+> bundles use the zig-glibc `glibc_arch_transition`. On an aarch64
+> host, `bazel build //:package_all` builds all eight deployment
+> tars in one invocation. *Running* cross-arch test binaries additionally
 > requires `qemu-user` binfmt registered on the host (an OS-level
 > setup, not a Bazel one).
 >
@@ -483,6 +482,86 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
 > JavaScript). The default amd64 deployment target is the
 > **AMD EPYC 7R13** processor used in current-generation AWS GPU
 > instances.
+
+### Hermetic build baseline
+
+Build actions do not require a host C/C++ compiler, archive tool, or GNU build
+utility. C/C++ targets use the registered hermetic zig toolchains; `rules_cc`
+host autoconfiguration is disabled by the committed patch
+`tools/bazel/patches/rules_cc_disable_host_autoconfig.patch`; Go targets build
+with CGO disabled (`common --@rules_go//go/config:pure`); and file assembly
+uses Bazel-native rules plus the repo-owned Go helper `//tools/build_tool`
+(`tools/bazel/hermetic_actions.bzl`) instead of host `cp`, `chmod`,
+`sha256sum`, `cut`, or `tar`. `//tools/hermetic-baseline:hermetic_baseline_test`
+guards these repository settings. The manual `//core/controller/c:codegen` rule
+uses the same repo-owned `build_tool` helper rather than a host shell; it is not
+part of the default verification or package graph, and on non-x86_64 exec hosts
+its QEMU branch invokes the in-repo hermetic `//third_party/qemu:qemu-x86-64`
+target instead of a fetch-time QEMU build.
+
+A hermetic aarch64 LLVM C/C++ toolchain is additionally available under
+`--config=hermetic_llvm`: the platform `//tools/bazel:linux_arm64_hermetic_llvm`
+carries `@llvm//constraints/libc:gnu.2.41`, `@llvm//constraints/cxxstdlib:libcxx`,
+and `//tools/bazel:hermetic_llvm_target` (a distinct value in the
+`@zig_sdk//libc:variant` setting), so it selects the registered
+`@llvm//toolchain:linux_aarch64_to_linux_aarch64` toolchain while the existing
+zig glibc/musl platforms keep selecting zig (registration order is unchanged,
+and no zig toolchain targets the new constraint value). The static glibc
+headers, CRT objects, and archives come from `@arm64_sysroot`, assembled from
+the Debian trixie snapshot `20261104T000000Z` packages
+`libc6-dev-arm64-cross_2.41-11cross1_all.deb` (sha256 `61e0b87d…`),
+`libgcc-14-dev-arm64-cross_14.2.0-19cross1_all.deb` (sha256 `44d31567…`),
+and `linux-libc-dev-arm64-cross_6.12.38-1cross1_all.deb` (sha256 `fd77c13f…`),
+and exposed through `//tools/bazel:arm64_sysroot`. The toolchain is sandbox-clean:
+`bazel aquery --config=hermetic_llvm` on `//tools/bazel/hermetic_probe:probe`
+shows only `@llvm` prebuilt tools and repository headers/libraries, never host
+`/usr/bin` or `/usr/include` paths. `//tools/bazel/hermetic_probe:probe_test`
+links a static aarch64 probe against the sysroot and runs it.
+
+The minimal static GLib closure for QEMU's `x86_64-linux-user --static` build
+is pinned under `//third_party/glib` from the same Debian trixie snapshot
+`20261104T000000Z` (arm64 `libgio-2.0-dev` 2.84.4-3~deb13u5, `libpcre2-dev`
+10.46-1~deb13u2, and `libsysprof-capture-4-dev` 48.0-2; exact URLs and SHA-256s
+in `third_party/glib/pin.json`). The `@glib_arm64` repository rule extracts the
+headers, `glibconfig.h`, and static `libglib-2.0.a`/`libpcre2-8.a`/
+`libsysprof-capture-4.a` with Bazel's native extractor and exposes them through
+`//third_party/glib:glib` with the `GLIB_STATIC_COMPILATION` definition,
+header include roots, and `-latomic -lm -pthread` link flags — no host
+`pkg-config`, `gcc`, `g++`, or `clang`. `//third_party/glib:glib_smoke_test`
+builds a static aarch64 binary with `--config=hermetic_llvm` against the
+phase-02 sysroot, exercises GLib hash/string/regex/thread APIs (pulling PCRE2
+and sysprof), and runs it. See `third_party/glib/README.md` for the closure
+and labels.
+
+The pinned QEMU 11.0.4 source and generated overlay live under
+`//third_party/qemu`. The `@qemu` repository rule downloads the SHA-256-pinned
+tarball, applies the committed `buildkit-direct-execve` patches with Bazel
+`ctx.patch`, and overlays the committed `third_party/qemu/gen/`, `overlays.bzl`,
+and `sources.bzl` (no fetch-time compilation and no host tools).
+`//third_party/qemu:qemu-x86-64` is the static aarch64 emulator built from the
+explicit source list with `--config=hermetic_llvm`, the phase-02 LLVM
+toolchain/sysroot, and the phase-03 GLib closure; its smoke test
+`//third_party/qemu:qemu_smoke_test` checks static ELF, the `safe_execve`
+marker, version `11.0.4`, and execution of the committed x86_64 guest fixture.
+The overlay is regenerated out of band by `//tools/qemu-overlay:qemu-overlay`;
+see `third_party/qemu/README.md` for the procedure and labels.
+
+`bazel aquery --config=hermetic_llvm` on the QEMU library and binary targets
+shows only `@llvm` `clang`/`clang++`/`llvm-ar`/`llvm-strip` (including its link
+wrapper) plus the pinned sysroot and GLib inputs; `//core:mediamtx_bin_stripped` is a `StripBinary`
+action using `@llvm//tools:llvm-strip` (no QEMU action), and
+`//third_party/qemu:qemu-x86-64` is consumed by the manual
+`//core/controller/c:codegen` rule on non-x86_64 exec hosts.
+
+Remaining host assumptions are outside that Bazel fetch/build path and are not
+claimed as hermetic: the `--config=release` preflight invokes host `git`/SSH to
+check the branch, annotated tag, configured remotes, and clean worktree; the
+out-of-band `tools/ffmpeg-dist`, `tools/openssh`, `tools/brb-screen`, and
+`tools/qemu/build-qemu.sh` (ffmpeg-dist/openssh only) scripts still require
+host POSIX shell/unix utilities (and, on non-amd64 hosts, meson/ninja/python3/
+pkg-config/gcc/g++/libglib2.0-dev for `build-qemu.sh`); and operator/AWS helper
+scripts use host `jq`, Python 3, `tar`, `sudo`, OpenSSH, and standard shell
+tooling.
 
 ### Host build and deployment tools
 
@@ -502,8 +581,8 @@ pinned by the source tree:
   configured S3 bucket and launch/manage EC2 instances.
 - `jq`, used by AWS helper scripts.
 - Python 3, used by EC2 launch/setup helpers.
-- `tar`, `sudo`, OpenSSH client, and standard POSIX shell
-  tooling.
+- `git`, `tar`, `sudo`, OpenSSH client, and standard POSIX shell
+  tooling (`git`/SSH also back the release preflight).
 - `qemu-user` and `qemu-user-binfmt` (Debian/Ubuntu) are
   needed only to *run* cross-arch test binaries — e.g.
   `--config=amd64` on an arm64 host. Install and register them
@@ -744,11 +823,11 @@ and so yields a different ffmpeg binary), and
 `tools/openssh/publish.sh` pins **qemu 9.2.4** (the linux-user
 `open_self_maps` MAPERR SIGSEGV fix, needed because amazonlinux's
 glibc grep/awk/m4 crash under 8.2.2 when reading `/proc/self/maps`).
-Separately, the `qemu_x86_64` repo rule
-(`tools/bazel/qemu_x86_64.bzl`) — the cross-strip tool the in-tree
-genrule uses for the amd64 mediamtx binary — defaults to **qemu
-11.0.4**, which is also a mapped/supported pin in
-`tools/qemu/build-qemu.sh`. The `buildkit-direct-execve` patch series
+`tools/qemu/build-qemu.sh` also maps **qemu 11.0.4**, and remains the
+out-of-band build script for these ffmpeg-dist/openssh pipelines only. The
+in-tree controller C codegen path uses the hermetic
+`//third_party/qemu:qemu-x86-64` target documented above (and the mediamtx
+strip path uses `@llvm` `llvm-strip`); neither invokes the script. The `buildkit-direct-execve` patch series
 is version-specific too:
 qemu 8.2.2 uses the hand-ported v8.1 series committed at
 `tools/qemu/qemu-patches-8.2.2/` (patches 0004 and 0005 were
@@ -790,10 +869,10 @@ The date embedded in the artifact name is derived from
 published, reproducible `@ffmpeg_dist` tarball. One snapshot governs
 both surfaces: the prebuilt artifact, through `DEBIAN_SNAPSHOT` in
 `tools/ffmpeg-dist/build.sh` and `tools/ffmpeg-dist/publish.sh`, and
-the runtime image debs, through the `@trixie` rules_distroless apt
-extension in `MODULE.bazel`. There is no split pin to reconcile: a
-snapshot bump moves the artifact name, both `DEBIAN_SNAPSHOT`
-defaults, the apt URI, and this README together.
+the runtime image debs, through the `@debian_donors` repo rule reading
+`third_party/debian/pin.json`. There is no split pin to reconcile: a
+snapshot bump moves the artifact name, both `DEBIAN_SNAPSHOT` defaults,
+the donor pin URLs/hashes, and this README together.
 
 The GitHub Release mirror assets for these artifacts are intentionally
 unpublished pending a redistribution/licensing review. Builds therefore
@@ -807,7 +886,7 @@ The `//tools/deps-pins` guard (`TestFFmpegDistCoherence`) enforces one
 contract over five locations: the `ffmpeg_dist` artifact name in
 `MODULE.bazel`, the `DEBIAN_SNAPSHOT` defaults in
 `tools/ffmpeg-dist/build.sh` and `tools/ffmpeg-dist/publish.sh`, the
-`@trixie` apt URI in `MODULE.bazel`, and this README. A snapshot bump
+donor snapshot in `third_party/debian/pin.json`, and this README. A snapshot bump
 therefore cannot land half-applied, and a divergence at any of the five
 fails the test.
 

@@ -4,8 +4,7 @@
 # ded49e2feb7e159b0aecfd983172614516935b5f (see MODULE.bazel and pin.json).
 #
 # The vendored C sources are compiled directly by Bazel's C++ toolchain for
-# the TARGET platform — aarch64 via the native toolchain, x86-64 via the
-# clang cross-toolchain registered in MODULE.bazel (//tools/bazel/toolchains)
+# the TARGET platform — the hermetic zig toolchain registered in MODULE.bazel
 # — instead of a host-cmake genrule. This is the arch-correct fix: the old
 # cmake genrule compiled the sources on the exec host (aarch64) and produced
 # an aarch64 libwebsockets.a that could never link into an amd64 controller.
@@ -26,9 +25,9 @@
 # this file for the old genrule) and copy the two headers out of the build
 # tree.
 #
-# Dual-arch: the cc_library below compiles for both linux_amd64 (via the
-# registered clang cross-toolchain) and linux_arm64 (via the native aarch64
-# toolchain). The target_compatible_with select names both arches explicitly
+# Dual-arch: the cc_library below compiles for both linux_amd64 and
+# linux_arm64 via the registered hermetic zig toolchains. The
+# target_compatible_with select names both arches explicitly
 # (amd64: no constraint; arm64: aarch64) and keeps any third platform
 # arm64-only, matching the pre-amd64-port behavior.
 
@@ -42,9 +41,9 @@ exports_files([
 ])
 
 # Same compile definitions the cmake build used (C_DEFINES = -DLWS_BUILDING_STATIC
-# plus the warning flags from flags.make). -Werror is deliberately dropped: the
-# old build ran only the host gcc; the amd64 build runs clang, which may warn
-# differently, so keeping -Werror would break the cross build.
+# plus the warning flags from flags.make). -Werror is deliberately dropped:
+# a different compiler may warn differently, so keeping -Werror would break
+# the cross build.
 LWS_COPTS = [
     "-DLWS_BUILDING_STATIC",
     "-Wno-deprecated-declarations",
@@ -82,10 +81,8 @@ cc_library(
 cc_library(
     name = "libwebsockets",
     srcs = ["@libwebsockets//:libwebsockets_sources"],
-    # Static-only (matches LWS_WITH_SHARED=OFF): disable the .so so the
-    # amd64 clang toolchain doesn't try to link a shared object against the
-    # static-only sysroot (it has no libgcc_s.so.1) and consumers never pick
-    # a hidden-visibility .so.
+    # Static-only (matches LWS_WITH_SHARED=OFF): disable the .so so consumers
+    # never pick a hidden-visibility .so.
     features = ["-supports_dynamic_linker"],
     copts = LWS_COPTS,
     target_compatible_with = select({
@@ -146,8 +143,7 @@ cc_test(
     name = "lws_smoke_test",
     srcs = ["lws_smoke_test.c"],
     # Static-only (matches the LWS_WITH_SHARED=OFF build; the controller image
-    # is FROM scratch, and the amd64 clang toolchain links against the
-    # static-only @amd64_sysroot, so there is no dynamic libc/libm to link).
+    # is FROM scratch, so there is no dynamic libc/libm to link).
     # Bazel would otherwise prefer the library's .so, whose symbols are hidden
     # by -fvisibility=hidden.
     linkstatic = True,

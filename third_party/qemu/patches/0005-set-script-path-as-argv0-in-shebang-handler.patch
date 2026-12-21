@@ -1,0 +1,13 @@
+diff --git a/linux-user/linuxload.c b/linux-user/linuxload.c
+index 7e66ef0ab9..71f9f46aea 100644
+--- a/linux-user/linuxload.c
++++ b/linux-user/linuxload.c
+@@ -259,6 +259,8 @@ int load_script(struct linux_binprm *bprm)
+      *           (4) user arguments (argv[1:])
+      */
+ 
++    bprm->argv[0] = bprm->filename;
++
+     execfd = open(i_name, O_RDONLY);
+     if (execfd < 0) {
+         perror("script_prepare_binprm: could not open script");

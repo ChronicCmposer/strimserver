@@ -77,7 +77,6 @@ const (
 	CategoryToolchain   = "toolchain"
 	CategoryCIAction    = "ci-action"
 	CategoryScriptPin   = "script-pin"
-	CategoryBzlPin      = "bzl-pin"
 	CategoryGo          = "go"
 	CategoryNPM         = "npm"
 	// CategoryAMI covers pinned AWS AMI ids (opaque strings, not semvers).

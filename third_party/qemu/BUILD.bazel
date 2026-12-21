@@ -1,0 +1,37 @@
+load("@rules_go//go:def.bzl", "go_test")
+load("//tools/bazel:hermetic_llvm_tool_transition.bzl", "hermetic_llvm_tool_transition")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(glob(["gen/**"], allow_empty = True) + [
+    "BUILD.qemu",
+    "NOTICE",
+    "README.md",
+    "guest-fixture",
+    "guest-fixture.S",
+    "overlays.bzl",
+    "pin.json",
+    "qemu.bzl",
+    "qemu_smoke_test.go",
+    "sources.bzl",
+])
+
+hermetic_llvm_tool_transition(
+    name = "qemu-x86-64",
+    out = "qemu-x86-64",
+    target = "@qemu//:qemu-x86-64",
+)
+
+go_test(
+    name = "qemu_smoke_test",
+    srcs = ["qemu_smoke_test.go"],
+    data = [
+        ":guest-fixture",
+        ":qemu-x86-64",
+    ],
+    env = {
+        "QEMU_GUEST_FIXTURE": "$(rlocationpath :guest-fixture)",
+        "QEMU_SMOKE_BINARY": "$(rlocationpath :qemu-x86-64)",
+    },
+    target_compatible_with = ["@llvm//constraints/libc:gnu.2.41"],
+)

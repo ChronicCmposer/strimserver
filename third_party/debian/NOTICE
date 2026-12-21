@@ -1,0 +1,25 @@
+Debian donor packages
+=====================
+
+The binary packages listed in third_party/debian/pin.json are fetched verbatim
+from the Debian snapshot at:
+
+  https://snapshot.debian.org/archive/debian/20261104T000000Z
+
+Packages (both amd64 and arm64 unless noted):
+  binutils-x86-64-linux-gnu 2.44-3
+  busybox-static 1.37.0-6+b9
+  coreutils 9.7-3
+  dash 0.5.12-12
+  libbinutils 2.44-3
+  libc6 2.41-12+deb13u4
+  libfdk-aac2t64 2.0.3-1
+  libgcc-s1 14.2.0-19
+  libsframe1 2.44-3
+  libzstd1 1.5.7+dfsg-1
+  zlib1g 1:1.3.dfsg+really1.3.1-1+b1
+
+Each package's exact snapshot URL, version, and SHA-256 are recorded in
+third_party/debian/pin.json. The packages retain their Debian copyright and
+license terms; the copyright metadata shipped by each package is available in
+its extracted data tree under usr/share/doc/<package>/copyright where present.

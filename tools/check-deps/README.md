@@ -32,14 +32,14 @@ unknown** in the report (and fails a `--strict` run).
 
 | Source | What is extracted | Category |
 | --- | --- | --- |
-| `MODULE.bazel` | `bazel_dep` modules, `single_version_override` pins, and every repo rule — the built-in `http_archive` / `http_file`, the custom `s3_http_archive` / `s3_http_file` / `qemu_x86_64` rules, and the `tarball_strip_symlinks` / `deb_extract` / `amd64_sysroot` / `apt.install` rules. Version pins come from the rule's version attribute, the URL, or the `strip_prefix`; an artifact pinned only by `sha256` is an **integrity** pin. | `bazel-module`, `tool-binary`, `base-image`, `runtime`, `toolchain` |
+| `MODULE.bazel` | `bazel_dep` modules, `single_version_override` pins, and every repo rule — the built-in `http_archive` / `http_file`, the custom `s3_http_archive` / `s3_http_file` rules, and the `tarball_strip_symlinks` / `deb_extract` / `amd64_sysroot` rules (plus legacy `apt.install` parsing). Version pins come from the rule's version attribute, the URL, or the `strip_prefix`; an artifact pinned only by `sha256` is an **integrity** pin. | `bazel-module`, `tool-binary`, `base-image`, `runtime`, `toolchain` |
 | Every `go.mod` | The Go toolchain version from the `go` directive (one finding per module). | `toolchain` |
 | Every `go.sum` | Go modules recorded **only transitively** (their `module@version` pair is absent from the sibling `go.mod`'s require directives) → **inventory**. | `go` |
 | Every `pnpm-lock.yaml` | npm packages recorded **only transitively** (present in the lockfile's package sections but not declared as an importer dependency) → **inventory**. | `npm` |
 | `.bazelversion`, per-sub-repo `.nvmrc` and `package.json` | Bazel from `.bazelversion`; Node from each discovered `.nvmrc`; pnpm from each `package.json` `packageManager` field. | `toolchain` |
 | `.github/workflows/*.yml` | Every `uses:` action reference and the toolchain `with:` inputs (`go-version`, `node-version`, …). | `ci-action`, `toolchain` |
-| Shell scripts under `tools/`, `scripts/`, `deploy/` | Version / `*_SHA256` / `*_COMMIT` pins in the pinned build scripts (qemu, OpenSSH, FFmpeg, CUDA, GNU m4, fish, distlib, the DLAMI id, the S3 upload checksum, …). Hashes, epochs, and commits are **integrity** pins. A discovered script that carries a pin but has no extractor spec **fails closed** as an extraction unknown. | `script-pin`, `bzl-pin`, `ami`, `tool-binary`, `runtime` |
-| `third_party/<lib>/pin.json` | One vendored-library pin per `third_party` subdirectory. A missing or malformed pin is an extraction unknown. | `tool-binary` |
+| Shell scripts under `tools/`, `scripts/`, `deploy/` | Version / `*_SHA256` / `*_COMMIT` pins in the pinned build scripts (qemu, OpenSSH, FFmpeg, CUDA, GNU m4, fish, distlib, the DLAMI id, the S3 upload checksum, …). Hashes, epochs, and commits are **integrity** pins. A discovered script that carries a pin but has no extractor spec **fails closed** as an extraction unknown. | `script-pin`, `ami`, `tool-binary`, `runtime` |
+| `third_party/<lib>/pin.json` | One vendored-library pin per `third_party` subdirectory (including the `third_party/debian/pin.json` donor snapshot pin). A missing or malformed pin is an extraction unknown. | `tool-binary` |
 | Stream Deck manifest `tools/streamdeck-plugin/…/manifest.json.template` | The plugin's `SDKVersion`, `Software.MinimumVersion`, `Nodejs.Version`, and per-OS `MinimumVersion` requirements. | `toolchain` |
 | Repo `.env` | `PROJECT_GO_VERSION_TAG` (normalized `go1.27.3` → `1.27.3`) and `GOROOT_BOOTSTRAP`. | `toolchain` |
 | Root `.bazelrc` | The registered toolchain and platform labels: `--platforms`, `--extra_toolchains`, and `register_toolchains(...)` arguments. These become **integrity** pins — a label names a toolchain graph, not a version. A missing `.bazelrc` is optional and yields nothing. | `toolchain` |
@@ -178,7 +178,6 @@ Resting-tier rules (from `main.go`):
 | `bazel-module`, `toolchain`, `ci-action` | T2 |
 | `tool-binary` | T2 — except `mediamtx_dist` (T1) |
 | `script-pin` | T1 for `openssh-portable`, `ffmpeg`, `CUDA`, `nv-codec-headers`; T2 for `qemu`; otherwise T3 |
-| `bzl-pin` | T2 for `qemu`; otherwise T3 |
 | anything else | T3 |
 
 An update's final tier: a resting T1 **stays T1**; any other pin **promotes to

@@ -4,7 +4,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 # patched in MODULE.bazel). Exposes the pure-C runtime and the protoc-gen-c
 # plugin sources; the runtime compiles directly from protobuf-c.c (no protoc
 # needed), while the plugin is assembled in //third_party/protobuf-c where it
-# links the @trixie-snapshot libprotobuf/libprotoc dev libs.
+# links the pinned-snapshot libprotobuf/libprotoc dev libs.
 
 cc_library(
     name = "runtime",

@@ -1,36 +1,33 @@
 """Downloads a .deb from snapshot.debian.org and extracts it for Bazel.
 
-The repo's apt extension (@trixie) already delivers *runtime* donor debs for
-the FROM-scratch images, but it only exposes each package as a whole
-content.tar.gz (:data) plus a filemap; it cannot surface individual header
-files as cc_library inputs. The dev debs here (libprotobuf-dev, libprotoc-dev,
+The repo's pinned Debian donor repository (@debian_donors) delivers the
+*runtime* donor debs for the FROM-scratch images, but it exposes each package
+as a whole data filegroup; it cannot surface individual header files as
+cc_library inputs. The dev debs here (libprotobuf-dev, libprotoc-dev,
 protobuf-compiler) are *build-time* tooling for the protoc-gen-c plugin, so
 they are fetched and extracted by this repo rule instead.
 
-The .deb is a plain `ar` archive holding control.tar.xz + data.tar.xz; both
-`ar` and `tar` are POSIX tools present on every Linux build host (the repo's
-other repo rules already assume a Unix toolchain, e.g. qemu_x86_64.bzl).
+The .deb is a plain ar archive holding control.tar.xz + data.tar.xz; Bazel's
+native repository extraction unpacks both layers without host tools.
 """
+
 def _deb_extract_impl(ctx):
     ctx.download(
         url = ctx.attr.url,
         output = "package.deb",
         sha256 = ctx.attr.sha256,
     )
-    for command, args in [
-        ("ar", ["x", "package.deb"]),
-        ("tar", ["-xf", "data.tar.xz"]),
-    ]:
-        result = ctx.execute([command] + args, quiet = True)
-        if result.return_code != 0:
-            fail(
-                "{name}: `{command}` failed (exit {code}):\n{stderr}".format(
-                    name = ctx.name,
-                    command = command,
-                    code = result.return_code,
-                    stderr = result.stderr,
-                ),
-            )
+    ctx.extract("package.deb", output = "_deb")
+    data_member = None
+    for child in ctx.path("_deb").readdir():
+        if child.basename.startswith("data.tar"):
+            data_member = str(child)
+            break
+    if data_member == None:
+        fail("{name}: no data.tar member in {url}".format(name = ctx.name, url = ctx.attr.url))
+    ctx.extract(data_member)
+    ctx.delete("_deb")
+    ctx.delete("package.deb")
     ctx.file("BUILD.bazel", ctx.attr.build_file_content)
 
 deb_extract = repository_rule(
@@ -49,5 +46,5 @@ deb_extract = repository_rule(
             doc = "BUILD.bazel content for the extracted tree.",
         ),
     },
-    doc = "Downloads a .deb and extracts it with ar + tar.",
+    doc = "Downloads a .deb and extracts it with Bazel's native archive extractor.",
 )

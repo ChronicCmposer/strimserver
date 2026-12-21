@@ -14,6 +14,15 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 # 0.2.28 in practice. Declaring it keeps --check_direct_dependencies happy.
 bazel_dep(name = "rules_cc", version = "0.2.28")
 
+single_version_override(
+    module_name = "rules_cc",
+    patch_strip = 1,
+    patches = [
+        "//tools/bazel/patches:rules_cc_disable_host_autoconfig.patch",
+    ],
+    version = "0.2.28",
+)
+
 # --- Hermetic Rust toolchain (rules_rs) -------------------------------------
 # rules_rs 0.2.5 provides the Rust toolchain module extension and the rust_*
 # rules. It references @llvm labels, so the llvm BCR module is declared too, but
@@ -22,15 +31,13 @@ bazel_dep(name = "rules_cc", version = "0.2.28")
 bazel_dep(name = "rules_rs", version = "0.2.5")
 bazel_dep(name = "llvm", version = "0.8.27")
 
-# --- Hermetic musl C toolchain (Wave 0-A) ----------------------------------
-# The new C controller layer (//core/controller/c) is built statically against
-# musl with the Uber hermetic_cc_toolchain (zig cc 0.15.2). Selection is
-# constraint-based via the custom //tools/bazel:linux_{amd64,arm64}_musl
-# platforms (--config=amd64 / --config=arm64 in .bazelrc): only the libc-aware
-# zig musl toolchains are registered globally, so default builds keep the
-# pre-existing clang/glibc cross toolchain
-# (//tools/bazel/toolchains:cc_toolchain_for_linux_amd64, registered at the
-# bottom of this file) and the pure-Go controller.
+# --- Hermetic C/C++ toolchains (Wave 0-A) ----------------------------------
+# C targets use the pinned hermetic_cc_toolchain (zig cc 0.15.2). Selection is
+# constraint-based: the unconstrained zig glibc toolchains are the hermetic
+# defaults (host local_config_cc auto-configuration is disabled by the rules_cc
+# patch below), while the libc-aware zig musl toolchains are selected via the
+# custom //tools/bazel:linux_{amd64,arm64}_musl platforms (--config=amd64 /
+# --config=arm64 in .bazelrc).
 bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
 
 toolchains = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains")
@@ -59,14 +66,12 @@ rules_rust.patch(
 )
 use_repo(rules_rust, "rules_rust")
 
-# Toolchain selection is constraint-based, not --extra_toolchains: only the
-# libc-aware zig musl toolchains are registered globally, and the custom
+# Toolchain selection is constraint-based, not --extra_toolchains: the
+# unconstrained zig glibc toolchains serve default targets, and the custom
 # //tools/bazel:linux_{amd64,arm64}_musl target platforms carry both
 # @zig_sdk//libc:musl and @rules_rs//rs/platforms/constraints:musl so the
-# matching zig C/C++ and Rust musl toolchains are selected. The pre-existing
-# clang amd64 cross toolchain is marked @zig_sdk//libc:unconstrained so it can
-# never satisfy a musl target platform. See the bottom of this file for the
-# actual register_toolchains(...) calls.
+# matching zig C/C++ and Rust musl toolchains are selected. See the bottom of
+# this file for the actual register_toolchains(...) calls.
 
 # Third-party C libs, no BCR deps needed: yyjson (@yyjson), libmicrohttpd
 # (@libmicrohttpd) and wslay (@wslay) now come from the pinned http_archive
@@ -78,7 +83,6 @@ use_repo(rules_rust, "rules_rust")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
-bazel_dep(name = "rules_distroless", version = "0.9.4")
 bazel_dep(name = "rules_oci", version = "2.3.5")
 bazel_dep(name = "rules_pkg", version = "1.3.0")
 bazel_dep(name = "aspect_rules_js", version = "3.6.1")
@@ -216,14 +220,6 @@ s3_http_archive = use_repo_rule("//tools/bazel:s3_download.bzl", "s3_http_archiv
 
 s3_http_file = use_repo_rule("//tools/bazel:s3_download.bzl", "s3_http_file")
 
-# The buildkit-direct-execve patched qemu-x86_64 as a Bazel tool (used by
-# core/BUILD.bazel's mediamtx cross-strip genrule on non-x86_64 hosts).
-# Lazily fetched: nothing references @qemu_x86_64_patched on amd64 builds
-# (the genrule selects it away), so an amd64 host never builds qemu.
-qemu_x86_64 = use_repo_rule("//tools/bazel:qemu_x86_64.bzl", "qemu_x86_64")
-
-qemu_x86_64(name = "qemu_x86_64_patched")
-
 http_archive(
     name = "golangci_lint_linux_amd64",
     build_file_content = "exports_files([\"golangci-lint\"])",
@@ -241,66 +237,14 @@ http_archive(
 )
 
 # --- Debian donor packages for the FROM-scratch images ----------------------
-# The runtime debs below come from a snapshot.debian.org timestamp instead of
-# a rolling mirror, per rules_distroless's own reproducibility guidance.
-apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
-apt.sources_list(
-    # Both donor architectures are declared so the apt extension resolves every
-    # install package below for amd64 AND arm64, generating @trixie//<pkg>/<arch>:data
-    # targets for both (rules_distroless resolves un-arch-suffixed install
-    # packages for every architecture the sources_list declares).
-    architectures = [
-        "amd64",
-        "arm64",
-    ],
-    components = [
-        "main",
-        "contrib",
-        "non-free",
-        "non-free-firmware",
-    ],
-    suites = ["trixie"],
-    types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian/20261104T000000Z"],
-)
-apt.install(
-    dependency_set = "trixie",
-    packages = [
-        # Runtime shell for the controller image.
-        "dash",
-        # Runtime debs for the ffmpeg and mediamtx images (libfdk-aac2t64
-        # resolves because the sources_list above already declares non-free).
-        "busybox-static",
-        "gettext-base",
-        "ca-certificates",
-        "libfdk-aac2t64",
-        # glibc (ld-linux, libc/libm/libpthread/libresolv.so) and nice (a
-        # coreutils binary a debian:trixie-slim image ships pre-installed;
-        # Bazel has to ask for it by name).
-        "libc6",
-        "coreutils",
-        # libgcc-s1 backs the amd64 strip tool below.
-        "libgcc-s1",
-        # amd64 GNU strip (x86_64-linux-gnu-strip) plus its runtime closure
-        # (libbinutils/libsframe1/zlib1g/libzstd1/libgcc-s1): a Bazel tool
-        # used to cross-strip the amd64 mediamtx binary on non-x86_64 hosts,
-        # running under the patched qemu-x86_64. The whole closure is listed
-        # as direct packages because the apt extension only generates a
-        # package dir (with a :data target) for directly-listed packages; a
-        # package present only transitively yields a bare filemap repo with
-        # no :data to point a deb_file at. Only the amd64 variant is ever
-        # used (the strip genrule runs it as a tool, so it is built for the
-        # *exec* platform, and qemu-x86_64 needs an amd64 ELF strip); the
-        # arm64 variant exists in @trixie but is deliberately not wired.
-        "libbinutils",
-        "libsframe1",
-        "zlib1g",
-        "libzstd1",
-        "binutils-x86-64-linux-gnu",
-    ],
-    suites = ["trixie"],
-)
-use_repo(apt, "trixie")
+# The runtime debs come from the pinned snapshot.debian.org timestamp in
+# //third_party/debian:pin.json (URL + sha256 per package/arch). The repo rule
+# downloads and extracts each package with Bazel's native archive extractor and
+# exposes @debian_donors//<pkg>:data (arch-selecting) and
+# @debian_donors//<pkg>/<arch>:data for both amd64 and arm64.
+debian_donors = use_repo_rule("//third_party/debian:debian_donors.bzl", "debian_donors")
+
+debian_donors(name = "debian_donors")
 
 # --- Vendored C layer (Phase 3a: ARM controller C infrastructure) ----------
 # The ARM64 assembly controller drives a vendored C layer for protocol work:
@@ -309,8 +253,8 @@ use_repo(apt, "trixie")
 # http_archive downloads (sha256-verified), matching the repo's existing
 # artifact-pinning conventions (golangci-lint, mediamtx, ffmpeg). The codegen
 # dev debs (libprotobuf-dev / libprotoc-dev / protobuf-compiler) are extracted
-# from the SAME snapshot.debian.org timestamp the @trixie apt extension above
-# uses, via the deb_extract repo rule below.
+# from the SAME snapshot.debian.org timestamp the third_party/debian donor pin
+# above uses, via the deb_extract repo rule below.
 #
 # Everything here is arm64-target-only: the assembly controller is ARM-only,
 # so the vendored C targets carry target_compatible_with = aarch64. amd64
@@ -346,9 +290,9 @@ http_archive(
 # protoc v36.2 binaries, one per exec-arch. Codegen runs on the exec
 # platform (the host), so a host's protoc must match its architecture; both
 # zips are pinned and the codegen genrule selects by exec platform.
-# (protoc 36.2 is the pinned codegen protoc; the @trixie protobuf-compiler
-# deb is used separately to generate the plugin's own protobuf-c.pb.cc at the
-# 3.21.12 libprotobuf version the plugin links.)
+# (protoc 36.2 is the pinned codegen protoc; the pinned protobuf-compiler deb
+# above is used separately to generate the plugin's own protobuf-c.pb.cc at
+# the 3.21.12 libprotobuf version the plugin links.)
 http_archive(
     name = "protoc_linux_aarch64",
     build_file = "//third_party/protobuf-c:BUILD.protoc",
@@ -378,7 +322,7 @@ http_archive(
 # libwebsockets v5.1.0 (MIT), branch v5.1-stable HEAD pinned by immutable
 # commit ded49e2feb7e159b0aecfd983172614516935b5f, static server-only build.
 # The vendored C sources are compiled by Bazel's C++ toolchain for the TARGET
-# platform (aarch64 native on arm64, the clang cross-toolchain on amd64) — see
+# platform (the registered hermetic zig toolchain for both arches) — see
 # third_party/libwebsockets/BUILD.bazel; the image ships glibc (libc6 FROM
 # scratch), so the static lib links -lm -ldl -lpthread. The upstream archive
 # ships 12 self-referential `libwebsockets` symlinks under
@@ -660,8 +604,9 @@ use_repo(
 )
 
 # Build-time dev debs for the protoc-gen-c plugin, pinned to the same
-# snapshot.debian.org timestamp as the @trixie apt extension above. Extracted
-# by tools/bazel/deb_extract.bzl (ar + tar) into static libs + headers that
+# snapshot.debian.org timestamp as the third_party/debian donor pin above.
+# Extracted by tools/bazel/deb_extract.bzl with Bazel's native archive
+# extractor into static libs + headers that
 # the plugin's cc_binary links. arm64 debs only: the plugin is a codegen tool
 # that runs on the exec platform, and this host is aarch64; an amd64 exec
 # host would add the matching amd64 pins.
@@ -710,10 +655,9 @@ exports_files(["usr/bin/protoc"])
     url = "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/p/protobuf/protobuf-compiler_3.21.12-11+deb13u1_arm64.deb",
 )
 
-# Hermetic amd64 glibc static sysroot for the clang cross-toolchain that
-# links the linux/amd64 binaries on this aarch64 host. Pinned to the same
-# snapshot.debian.org timestamp as the @trixie apt extension and the dev debs
-# above; the three Architecture: all amd64-cross dev debs are merged by
+# Hermetic amd64 glibc static sysroot pinned to the same snapshot.debian.org
+# timestamp as the third_party/debian donor pin and the dev debs above; the
+# three Architecture: all amd64-cross dev debs are merged by
 # tools/bazel/amd64_sysroot.bzl into a sysroot/ tree (include/, lib/,
 # lib/gcc/) consumed as @amd64_sysroot//:sysroot.
 amd64_sysroot = use_repo_rule("//tools/bazel:amd64_sysroot.bzl", "amd64_sysroot")
@@ -726,6 +670,39 @@ amd64_sysroot(
     libgcc_url = "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/gcc-14-cross/libgcc-14-dev-amd64-cross_14.2.0-19cross1_all.deb",
     linux_libc_sha256 = "da463ddd3ee96b37c33f16da99c47b03b4e514888d3d853e73253ee73bd0d7d8",
     linux_libc_url = "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/c/cross-toolchain-base/linux-libc-dev-amd64-cross_6.12.38-1cross1_all.deb",
+)
+
+arm64_sysroot = use_repo_rule("//tools/bazel:arm64_sysroot.bzl", "arm64_sysroot")
+
+arm64_sysroot(
+    name = "arm64_sysroot",
+    libc6_sha256 = "61e0b87dec4929abc9fb345ef324139498bf23ddbf0b10ca3a743b59c8ddf8bb",
+    libc6_url = "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/c/cross-toolchain-base/libc6-dev-arm64-cross_2.41-11cross1_all.deb",
+    libgcc_sha256 = "44d31567993f2f138638e3088cc75240d13c7d8a2ebe69032aafd37bc35c7a6f",
+    libgcc_url = "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/gcc-14-cross/libgcc-14-dev-arm64-cross_14.2.0-19cross1_all.deb",
+    linux_libc_sha256 = "fd77c13fedf057038732ef1c4fc06edd753d08092fd5f92c4629551f1f69870f",
+    linux_libc_url = "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/c/cross-toolchain-base/linux-libc-dev-arm64-cross_6.12.38-1cross1_all.deb",
+)
+
+glib = use_repo_rule("//third_party/glib:glib.bzl", "glib")
+
+glib(name = "glib_arm64")
+
+qemu_archive = use_repo_rule("//third_party/qemu:qemu.bzl", "qemu_archive")
+
+qemu_archive(
+    name = "qemu",
+    build_file = "//third_party/qemu:BUILD.qemu",
+    patch_strip = 1,
+    patches = [
+        "//third_party/qemu:patches/0001-linux-user-have-execve-call-qemu-via-proc-self-exe-t.patch",
+        "//third_party/qemu:patches/0002-linux-user-lookup-user-program-in-PATH.patch",
+        "//third_party/qemu:patches/0003-linux-user-path-in-execve-should-be-relative-to-work.patch",
+        "//third_party/qemu:patches/0004-linux-user-support-loading-scripts-with-shebang.patch",
+        "//third_party/qemu:patches/0005-set-script-path-as-argv0-in-shebang-handler.patch",
+        "//third_party/qemu:patches/0006-linux-user-use-GLib-to-remember-the-program-name.patch",
+        "//third_party/qemu:patches/0007-fix-execvp-PATH-handling.patch",
+    ],
 )
 
 # --- iperf3 image (rules_oci, keeping the alpine base) ----------------------
@@ -910,29 +887,20 @@ npm.npm_translate_lock(
 )
 use_repo(npm, "npm")
 
-# --- Cross C++ toolchain (workstream A2) -----------------------------------
-# clang-based C++ toolchain for linux/amd64 targets on the aarch64 dev host
-# (//tools/bazel/toolchains:cc_toolchain_for_linux_amd64). Its constraints are
-# exec=aarch64 + target=linux/amd64, so it resolves ONLY for amd64 targets;
-# arm64 targets and @bazel_tools launcher_maker keep using the native
-# local_config_cc toolchain. No execution platform is registered here (see the
-# linux_x86_64_exec comment in .bazelrc).
-register_toolchains("//tools/bazel/toolchains:cc_toolchain_for_linux_amd64")
-
-# --- Wave 0-A: constraint-based musl toolchain registration ----------------
-# Only the libc-aware zig musl C/C++ toolchains are registered; the clang amd64
-# cross toolchain above stays earlier so it remains the DEFAULT for non-musl
-# linux/amd64 C targets. A musl target platform (//tools/bazel:linux_*_musl)
-# carries @zig_sdk//libc:musl and @rules_rs//rs/platforms/constraints:musl, so
-# these zig toolchains win by constraint, and the clang toolchain (marked
-# @zig_sdk//libc:unconstrained) can never be selected for them. See the comment
-# near the rules_rs extension at the top of this file.
+# --- Wave 0-A: constraint-based C/C++ toolchain registration ----------------
+# The unconstrained zig glibc toolchains are the hermetic defaults for the host
+# platform and //tools/bazel:linux_{amd64,arm64}; the libc-aware zig toolchains
+# are selected only by platforms carrying an explicit @zig_sdk//libc:*
+# constraint (the musl/glibc configs and transitions). See the comment near the
+# rules_rs extension at the top of this file.
 #
 # The two Rust registrations below pin the non-BPF host triples to the channel
 # version. rules_rs separately registers the full @default_rust_toolchains//...
 # matrix (BPF, UEFI, bootstrap, macOS, Windows), but the target settings used
 # here make those variants inert, so the explicit pins below are sufficient.
 register_toolchains(
+    "@zig_sdk//toolchain:linux_amd64_gnu.2.41",
+    "@zig_sdk//toolchain:linux_arm64_gnu.2.41",
     "@zig_sdk//libc_aware/toolchain:linux_amd64_musl",
     "@zig_sdk//libc_aware/toolchain:linux_arm64_musl",
     # Glibc variants (2.41, matching the Debian trixie runtime image) for the
@@ -942,6 +910,7 @@ register_toolchains(
     "@zig_sdk//libc_aware/toolchain:linux_arm64_gnu.2.41",
     "@default_rust_toolchains//rustc:default_linux_aarch64_to_non_bpf_targets_1_92_0",
     "@default_rust_toolchains//rustc:default_linux_x86_64_to_non_bpf_targets_1_92_0",
+    "@llvm//toolchain:linux_aarch64_to_linux_aarch64",
 )
 
 # --- stackctl (deploy pipeline migration, pilot) ---------------------------

@@ -10,6 +10,7 @@ load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tools/bazel:go_bin.bzl", "go_bin")
 load("//rules:build_info.bzl", "build_info")
+load("//tools/bazel:hermetic_actions.bzl", "capture_output")
 
 exports_files(["go.mod", "go.sum"])
 
@@ -106,19 +107,19 @@ go_test(
 # the make target, `generate_test` never writes to the source tree to check
 # it, and it's wired into the default `bazel test //...` set.
 
-genrule(
+capture_output(
     name = "env_example_gen",
-    outs = ["strimserver.env.example.gen"],
-    cmd = "$(location :strimserver-controller) -print-env-example > $@",
-    tools = [":strimserver-controller"],
+    tool = ":strimserver-controller",
+    args = ["-print-env-example"],
+    out = "strimserver.env.example.gen",
     visibility = ["//core:__pkg__"],
 )
 
-genrule(
+capture_output(
     name = "ts_types_gen",
-    outs = ["types.generated.ts.gen"],
-    cmd = "$(location :strimserver-controller) -print-ts-types > $@",
-    tools = [":strimserver-controller"],
+    tool = ":strimserver-controller",
+    args = ["-print-ts-types"],
+    out = "types.generated.ts.gen",
     visibility = ["//tools/streamdeck-plugin/src/client:__pkg__"],
 )
 
@@ -189,26 +190,26 @@ sh_test(
 
 # =============================================================================
 # controller image (FROM scratch). Assembled by rules_oci from the Go binary
-# plus dash + libc6 donor packages from the @trixie apt snapshot.
+# plus dash + libc6 donor packages from the pinned third_party/debian snapshot.
 # =============================================================================
 
 deb_file(
     name = "dash_as_sh",
-    data = "@trixie//dash:data",
+    data = "@debian_donors//dash:data",
     path = "usr/bin/dash",
     out = "sh",
 )
 
 deb_file(
     name = "controller_ld_linux",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
     path_arm64 = "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
 )
 
 deb_file(
     name = "controller_libc_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libc.so.6",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libc.so.6",
 )
@@ -352,7 +353,7 @@ filegroup(
 # same pattern as :controller_image above.
 #
 # All targets here are `manual`: they pull the C binary into the graph, and a
-# plain `bazel build //...` (default clang/glibc toolchain) must not build it
+# plain `bazel build //...` (default zig glibc toolchain) must not build it
 # (the -static glibc link would fail). The bundle graph reaches them only
 # through //:c_controller_transition, which injects the zig musl config.
 # =============================================================================

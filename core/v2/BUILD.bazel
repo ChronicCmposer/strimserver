@@ -15,6 +15,7 @@ load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tools/bazel:deb_file.bzl", "deb_file")
 load("//tools/bazel:platform_transition.bzl", "glibc_arch_transition")
+load("//tools/bazel:hermetic_actions.bzl", "write_file")
 load("//rules:build_info.bzl", "build_info")
 load(":glibc_ceiling.bzl", "GLIBC_VERSION_CEILING")
 
@@ -544,7 +545,7 @@ cc_test(
 # =============================================================================
 # strimserver:latest image (design §10.1/§11.5) -- FROM scratch.
 #
-# The image is assembled from the hermetic @trixie apt snapshot exactly like
+# The image is assembled from the pinned third_party/debian donor snapshot exactly like
 # //core:ffmpeg_image: the entrypoint at /usr/local/bin/strimserver, the glibc
 # loader + runtime closure at the canonical multiarch paths, an nsswitch.conf
 # for hostname resolution (the Twitch ingest host is a DNS name), and the baked
@@ -563,68 +564,69 @@ pkg_files(
     prefix = "/usr/local/bin",
 )
 
-# glibc loader + runtime closure from @trixie//libc6:data. The loader path is
+# glibc loader + runtime closure from @debian_donors//libc6:data. The loader
+# path is
 # arch-paired (amd64 /lib64/ld-linux-x86-64.so.2, arm64
 # /lib/ld-linux-aarch64.so.1); the multiarch library dir mirrors Debian.
 deb_file(
     name = "v2_ld_linux",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
     path_arm64 = "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
 )
 
 deb_file(
     name = "v2_libc_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libc.so.6",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libc.so.6",
 )
 
 deb_file(
     name = "v2_libm_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libm.so.6",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libm.so.6",
 )
 
 deb_file(
     name = "v2_libdl_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libdl.so.2",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libdl.so.2",
 )
 
 deb_file(
     name = "v2_libpthread_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libpthread.so.0",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libpthread.so.0",
 )
 
 deb_file(
     name = "v2_librt_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/librt.so.1",
     path_arm64 = "usr/lib/aarch64-linux-gnu/librt.so.1",
 )
 
 deb_file(
     name = "v2_libresolv_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libresolv.so.2",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libresolv.so.2",
 )
 
 deb_file(
     name = "v2_libnss_dns_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libnss_dns.so.2",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libnss_dns.so.2",
 )
 
 deb_file(
     name = "v2_libnss_files_so",
-    data = "@trixie//libc6:data",
+    data = "@debian_donors//libc6:data",
     path = "usr/lib/x86_64-linux-gnu/libnss_files.so.2",
     path_arm64 = "usr/lib/aarch64-linux-gnu/libnss_files.so.2",
 )
@@ -670,10 +672,10 @@ pkg_files(
 # with readelf: neither binary lists them in NEEDED), so the scratch image ships
 # neither -- no dead runtime files.
 
-genrule(
+write_file(
     name = "nsswitch_conf",
-    outs = ["nsswitch.conf.gen"],
-    cmd = "printf 'hosts: files dns\\n' > $@",
+    content = "hosts: files dns\n",
+    out = "nsswitch.conf.gen",
 )
 
 pkg_files(
@@ -710,13 +712,13 @@ pkg_files(
 # //core:ffmpeg_image: amd64 keeps LD_LIBRARY_PATH=/usr/lib64 for the CDI-
 # injected driver libs; arm64 points at its multiarch dir, where the glibc set
 # and the injected NVIDIA libs resolve.
-genrule(
+write_file(
     name = "image_env",
-    outs = ["strimserver.env.txt"],
-    cmd = select({
-        "//tools/bazel:is_amd64_target": "printf 'NVIDIA_VISIBLE_DEVICES=all\\nNVIDIA_DRIVER_CAPABILITIES=compute,utility,video\\nLD_LIBRARY_PATH=/usr/lib64' > $@",
-        "//tools/bazel:is_arm64_target": "printf 'NVIDIA_VISIBLE_DEVICES=all\\nNVIDIA_DRIVER_CAPABILITIES=compute,utility,video\\nLD_LIBRARY_PATH=/lib/aarch64-linux-gnu' > $@",
+    content = select({
+        "//tools/bazel:is_amd64_target": "NVIDIA_VISIBLE_DEVICES=all\nNVIDIA_DRIVER_CAPABILITIES=compute,utility,video\nLD_LIBRARY_PATH=/usr/lib64",
+        "//tools/bazel:is_arm64_target": "NVIDIA_VISIBLE_DEVICES=all\nNVIDIA_DRIVER_CAPABILITIES=compute,utility,video\nLD_LIBRARY_PATH=/lib/aarch64-linux-gnu",
     }),
+    out = "strimserver.env.txt",
 )
 
 pkg_tar(

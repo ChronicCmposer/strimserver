@@ -5,14 +5,14 @@
 #                         no protoc, no libprotobuf; what the ARM controller
 #                         links for protobuf wire format.
 #   - :protoc_gen_c     — the protoc plugin that generates .pb-c codecs.
-#                         Build-time tooling only: it links the trixie
+#                         Build-time tooling only: it links the pinned
 #                         snapshot's static libprotobuf.a/libprotoc.a (see
 #                         @libprotobuf_dev_arm64/@libprotoc_dev_arm64 in
 #                         MODULE.bazel) and its own protobuf-c.pb.cc generated
 #                         by the matching 3.21.12 protoc (so the generated C++
 #                         matches the linked libprotobuf headers).
 #
-# The codegen genrule that consumes :protoc_gen_c lives in
+# The codegen target that consumes :protoc_gen_c lives in
 # //third_party/containerd-api (it owns the generated codecs). The :runtime
 # library is genuinely portable C and builds for both linux_amd64 and
 # linux_arm64 (the select below names both arches; any third platform stays
@@ -23,6 +23,7 @@
 # regenerating them (see //third_party/containerd-api).
 
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("//tools/bazel:hermetic_actions.bzl", "protoc_cpp_gen")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -44,24 +45,14 @@ cc_library(
 # ---------------------------------------------------------------------------
 # protoc-gen-c plugin (codegen tooling; links trixie-snapshot libprotobuf)
 # ---------------------------------------------------------------------------
-genrule(
+protoc_cpp_gen(
     name = "protobuf_c_pb_gen",
-    srcs = [
-        "@protobuf_c//:protobuf-c/protobuf-c.proto",
-        "@protoc_linux_aarch64//:include/google/protobuf/descriptor.proto",
-        "@protobuf_compiler_arm64//:usr/bin/protoc",
-    ],
-    outs = ["protobuf-c/protobuf-c.pb.cc", "protobuf-c/protobuf-c.pb.h"],
-    # arm64-only with :protoc_gen_c (the only consumer): generates the plugin's
-    # own C++ from the arm64 3.21.12 protoc; amd64 never runs codegen.
+    proto = "@protobuf_c//:protobuf-c/protobuf-c.proto",
+    descriptor = "@protoc_linux_aarch64//:include/google/protobuf/descriptor.proto",
+    protoc = "@protobuf_compiler_arm64//:usr/bin/protoc",
+    out_cpp = "protobuf-c/protobuf-c.pb.cc",
+    out_h = "protobuf-c/protobuf-c.pb.h",
     target_compatible_with = ["@platforms//cpu:aarch64"],
-    cmd = "set -eu; " +
-          "SRC_ROOT=$$(dirname $$(dirname $(location @protobuf_c//:protobuf-c/protobuf-c.proto))); " +
-          "INC_ROOT=$$(dirname $$(dirname $$(dirname $(location @protoc_linux_aarch64//:include/google/protobuf/descriptor.proto)))); " +
-          "$(location @protobuf_compiler_arm64//:usr/bin/protoc) " +
-          "-I $$SRC_ROOT -I $$INC_ROOT " +
-          "--cpp_out=$(RULEDIR) " +
-          "$(location @protobuf_c//:protobuf-c/protobuf-c.proto)",
 )
 
 cc_binary(

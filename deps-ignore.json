@@ -156,80 +156,10 @@
     "until": "2027-03-31"
   },
   {
-    "id": "bzl-pin/qemu",
-    "reason": "11.1.x has no `buildkit-direct-execve` patch series upstream; stay on 11.0.4.",
-    "until": "2027-12-31"
-  },
-  {
     "id": "bazel-module/gazelle",
     "file": "MODULE.bazel",
     "reason": "2.0.0-beta.2 is a pre-release overriding rules_go's tested pin; wait for GA.",
     "until": "2027-03-31"
-  },
-  {
-    "id": "base-image/dash",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/busybox-static",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/gettext-base",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/ca-certificates",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/libfdk-aac2t64",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/libc6",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/coreutils",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/libbinutils",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/libsframe1",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/zlib1g",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/libzstd1",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/libgcc-s1",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
-  },
-  {
-    "id": "base-image/binutils-x86-64-linux-gnu",
-    "file": "MODULE.bazel",
-    "reason": "Debian trixie runtime package installed by the apt extension's pinned snapshot (MODULE.bazel apt.install); its version is fixed by the snapshot and has no independent upstream to compare."
   },
   {
     "id": "npm/@types/node",
@@ -289,6 +219,12 @@
     "id": "tool-binary/ca-certificates",
     "file": "third_party/ca-certificates/pin.json",
     "reason": "Pinned Mozilla NSS certdata.txt at a frozen gecko-dev commit, converted to the runtime PEM CA bundle; check-deps has no raw-file/commit resolver for Mozilla's root store. Re-evaluate when a certdata resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/debian-donors",
+    "file": "third_party/debian/pin.json",
+    "reason": "Pinned Debian trixie donor package table (snapshot 20261104T000000Z); every package/arch URL and SHA-256 is fixed by the snapshot and has no independent upstream to compare.",
     "until": "2027-06-30"
   },
   {
@@ -356,11 +292,6 @@
     "file": "MODULE.bazel",
     "reason": "protoc compiler binary pinned by http_archive; no automated upstream resolver is wired for this project. Re-evaluate when a protobuf-release resolver is added.",
     "until": "2027-06-30"
-  },
-  {
-    "id": "tool-binary/qemu_x86_64_patched",
-    "file": "MODULE.bazel",
-    "reason": "Patched qemu-x86_64 built by the qemu_x86_64 repo rule for cross-stripping the amd64 mediamtx binary; its version tracks the qemu script pin, so it is not independently resolvable."
   },
   {
     "id": "go/github.com/Microsoft/go-winio",
@@ -469,6 +400,18 @@
     "file": "third_party/cuda/pin.json",
     "reason": "CUDA redistributable bundle pinned by third_party/cuda/pin.json to the CUDA redistrib manifest (release_label 13.5.0); no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
     "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/glib",
+    "file": "third_party/glib/pin.json",
+    "reason": "Pinned Debian trixie static GLib closure (libgio-2.0-dev, libpcre2-dev, libsysprof-capture-4-dev) from snapshot 20261104T000000Z; every package URL and SHA-256 is fixed by the snapshot and has no independent upstream to compare.",
+    "until": "2027-06-30"
+  },
+  {
+    "id": "tool-binary/qemu",
+    "file": "third_party/qemu/pin.json",
+    "reason": "Pinned QEMU 11.0.4 source archive and committed buildkit-direct-execve patch/overlay set; 11.1.x has no verified buildkit-direct-execve series, so the pin stays on 11.0.4.",
+    "until": "2027-12-31"
   },
   {
     "id": "toolchain/Rust",

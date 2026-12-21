@@ -200,7 +200,7 @@ else
     fi
   fi
   if [ -z "$SYSROOT" ] || [ ! -d "$SYSROOT" ]; then
-    echo "ERROR: cannot locate the amd64 sysroot; pass --sysroot PATH (see tools/bazel/toolchains/cc_toolchain_config.bzl)" >&2
+    echo "ERROR: cannot locate the amd64 sysroot; pass --sysroot PATH (see @amd64_sysroot in MODULE.bazel)" >&2
     exit 1
   fi
 

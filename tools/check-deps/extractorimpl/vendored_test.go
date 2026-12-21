@@ -267,6 +267,9 @@ func TestExtractVendoredPinsRealRepo(t *testing.T) {
 		"nv-codec-headers": "n13.1.15.0",
 		"cuda":             "13.5.0",
 		"FFmpeg":           "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
+		"debian-donors":    "20261104T000000Z",
+		"glib":             "2.84.4-3~deb13u5",
+		"qemu":             "11.0.4",
 		// Every managed crate from third_party/rust/pins.json must be emitted
 		// too; managed directories themselves are skipped (they have no
 		// per-crate pin.json), so no unknowns may be produced above.

@@ -1,0 +1,130 @@
+{
+  "name": "debian-donors",
+  "version": "20261104T000000Z",
+  "snapshot": "20261104T000000Z",
+  "upstream": "https://snapshot.debian.org/archive/debian/20261104T000000Z",
+  "sha256": null,
+  "packages": {
+    "binutils-x86-64-linux-gnu": {
+      "version": "2.44-3",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/b/binutils/binutils-x86-64-linux-gnu_2.44-3_amd64.deb",
+        "sha256": "e6741ce95ff0f7a131c8d9faa3528ccbbc453078bbc62a97da81340ed7462c53"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/b/binutils/binutils-x86-64-linux-gnu_2.44-3_arm64.deb",
+        "sha256": "af80fafe2d2f855736799d403c8668b2272ae479ccc83ed469e98877e44c2b0b"
+      }
+    },
+    "busybox-static": {
+      "version": "1.37.0-6+b9",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/b/busybox/busybox-static_1.37.0-6+b9_amd64.deb",
+        "sha256": "598a3fd92bdafc34cd81196b2952ad36e910e47a4ecf162f8ce5e8e262598e53"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/b/busybox/busybox-static_1.37.0-6+b9_arm64.deb",
+        "sha256": "c833be48abfa16bc19c4966ec93e289ff1ce5d2f1476cad3a57bd105378cd15c"
+      }
+    },
+    "coreutils": {
+      "version": "9.7-3",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/c/coreutils/coreutils_9.7-3_amd64.deb",
+        "sha256": "1299ab6f9389a288eb2f5f3dd222c26cc777b9a2d5ecb6ee4cbd340cebcdada2"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/c/coreutils/coreutils_9.7-3_arm64.deb",
+        "sha256": "99b2531e8d16e4f2d3f239ae3cb57913ec1f43764d2d6cd5c69154cbb1e57f3e"
+      }
+    },
+    "dash": {
+      "version": "0.5.12-12",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/d/dash/dash_0.5.12-12_amd64.deb",
+        "sha256": "a8902cb6d8650134764a25fb80aec8589d858ef71ece1680a62e84816c37bb04"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/d/dash/dash_0.5.12-12_arm64.deb",
+        "sha256": "ce4c8688a1a3ea510186ba95aba74d4c49863094e47e1effc0b602839e840c04"
+      }
+    },
+    "libbinutils": {
+      "version": "2.44-3",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/b/binutils/libbinutils_2.44-3_amd64.deb",
+        "sha256": "4f4664c8a8f0ad0c8631c39fab02e3d8d86ccc6f4436a1d59f059dbcb0492679"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/b/binutils/libbinutils_2.44-3_arm64.deb",
+        "sha256": "c51c0cc0272202d00fc3e6da8b96bfed2a428c239b689363abddd3bac6bd7a02"
+      }
+    },
+    "libc6": {
+      "version": "2.41-12+deb13u4",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/glibc/libc6_2.41-12+deb13u4_amd64.deb",
+        "sha256": "967aa62605721081c3eb2a17650611a792aa802d76a6511d1840242623d204c9"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/glibc/libc6_2.41-12+deb13u4_arm64.deb",
+        "sha256": "8784eda966b189c777a384dac5ce009e8fc9b52d006926c5a013e7fa8aa688cc"
+      }
+    },
+    "libfdk-aac2t64": {
+      "version": "2.0.3-1",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/non-free/f/fdk-aac/libfdk-aac2t64_2.0.3-1_amd64.deb",
+        "sha256": "5daef9667f60c4693a1ac2a1bd60d50dbd904d6d9e24686682831f6d82e314ef"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/non-free/f/fdk-aac/libfdk-aac2t64_2.0.3-1_arm64.deb",
+        "sha256": "00c5e5fbc209a7e859765ae0751117c01ace9b809e1bd559cfcbd3d31373d3e5"
+      }
+    },
+    "libgcc-s1": {
+      "version": "14.2.0-19",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/gcc-14/libgcc-s1_14.2.0-19_amd64.deb",
+        "sha256": "3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/gcc-14/libgcc-s1_14.2.0-19_arm64.deb",
+        "sha256": "1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851"
+      }
+    },
+    "libsframe1": {
+      "version": "2.44-3",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/b/binutils/libsframe1_2.44-3_amd64.deb",
+        "sha256": "38f625dfdc582717029ac3a3e97c51d994ec2e7a0e9b230c6b44e40d1276311f"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/b/binutils/libsframe1_2.44-3_arm64.deb",
+        "sha256": "d4a90764fa79858347aaa3197bc4489404f005d9cdbea9b2ec75a607ea5ff518"
+      }
+    },
+    "libzstd1": {
+      "version": "1.5.7+dfsg-1",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-1_amd64.deb",
+        "sha256": "2f6a2aeacfc925eba8b00ac9139bc4bfccf8cacb09eb93de067074b26948eef9"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-1_arm64.deb",
+        "sha256": "924540bd59fdbfa77a0604360efdaca54411a43daf11c7e002a3c64791b67448"
+      }
+    },
+    "zlib1g": {
+      "version": "1.3.dfsg+really1.3.1-1+b1",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+b1_amd64.deb",
+        "sha256": "015be740d6236ad114582dea500c1d907f29e16d6db00566ca32fb68d71ac90d"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+b1_arm64.deb",
+        "sha256": "209aa5cf671e97b9eb0410844fa6df4cae2e75b0c72e7802ab6c8ece13e6ddef"
+      }
+    }
+  }
+}

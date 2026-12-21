@@ -39,7 +39,7 @@ The file is a JSON array of rule objects:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `id` | yes | The dependency identity, `category/name` (for example `npm/typescript`, `go/github.com/containerd/ttrpc`, `script-pin/CUDA`, `bzl-pin/qemu`). |
+| `id` | yes | The dependency identity, `category/name` (for example `npm/typescript`, `go/github.com/containerd/ttrpc`, `script-pin/CUDA`, `script-pin/qemu`). |
 | `file` | no | Scopes the rule to one repo-relative source file. Omitted or empty matches **any** file. |
 | `reason` | yes | The human justification for holding the pin. An empty or whitespace-only reason is not honored (the rule fails closed). |
 | `until` | no | Expiry as a calendar date `YYYY-MM-DD`. Omitted means the rule never expires. |
@@ -49,7 +49,7 @@ The file is a JSON array of rule objects:
 The identity is `category + "/" + name`, exactly as the finding's category and
 name appear in the report. The categories are the same ones documented in the
 tool README (`bazel-module`, `tool-binary`, `base-image`, `runtime`,
-`toolchain`, `ci-action`, `script-pin`, `bzl-pin`, `go`, `npm`, `ami`). A name
+`toolchain`, `ci-action`, `script-pin`, `go`, `npm`, `ami`). A name
 may itself contain slashes (e.g. `go/github.com/containerd/ttrpc`,
 `npm/@rollup/rollup-linux-arm64-gnu`); everything after the first `/` is the
 name.
@@ -59,9 +59,8 @@ name.
 Because the same logical pin can be declared in more than one file, a rule is
 usually scoped to the file it applies to. For example, the CUDA pin is declared
 in both `tools/ffmpeg-dist/build.sh` and `tools/ffmpeg-dist/publish.sh`, so it
-takes **two** rules — one per file. A rule with no `file` matches the
-dependency in every file (used for the `bzl-pin/qemu` rule, which has a single
-declaration).
+takes **two** rules — one per file. A rule with no `file` matches that
+dependency in every file.
 
 ### `reason`
 

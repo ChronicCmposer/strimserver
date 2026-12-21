@@ -9,19 +9,15 @@
   "by_source": {
     "MODULE.bazel:http_archive": 35,
     "MODULE.bazel:http_file": 4,
-    "MODULE.bazel:bazel_dep": 15,
-    "MODULE.bazel:single_version_override": 2,
-    "MODULE.bazel:apt.sources_list": 1,
-    "MODULE.bazel:apt.install": 13,
+    "MODULE.bazel:bazel_dep": 14,
+    "MODULE.bazel:single_version_override": 3,
     "MODULE.bazel:oci.pull": 1,
     "MODULE.bazel:tarball_strip_symlinks": 2,
     "MODULE.bazel:deb_extract": 6,
     "MODULE.bazel:amd64_sysroot": 6,
     "MODULE.bazel:s3_http_archive": 4,
     "MODULE.bazel:s3_http_file": 6,
-    "MODULE.bazel:qemu_x86_64 repo rule": 1,
     "tools/qemu/build-qemu.sh": 7,
-    "tools/bazel/qemu_x86_64.bzl": 1,
     "tools/openssh/build.sh": 5,
     "tools/openssh/publish.sh": 4,
     "tools/ffmpeg-dist/build.sh": 7,
@@ -30,7 +26,7 @@
     "deploy/aws/fish-deploy.sh": 2,
     "deploy/aws/.env.example": 1,
     "third_party/cuda/manifest.json": 16,
-    "third_party/pin.json": 28,
+    "third_party/pin.json": 31,
     ".env": 14,
     "streamdeck manifest": 4,
     "package.json": 10,
@@ -40,12 +36,7 @@
     "core/controller/go.mod require": 8,
     "lockfile transitive inventory": 4
   },
-  "totals": {
-    "total": 233,
-    "tracked_now": 115,
-    "to_add": 118,
-    "sources": 32
-  },
+  "totals": {"total": 220, "tracked_now": 112, "to_add": 108, "sources": 28},
   "entries": [
     {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "golangci_lint_linux_amd64", "version": "2.15.0", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "golangci_lint_linux_amd64:sha256", "version": "9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea", "kind": "integrity", "tracked_now": true},
@@ -82,12 +73,10 @@
     {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "libav", "version": "519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477", "kind": "integrity", "tracked_now": false},
     {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "nv_codec_headers", "version": "13.1.15", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "nv_codec_headers:sha256", "version": "2255bc74d038b95aa4be30f5f66322c2176acbdb90ada1851db6993536fbeaf7", "kind": "integrity", "tracked_now": true},
-
     {"source": "MODULE.bazel:http_file", "file": "MODULE.bazel", "name": "iperf3_apk", "version": "3.19.1-r1", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:http_file", "file": "MODULE.bazel", "name": "iperf3_apk:sha256", "version": "c8fa78ac30761d2dc47d5db7b9056a3b5cfdd565af173a4be1e4449a6b7fd664", "kind": "integrity", "tracked_now": true},
     {"source": "MODULE.bazel:http_file", "file": "MODULE.bazel", "name": "iperf3_apk_arm64", "version": "3.19.1-r1", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:http_file", "file": "MODULE.bazel", "name": "iperf3_apk_arm64:sha256", "version": "da2a7b7eaaa0fc1427897999578cef7deb9b283fe220ac0ae38f80e1fc584199", "kind": "integrity", "tracked_now": true},
-
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "platforms", "version": "1.1.0", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "bazel_skylib", "version": "1.9.2", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_shell", "version": "0.10.0", "kind": "version", "tracked_now": true},
@@ -96,66 +85,40 @@
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_go", "version": "0.65.0", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "gazelle", "version": "0.54.0", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "aspect_bazel_lib", "version": "2.22.5", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_distroless", "version": "0.9.4", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_oci", "version": "2.3.5", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_pkg", "version": "1.3.0", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "aspect_rules_js", "version": "3.6.1", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "aspect_rules_ts", "version": "3.10.1", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_nodejs", "version": "6.7.7", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "stackctl", "version": "0.3.4", "kind": "version", "tracked_now": true},
-
     {"source": "MODULE.bazel:single_version_override", "file": "MODULE.bazel", "name": "aspect_bazel_lib", "version": "2.22.5", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:single_version_override", "file": "MODULE.bazel", "name": "bazel_lib", "version": "3.8.0", "kind": "version", "tracked_now": true},
-
-    {"source": "MODULE.bazel:apt.sources_list", "file": "MODULE.bazel", "name": "debian", "version": "20261104T000000Z", "kind": "version", "tracked_now": true},
-
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "dash", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "busybox-static", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "gettext-base", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "ca-certificates", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "libfdk-aac2t64", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "libc6", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "coreutils", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "libbinutils", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "libsframe1", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "zlib1g", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "libzstd1", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "libgcc-s1", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:apt.install", "file": "MODULE.bazel", "name": "binutils-x86-64-linux-gnu", "version": "", "kind": "version", "tracked_now": false},
-
+    {"source": "MODULE.bazel:single_version_override", "file": "MODULE.bazel", "name": "rules_cc", "version": "0.2.28", "kind": "version", "tracked_now": true},
     {"source": "MODULE.bazel:oci.pull", "file": "MODULE.bazel", "name": "alpine", "version": "sha256:25109184c71bdad752c8312a8623239686a9a2071e8825f20acb8f2198c3f659", "kind": "integrity", "tracked_now": true},
-
     {"source": "MODULE.bazel:tarball_strip_symlinks", "file": "MODULE.bazel", "name": "libwebsockets", "version": "5.1.0", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:tarball_strip_symlinks", "file": "MODULE.bazel", "name": "libwebsockets:sha256", "version": "22d44a6440c424388e8a52aaf433cb519c631802d8f146e53eb346520c07376d", "kind": "integrity", "tracked_now": false},
-
     {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "libprotobuf_dev_arm64", "version": "3.21.12-11+deb13u1", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "libprotobuf_dev_arm64:sha256", "version": "26e311a867ef831d2378a33e772b1f21924261eedcefe08f7ce852c6176c2836", "kind": "integrity", "tracked_now": false},
     {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "libprotoc_dev_arm64", "version": "3.21.12-11+deb13u1", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "libprotoc_dev_arm64:sha256", "version": "405ec6e7b5dd99b73a84f4671af03b0b0d94b4a372c36a49c0f94457f40b36a9", "kind": "integrity", "tracked_now": false},
     {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "protobuf_compiler_arm64", "version": "3.21.12-11+deb13u1", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "protobuf_compiler_arm64:sha256", "version": "a873f75cbdf8054a23687e7c9b39ca1a93545edd22a581f4caa560756678f658", "kind": "integrity", "tracked_now": false},
-
     {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:libc6", "version": "2.41-11cross1", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:libc6:sha256", "version": "54ef8425cbc7c45888981e6ef23529df4d056688a6c71a415fcc95a404522b9f", "kind": "integrity", "tracked_now": false},
     {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:libgcc", "version": "14.2.0-19cross1", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:libgcc:sha256", "version": "c6642e5d83ad232573c2a45efb5b407b06eb61af2220eb1c922d0380dd446286", "kind": "integrity", "tracked_now": false},
     {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:linux_libc", "version": "6.12.38-1cross1", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:linux_libc:sha256", "version": "da463ddd3ee96b37c33f16da99c47b03b4e514888d3d853e73253ee73bd0d7d8", "kind": "integrity", "tracked_now": false},
-
     {"source": "MODULE.bazel:s3_http_archive", "file": "MODULE.bazel", "name": "ffmpeg_dist", "version": "8.1", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:s3_http_archive", "file": "MODULE.bazel", "name": "ffmpeg_dist:sha256", "version": "3531de59f1964dd849780d3d247993a1f2028e950873b47ccc05df154eda7e21", "kind": "integrity", "tracked_now": false},
     {"source": "MODULE.bazel:s3_http_archive", "file": "MODULE.bazel", "name": "ffmpeg_dist_arm64", "version": "8.1", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:s3_http_archive", "file": "MODULE.bazel", "name": "ffmpeg_dist_arm64:sha256", "version": "0884a4c8958677bd423f902b4617adc00d82c0bb2cbbede877583b9f245e1cc7", "kind": "integrity", "tracked_now": false},
-
     {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "offline_segment_dist", "version": "", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "offline_segment_dist:sha256", "version": "05ff15e41a61e9478b005135699a130e21a7efab21b6a1bcae1aa30bd3182f7d", "kind": "integrity", "tracked_now": false},
     {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "openssh_dist", "version": "", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "openssh_dist:sha256", "version": "74d02eeb7e4eb60c5218fcd7e6c62da5470a6a01264534ea51277ec4eee8946d", "kind": "integrity", "tracked_now": false},
     {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "openssh_dist_arm64", "version": "", "kind": "version", "tracked_now": false},
     {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "openssh_dist_arm64:sha256", "version": "c306f6388f3f5fbd37bca9421c9c89b08d6201da980a778f4589618779311f34", "kind": "integrity", "tracked_now": false},
-
-    {"source": "MODULE.bazel:qemu_x86_64 repo rule", "file": "MODULE.bazel", "name": "qemu_x86_64_patched", "version": "11.0.4", "kind": "version", "tracked_now": true},
-
     {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "distlib", "version": "0.4.4", "kind": "version", "tracked_now": true},
     {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "distlib-0.4.4-py2.py3-none-any.whl:sha256", "version": "cf09d55b1e85a89576b036aeb71550bfd68320f3f21761ca329eadadad918638", "kind": "integrity", "tracked_now": false},
     {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "qemu", "version": "8.2.2", "kind": "version", "tracked_now": false},
@@ -163,20 +126,15 @@
     {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "qemu-9.2.4.tar.xz:sha256", "version": "f3cc1c4eabfdb288218ac3e33763dbe9e276d8bc890b867a2335d58de2ddd39a", "kind": "integrity", "tracked_now": false},
     {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "qemu-11.0.2.tar.xz:sha256", "version": "3745f6ea88e2e87fe0dc838b2b1d4e0a770bf48e01a1d5a186842a1fff76ccf5", "kind": "integrity", "tracked_now": false},
     {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "qemu-11.0.4.tar.xz:sha256", "version": "b099a10abe4a98ac1a53a4f52cb2367651ad9fcd1c0531beb14921f1524ca9ae", "kind": "integrity", "tracked_now": false},
-
-    {"source": "tools/bazel/qemu_x86_64.bzl", "file": "tools/bazel/qemu_x86_64.bzl", "name": "qemu", "version": "11.0.4", "kind": "version", "tracked_now": true},
-
     {"source": "tools/openssh/build.sh", "file": "tools/openssh/build.sh", "name": "openssh-portable", "version": "10.6p2", "kind": "version", "tracked_now": true},
     {"source": "tools/openssh/build.sh", "file": "tools/openssh/build.sh", "name": "OPENSSH_TAG", "version": "V_10_6_P2", "kind": "version", "tracked_now": false},
     {"source": "tools/openssh/build.sh", "file": "tools/openssh/build.sh", "name": "GNU m4", "version": "1.4.21", "kind": "version", "tracked_now": true},
     {"source": "tools/openssh/build.sh", "file": "tools/openssh/build.sh", "name": "m4-1.4.21.tar.gz:sha256", "version": "38ae59f7a30bf9c108193cc5c25fbb06014f21e230c7ede2eff614f7b7c37ed8", "kind": "integrity", "tracked_now": false},
     {"source": "tools/openssh/build.sh", "file": "tools/openssh/build.sh", "name": "SOURCE_DATE_EPOCH", "version": "1786924800", "kind": "version", "tracked_now": false},
-
     {"source": "tools/openssh/publish.sh", "file": "tools/openssh/publish.sh", "name": "openssh-portable", "version": "10.6p2", "kind": "version", "tracked_now": true},
     {"source": "tools/openssh/publish.sh", "file": "tools/openssh/publish.sh", "name": "OPENSSH_TAG", "version": "V_10_6_P2", "kind": "version", "tracked_now": false},
     {"source": "tools/openssh/publish.sh", "file": "tools/openssh/publish.sh", "name": "amazonlinux", "version": "2023.12.20260817.0", "kind": "version", "tracked_now": true},
     {"source": "tools/openssh/publish.sh", "file": "tools/openssh/publish.sh", "name": "qemu", "version": "9.2.4", "kind": "version", "tracked_now": true},
-
     {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "ffmpeg", "version": "8.1", "kind": "version", "tracked_now": true},
     {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "FFMPEG_COMMIT", "version": "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8", "kind": "version", "tracked_now": false},
     {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "nv-codec-headers", "version": "n13.1.15.0", "kind": "version", "tracked_now": true},
@@ -184,7 +142,6 @@
     {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "CUDA", "version": "13.5.0", "kind": "version", "tracked_now": true},
     {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "debian", "version": "20261104T000000Z", "kind": "version", "tracked_now": true},
     {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "GENCODE", "version": "arch=compute_75,code=sm_75", "kind": "version", "tracked_now": false},
-
     {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "ffmpeg", "version": "8.1", "kind": "version", "tracked_now": true},
     {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "FFMPEG_COMMIT", "version": "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8", "kind": "version", "tracked_now": false},
     {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "nv-codec-headers", "version": "n13.1.15.0", "kind": "version", "tracked_now": true},
@@ -193,14 +150,10 @@
     {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "debian", "version": "20261104T000000Z", "kind": "version", "tracked_now": true},
     {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "GENCODE", "version": "arch=compute_75,code=sm_75", "kind": "version", "tracked_now": false},
     {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "qemu", "version": "8.2.2", "kind": "version", "tracked_now": true},
-
     {"source": "scripts/upload-artifact.sh", "file": "scripts/upload-artifact.sh", "name": "EXPECTED_SHA256", "version": "3531de59f1964dd849780d3d247993a1f2028e950873b47ccc05df154eda7e21", "kind": "integrity", "tracked_now": false},
-
     {"source": "deploy/aws/fish-deploy.sh", "file": "deploy/aws/fish-deploy.sh", "name": "fish", "version": "4.9.3", "kind": "version", "tracked_now": false},
     {"source": "deploy/aws/fish-deploy.sh", "file": "deploy/aws/fish-deploy.sh", "name": "fish-4.9.3-linux-x86_64.tar.xz:sha256", "version": "8f643d10ad1abb0ef7072764c01ceb5cf61b2d373fda400cf60f0bad69b7e095", "kind": "integrity", "tracked_now": false},
-
     {"source": "deploy/aws/.env.example", "file": "deploy/aws/.env.example", "name": "dlami", "version": "ami-0eb917ce8b21a5a71", "kind": "version", "tracked_now": true},
-
     {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_nvcc_linux_x86_64", "version": "13.5.37", "kind": "version", "tracked_now": true},
     {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_nvcc_linux_x86_64:sha256", "version": "ac41262734f3c62cd75a502081cfae093b03b846d7f9274d8b1eb41f83209b96", "kind": "integrity", "tracked_now": true},
     {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_nvcc_linux_sbsa", "version": "13.5.37", "kind": "version", "tracked_now": true},
@@ -245,7 +198,9 @@
     {"source": "third_party/pin.json", "file": "third_party/cuda/pin.json", "name": "cuda:sha256", "version": "401529e951b845788177f999c0756c520c4d0db1cd4cd05c0a295e331884b596", "kind": "integrity", "tracked_now": false},
     {"source": "third_party/pin.json", "file": "third_party/libav/pin.json", "name": "FFmpeg", "version": "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8", "kind": "version", "tracked_now": false},
     {"source": "third_party/pin.json", "file": "third_party/libav/pin.json", "name": "FFmpeg:sha256", "version": "519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477", "kind": "integrity", "tracked_now": false},
-
+    {"source": "third_party/pin.json", "file": "third_party/debian/pin.json", "name": "debian-donors", "version": "20261104T000000Z", "kind": "version", "tracked_now": false},
+    {"source": "third_party/pin.json", "file": "third_party/qemu/pin.json", "name": "qemu", "version": "11.0.4", "kind": "version", "tracked_now": false},
+    {"source": "third_party/pin.json", "file": "third_party/qemu/pin.json", "name": "qemu:sha256", "version": "b099a10abe4a98ac1a53a4f52cb2367651ad9fcd1c0531beb14921f1524ca9ae", "kind": "integrity", "tracked_now": false},
     {"source": ".env", "file": ".env", "name": "PROJECT_GO_VERSION_TAG", "version": "go1.27.4", "kind": "version", "tracked_now": false},
     {"source": ".env", "file": ".env", "name": "S3_BUCKET_NAME", "version": "strimserver.cvbn.cc", "kind": "version", "tracked_now": false},
     {"source": ".env", "file": ".env", "name": "DEPLOYMENT_SRC", "version": "s3://strimserver.cvbn.cc/${STRIMSERVER_C_X86_64_DEPLOYMENT_FILE_NAME}", "kind": "version", "tracked_now": false},
@@ -260,12 +215,10 @@
     {"source": ".env", "file": ".env", "name": "CFN_STACK_NAME", "version": "strimserver", "kind": "version", "tracked_now": false},
     {"source": ".env", "file": ".env", "name": "KEY_NAME", "version": "sd-experiment-key", "kind": "version", "tracked_now": false},
     {"source": ".env", "file": ".env", "name": "ENABLE_DDNS", "version": "true", "kind": "version", "tracked_now": false},
-
     {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "SDKVersion", "version": "2", "kind": "version", "tracked_now": false},
     {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "Software.MinimumVersion", "version": "6.6", "kind": "version", "tracked_now": false},
     {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "Nodejs.Version", "version": "24", "kind": "version", "tracked_now": false},
     {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "OS.mac.MinimumVersion", "version": "13", "kind": "version", "tracked_now": false},
-
     {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "packageManager", "version": "pnpm@12.23.0", "kind": "version", "tracked_now": true},
     {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "engines.node", "version": ">=26", "kind": "version", "tracked_now": false},
     {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "dependencies:@elgato/streamdeck", "version": "^2", "kind": "version", "tracked_now": true},
@@ -276,14 +229,12 @@
     {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "devDependencies:rollup", "version": "4.64.5", "kind": "version", "tracked_now": true},
     {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "devDependencies:tslib", "version": "^2", "kind": "version", "tracked_now": true},
     {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "devDependencies:typescript", "version": "6.0.3", "kind": "version", "tracked_now": true},
-
     {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/setup-go:go-version", "version": "1.27.4", "kind": "version", "tracked_now": false},
     {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/setup-node:node-version-file", "version": "tools/streamdeck-plugin/.nvmrc", "kind": "version", "tracked_now": false},
     {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/setup-node:cache", "version": "pnpm", "kind": "version", "tracked_now": false},
     {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/setup-node:cache-dependency-path", "version": "tools/streamdeck-plugin/pnpm-lock.yaml", "kind": "version", "tracked_now": false},
     {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/upload-artifact:name", "version": "deps-check", "kind": "version", "tracked_now": false},
     {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/upload-artifact:if-no-files-found", "version": "error", "kind": "version", "tracked_now": false},
-
     {"source": "CI uses", "file": ".github/workflows/controller-ci.yml", "name": "actions/checkout", "version": "v7.0.1", "kind": "version", "tracked_now": true},
     {"source": "CI uses", "file": ".github/workflows/no-infra-identifiers.yml", "name": "actions/checkout", "version": "v7.0.1", "kind": "version", "tracked_now": true},
     {"source": "CI uses", "file": ".github/workflows/ffmpeg-reproducibility.yml", "name": "actions/checkout", "version": "v7.0.1", "kind": "version", "tracked_now": true},
@@ -292,11 +243,9 @@
     {"source": "CI uses", "file": ".github/workflows/deps-check.yml", "name": "actions/setup-node", "version": "v7.0.0", "kind": "version", "tracked_now": true},
     {"source": "CI uses", "file": ".github/workflows/deps-check.yml", "name": "bazelbuild/setup-bazelisk", "version": "v3", "kind": "version", "tracked_now": true},
     {"source": "CI uses", "file": ".github/workflows/controller-ci.yml", "name": "bazelbuild/setup-bazelisk", "version": "v3", "kind": "version", "tracked_now": true},
-
     {"source": "toolchain", "file": ".bazelversion", "name": "Bazel", "version": "9.3.3", "kind": "version", "tracked_now": true},
     {"source": "toolchain", "file": "tools/streamdeck-plugin/.nvmrc", "name": "Node", "version": "26.13.1", "kind": "version", "tracked_now": true},
     {"source": "toolchain", "file": "core/controller/go.mod", "name": "Go", "version": "1.27.4", "kind": "version", "tracked_now": true},
-
     {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/coder/websocket", "version": "v1.8.15", "kind": "version", "tracked_now": true},
     {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/containerd/containerd/api", "version": "v1.11.1", "kind": "version", "tracked_now": true},
     {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/containerd/containerd/v2", "version": "v2.3.6", "kind": "version", "tracked_now": true},
@@ -305,7 +254,6 @@
     {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/opencontainers/image-spec", "version": "v1.1.1", "kind": "version", "tracked_now": true},
     {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/opencontainers/runtime-spec", "version": "v1.3.0", "kind": "version", "tracked_now": true},
     {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "google.golang.org/protobuf", "version": "v1.36.12-0.20260120151049-f2248ac996af", "kind": "version", "tracked_now": true},
-
     {"source": "lockfile transitive inventory", "file": "core/controller/go.sum", "name": "go.sum:transitive-module-pairs", "version": "128", "kind": "version", "tracked_now": false},
     {"source": "lockfile transitive inventory", "file": "tools/streamdeck-plugin/pnpm-lock.yaml", "name": "pnpm-lock:transitive-packages", "version": "53", "kind": "version", "tracked_now": false},
     {"source": "lockfile transitive inventory", "file": "MODULE.bazel.lock", "name": "MODULE.bazel.lock:bcr-registry-modules", "version": "49", "kind": "version", "tracked_now": false},

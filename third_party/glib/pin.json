@@ -1,0 +1,26 @@
+{
+  "name": "glib",
+  "version": "2.84.4-3~deb13u5",
+  "snapshot": "20261104T000000Z",
+  "upstream": "https://snapshot.debian.org/archive/debian/20261104T000000Z",
+  "sha256": null,
+  "owner_repo": null,
+  "arch": "arm64",
+  "packages": {
+    "libgio-2.0-dev": {
+      "version": "2.84.4-3~deb13u5",
+      "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/glib2.0/libgio-2.0-dev_2.84.4-3~deb13u5_arm64.deb",
+      "sha256": "1fe9975a28332e4606eab301902e8ab445365ee0ad7c3ddeba56cd0f658fadad"
+    },
+    "libpcre2-dev": {
+      "version": "10.46-1~deb13u2",
+      "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/p/pcre2/libpcre2-dev_10.46-1~deb13u2_arm64.deb",
+      "sha256": "2058dbcfa3839b9adc9a323c726e5fffc0a8dc35b99e255c9df14e42d0d05e00"
+    },
+    "libsysprof-capture-4-dev": {
+      "version": "48.0-2",
+      "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/s/sysprof/libsysprof-capture-4-dev_48.0-2_arm64.deb",
+      "sha256": "73f30f2a5ff7b378f8d47f1a3e1fcfac74043a4612bf0661c3ea4b96e6e27f98"
+    }
+  }
+}

@@ -1,0 +1,28 @@
+QEMU x86_64-linux-user (buildkit-direct-execve)
+================================================
+
+Upstream project : QEMU
+Pinned version   : 11.0.4
+Source archive   : https://download.qemu.org/qemu-11.0.4.tar.xz
+SHA-256          : b099a10abe4a98ac1a53a4f52cb2367651ad9fcd1c0531beb14921f1524ca9ae
+Bazel repo       : @qemu
+Source directory : third_party/qemu
+
+The archive's upstream COPYING and COPYING.LIB license texts remain in the
+fetched @qemu repository. QEMU is distributed under the GNU General Public
+License version 2 (with LGPL-2.1-or-later and permissive components as marked
+in the source files). The generated QAPI/trace/configure overlay committed
+under third_party/qemu/gen/ is derived from the same QEMU 11.0.4 sources and
+carries the same licenses as the files it reproduces.
+
+The buildkit-direct-execve patch series is derived from the tonistiigi/binfmt
+v11.0 patch set as committed in tools/qemu/qemu-patches-11.0/. The committed
+third_party/qemu/patches/ copies are converted to git unified diffs; patch
+0004 is rebased for the QEMU 11.0.4 linux-user loader_exec signature. The
+guest-fixture binary is built from third_party/qemu/guest-fixture.S and prints
+a fixed line; it contains no third-party code.
+
+Runtime dependencies linked into qemu-x86-64 come from third_party/glib
+(libglib-2.0, libpcre2-8, libsysprof-capture-4) and the Debian trixie cross
+sysroot @arm64_sysroot. Their license summaries are in third_party/glib/NOTICE
+and the Debian copyright files extracted under @glib_arm64//licenses/.

@@ -4,11 +4,11 @@
 def _materialize_executable_impl(ctx):
     src = ctx.file.src
     out = ctx.outputs.executable
-    ctx.actions.run_shell(
+    ctx.actions.run(
+        executable = ctx.executable._tool,
+        arguments = ["copy", src.path, out.path],
         inputs = [src],
         outputs = [out],
-        command = 'cp -f "$1" "$2" && chmod 0755 "$2"',
-        arguments = [src.path, out.path],
         mnemonic = "MaterializeWorkspaceTool",
     )
     return [DefaultInfo(files = depset([out]), executable = out)]
@@ -21,6 +21,11 @@ materialize_executable = rule(
         "src": attr.label(
             allow_single_file = True,
             mandatory = True,
+        ),
+        "_tool": attr.label(
+            default = Label("//tools/build_tool:build_tool"),
+            executable = True,
+            cfg = "exec",
         ),
     },
     doc = "Copies one pinned executable to the target's fixed bazel-bin output path.",

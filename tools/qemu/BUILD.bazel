@@ -1,5 +1,4 @@
-# The patched-qemu build script is consumed as a Bazel tool by the
-# @qemu_x86_64_patched repo rule (tools/bazel/qemu_x86_64.bzl); exposing it
-# here also lets the out-of-band artifact pipelines keep their direct
-# invocation of the script unchanged.
+# The patched-qemu build script is retained only for the out-of-band
+# ffmpeg-dist and openssh artifact pipelines; the in-tree hermetic build uses
+# //third_party/qemu:qemu-x86-64 instead and never invokes this script.
 exports_files(["build-qemu.sh"])

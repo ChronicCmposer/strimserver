@@ -151,34 +151,22 @@ var rustToolchainUseExtensionRe = regexp.MustCompile(
 )
 
 // ExtractModuleBazel reads MODULE.bazel and extracts every pinned dependency.
-// It also reads tools/bazel/qemu_x86_64.bzl to resolve the qemu_x86_64 repo
-// rule's version default, which the call site does not carry.
 func ExtractModuleBazel(root string) ([]common.Dependency, []common.ExtractionUnknown) {
-	defaults := repoRuleDefaults{qemuVersion: readQemuRepoRuleDefault(root)}
-	return common.ReadAndParse(root, "MODULE.bazel", func(data []byte, file string) ([]common.Dependency, []common.ExtractionUnknown) {
-		return parseModuleBazelWithDefaults(data, file, defaults)
-	})
+	return common.ReadAndParse(root, "MODULE.bazel", parseModuleBazel)
 }
 
 // ExtractModuleBazel must keep satisfying the common.Extractor contract.
 var _ common.Extractor = ExtractModuleBazel
 
-// parseModuleBazel is the pure parser used by tests and callers that have only
-// the MODULE.bazel bytes; the qemu repo-rule default is absent, so its call
-// fails closed unless parseModuleBazelWithDefaults supplies it.
-func parseModuleBazel(data []byte, file string) ([]common.Dependency, []common.ExtractionUnknown) {
-	return parseModuleBazelWithDefaults(data, file, repoRuleDefaults{})
-}
-
-// parseModuleBazelWithDefaults extracts every pinned dependency declared in
-// MODULE.bazel: bazel_dep module registry pins, single_version_override module
-// version pins, http_archive/http_file downloads, the apt.sources_list Debian
-// snapshot, the digest-pinned oci.pull base image, and the repo-rule pins
+// parseModuleBazel extracts every pinned dependency declared in MODULE.bazel:
+// bazel_dep module registry pins, single_version_override module version pins,
+// http_archive/http_file downloads, the apt.sources_list Debian snapshot, the
+// digest-pinned oci.pull base image, and the repo-rule pins
 // (tarball_strip_symlinks, deb_extract, amd64_sysroot, apt.install,
-// s3_http_archive/s3_http_file, qemu_x86_64) driven by the repoRuleSpecs table.
-// Each policy is a pure helper that scans the same content for its own call
-// form; the ordered aggregation preserves the original declaration order.
-func parseModuleBazelWithDefaults(data []byte, file string, defaults repoRuleDefaults) ([]common.Dependency, []common.ExtractionUnknown) {
+// s3_http_archive/s3_http_file) driven by the repoRuleSpecs table. Each policy
+// is a pure helper that scans the same content for its own call form; the
+// ordered aggregation preserves the original declaration order.
+func parseModuleBazel(data []byte, file string) ([]common.Dependency, []common.ExtractionUnknown) {
 	content := string(data)
 	var deps []common.Dependency
 	var unknowns []common.ExtractionUnknown
@@ -190,9 +178,7 @@ func parseModuleBazelWithDefaults(data []byte, file string, defaults repoRuleDef
 		parseHTTPFile,
 		parseAPTSourcesList,
 		parseOCIPull,
-		func(content, file string) ([]common.Dependency, []common.ExtractionUnknown) {
-			return parseRepoRules(content, file, defaults)
-		},
+		parseRepoRules,
 	}
 	for _, pass := range passes {
 		gotDeps, gotUnknowns := pass(content, file)

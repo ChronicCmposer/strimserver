@@ -1,3 +1,31 @@
+load(":cc_sysroot.bzl", "cc_sysroot")
+
+constraint_value(
+    name = "hermetic_llvm_target",
+    constraint_setting = "@zig_sdk//libc:variant",
+    visibility = ["//visibility:public"],
+)
+
+cc_sysroot(
+    name = "arm64_sysroot",
+    gcc_lib_dir = "@arm64_sysroot//:gcc_lib_dir",
+    include_dir = "@arm64_sysroot//:include_dir",
+    lib_dir = "@arm64_sysroot//:lib_dir",
+    visibility = ["//visibility:public"],
+)
+
+platform(
+    name = "linux_arm64_hermetic_llvm",
+    constraint_values = [
+        "@llvm//constraints/cxxstdlib:libcxx",
+        "@llvm//constraints/libc:gnu.2.41",
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+        "//tools/bazel:hermetic_llvm_target",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 platform(
     name = "linux_amd64",
     constraint_values = [
@@ -62,9 +90,9 @@ platform(
 )
 
 # True when the *exec* platform is x86_64 (matches the host arch for
-# genrules). Used by core/BUILD.bazel's mediamtx cross-strip genrule to run
-# the native `strip` on amd64 hosts and select the qemu emulator tool away,
-# so amd64 builds never fetch or build @qemu_x86_64_patched.
+# genrules). Used by the core/BUILD.bazel and core/controller/c/BUILD.bazel
+# QEMU tool aliases to select the native x86_64 path and keep amd64 hosts
+# from fetching or building the aarch64 //third_party/qemu target.
 config_setting(
     name = "is_x86_64_exec",
     constraint_values = ["@platforms//cpu:x86_64"],

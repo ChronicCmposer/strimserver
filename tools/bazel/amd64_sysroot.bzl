@@ -1,20 +1,20 @@
 """Hermetic amd64 glibc static sysroot built from Debian trixie cross debs.
 
-The clang cross-toolchain (registered in MODULE.bazel) links linux/amd64
-binaries on this aarch64 host. This rule assembles the `--sysroot` it needs
-from three `Architecture: all` Debian cross dev packages fetched from
-snapshot.debian.org (the same 20260824T082821Z pin as the @trixie apt
-extension and the deb_extract dev debs above):
+This sysroot is retained for the out-of-band amd64 clang/differential
+tooling. It assembles the `--sysroot` tree from three `Architecture: all`
+Debian cross dev packages fetched from
+snapshot.debian.org (the same 20261104T000000Z pin as the third_party/debian
+donor pin and the deb_extract dev debs above):
 
   * libc6-dev-amd64-cross        -- crt1.o/crti.o/crtn.o, libc.a, libm.a,
                                     libpthread.a, libdl.a, the glibc headers;
   * linux-libc-dev-amd64-cross   -- the Linux UAPI headers;
   * libgcc-14-dev-amd64-cross    -- libgcc.a, libgcc_eh.a, crtbegin*/crtend*.
 
-Each .deb is a plain `ar` archive holding control.tar.xz + data.tar.xz, so
-`ar` + `tar` (POSIX tools the repo's other repo rules already assume, e.g.
-deb_extract.bzl) extract them. The three trees merge into one `sysroot/` tree
-in the layout the toolchain expects:
+Each .deb is a plain ar archive holding control.tar.xz + data.tar.xz, and
+Bazel's native repository extraction unpacks both layers without host tools.
+The three trees merge into one `sysroot/` tree in the layout the toolchain
+expects:
 
   sysroot/include/               -- all headers, glibc + kernel UAPI together
   sysroot/lib/                   -- crt*.o and the static archives (the glibc
@@ -31,48 +31,63 @@ names so lld resolves them from the script's own directory (or -L) -- the
 same trick OpenWrt applies to its cross sysroots.
 """
 
-def _run(ctx, command):
-    """Run one shell command, failing loudly with its stderr on a bad exit."""
-    result = ctx.execute(["/bin/sh", "-c", command], quiet = True)
-    if result.return_code != 0:
-        fail(
-            "{name}: `{command}` failed (exit {code}):\n{stderr}".format(
-                name = ctx.name,
-                command = command,
-                code = result.return_code,
-                stderr = result.stderr,
-            ),
-        )
+_LINKER_SCRIPTS = [
+    "sysroot/lib/libc.so",
+    "sysroot/lib/libm.so",
+    "sysroot/lib/libm.a",
+    "sysroot/lib/gcc/x86_64-linux-gnu/14/libgcc_s.so",
+]
 
-def _patch_linker_scripts(ctx):
-    """Rewrite absolute GROUP (...) members in GNU ld linker scripts to bare names.
+_LINKER_PREFIXES = [
+    "/usr/x86_64-linux-gnu/lib64/",
+    "/usr/x86_64-linux-gnu/lib/",
+    "/usr/lib/",
+    "/lib/",
+]
 
-    Only the small text scripts are touched: grep's -I keeps binary ar
-    archives (libc.a, libm-2.41.a, ...) that merely contain the string out of
-    the list, so the real archives stay byte-identical. The multiarch prefix
-    is stripped first (the literal OpenWrt `/usr/lib/` rule alone would leave
-    `/usr/x86_64-linux-gnu/lib/...` members half-patched); the generic
-    `/usr/lib/` and `/lib/` rules remain as a fallback for any non-multiarch
-    member.
-    """
-    _run(
-        ctx,
-        "grep -rlI -E 'GROUP \\(|OUTPUT_FORMAT' sysroot/lib | " +
-        "xargs -r sed -i " +
-        "'s,/usr/x86_64-linux-gnu/lib64/,,g; s,/usr/x86_64-linux-gnu/lib/,,g; " +
-        "s,/usr/lib/,,g; s,/lib/,,g'",
+def _extract_deb(ctx, deb_name, url, sha256, extracts):
+    ctx.download(
+        url = url,
+        output = deb_name,
+        sha256 = sha256,
     )
+    deb_dir = deb_name + ".parts"
+    ctx.extract(deb_name, output = deb_dir)
+    data_member = None
+    for child in ctx.path(deb_dir).readdir():
+        if child.basename.startswith("data.tar"):
+            data_member = str(child)
+            break
+    if data_member == None:
+        fail("{name}: no data.tar member in {url}".format(name = ctx.name, url = url))
+    for (output, strip_prefix) in extracts:
+        ctx.extract(
+            data_member,
+            output = output,
+            stripPrefix = strip_prefix,
+        )
+    ctx.delete(deb_name)
+    ctx.delete(deb_dir)
+
+def _rewrite_linker_scripts(ctx):
+    for path in _LINKER_SCRIPTS:
+        if not ctx.path(path).exists:
+            continue
+        content = ctx.read(path)
+        if "\000" in content:
+            continue
+        for prefix in _LINKER_PREFIXES:
+            content = content.replace(prefix, "")
+        ctx.file(path, content)
 
 def _verify_sysroot(ctx):
-    """Fail fast if the merged tree is missing a file the toolchain needs."""
     for required in [
         "sysroot/lib/crt1.o",
         "sysroot/lib/libc.a",
         "sysroot/lib/libm.a",
         "sysroot/lib/gcc/x86_64-linux-gnu/14/libgcc.a",
     ]:
-        check = ctx.execute(["test", "-f", required], quiet = True)
-        if check.return_code != 0:
+        if not ctx.path(required).exists:
             fail(
                 "{name}: merged sysroot is missing {missing}; the pinned Debian " +
                 "packages no longer have the expected layout -- re-verify the " +
@@ -83,39 +98,36 @@ def _verify_sysroot(ctx):
             )
 
 def _amd64_sysroot_impl(ctx):
-    for deb, url, sha256 in [
-        ("libc6.deb", ctx.attr.libc6_url, ctx.attr.libc6_sha256),
-        ("linux_libc.deb", ctx.attr.linux_libc_url, ctx.attr.linux_libc_sha256),
-        ("libgcc.deb", ctx.attr.libgcc_url, ctx.attr.libgcc_sha256),
-    ]:
-        ctx.download(
-            url = url,
-            output = deb,
-            sha256 = sha256,
-        )
+    _extract_deb(
+        ctx,
+        "libc6.deb",
+        ctx.attr.libc6_url,
+        ctx.attr.libc6_sha256,
+        [
+            ("sysroot/include", "usr/x86_64-linux-gnu/include"),
+            ("sysroot/lib", "usr/x86_64-linux-gnu/lib"),
+        ],
+    )
+    _extract_deb(
+        ctx,
+        "linux_libc.deb",
+        ctx.attr.linux_libc_url,
+        ctx.attr.linux_libc_sha256,
+        [
+            ("sysroot/include", "usr/x86_64-linux-gnu/include"),
+        ],
+    )
+    _extract_deb(
+        ctx,
+        "libgcc.deb",
+        ctx.attr.libgcc_url,
+        ctx.attr.libgcc_sha256,
+        [
+            ("sysroot/lib/gcc", "usr/lib/gcc-cross"),
+        ],
+    )
 
-    # Extract each deb into its own directory so the data.tar.xz members
-    # cannot collide, then merge the wanted subtrees into sysroot/.
-    for deb, extract_dir in [
-        ("libc6.deb", "extract/libc6"),
-        ("linux_libc.deb", "extract/linux_libc"),
-        ("libgcc.deb", "extract/libgcc"),
-    ]:
-        _run(
-            ctx,
-            "mkdir -p {dir} && (cd {dir} && ar x ../../{deb} && tar -xf data.tar.xz)".format(
-                dir = extract_dir,
-                deb = deb,
-            ),
-        )
-
-    _run(ctx, "mkdir -p sysroot/include sysroot/lib/gcc")
-    _run(ctx, "cp -a extract/libc6/usr/x86_64-linux-gnu/include/. sysroot/include/")
-    _run(ctx, "cp -a extract/linux_libc/usr/x86_64-linux-gnu/include/. sysroot/include/")
-    _run(ctx, "cp -a extract/libc6/usr/x86_64-linux-gnu/lib/. sysroot/lib/")
-    _run(ctx, "cp -a extract/libgcc/usr/lib/gcc-cross/x86_64-linux-gnu sysroot/lib/gcc/")
-
-    _patch_linker_scripts(ctx)
+    _rewrite_linker_scripts(ctx)
     _verify_sysroot(ctx)
 
     ctx.file(

@@ -1,0 +1,31 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_go//go:def.bzl", "go_test")
+
+_HERMETIC_LLVM = ["@llvm//constraints/libc:gnu.2.41"]
+
+cc_library(
+    name = "probe_lib",
+    srcs = ["probe_lib.c"],
+    hdrs = ["probe_lib.h"],
+    target_compatible_with = _HERMETIC_LLVM,
+)
+
+cc_binary(
+    name = "probe",
+    srcs = ["main.c"],
+    linkopts = ["-static"],
+    linkstatic = True,
+    target_compatible_with = _HERMETIC_LLVM,
+    deps = [
+        ":probe_lib",
+        "//tools/bazel:arm64_sysroot",
+    ],
+)
+
+go_test(
+    name = "probe_test",
+    srcs = ["probe_test.go"],
+    data = [":probe"],
+    env = {"HERMETIC_PROBE_BINARY": "$(location :probe)"},
+    target_compatible_with = _HERMETIC_LLVM,
+)

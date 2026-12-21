@@ -5,7 +5,7 @@
 // in all five places that record it:
 //
 //  1. the MODULE.bazel s3_http_archive(name = "ffmpeg_dist", ...) artifact name
-//  2. the MODULE.bazel apt.sources_list URI
+//  2. the third_party/debian/pin.json snapshot
 //  3. the tools/ffmpeg-dist/build.sh DEBIAN_SNAPSHOT default
 //  4. the tools/ffmpeg-dist/publish.sh DEBIAN_SNAPSHOT default
 //  5. the date documented in README.md
@@ -99,11 +99,11 @@ var snapshotChecks = []snapshotCheck{
 		describe: `the s3_http_archive(name = "ffmpeg_dist", ...) artifact name`,
 	},
 	{
-		name:     "module-bazel-apt-sources-list",
-		file:     "MODULE.bazel",
-		locate:   regexp.MustCompile(`(?s)apt\.sources_list\(.*?\n\)`),
-		date:     regexp.MustCompile(`snapshot\.debian\.org/archive/debian/(\d{8})T\d{6}Z`),
-		describe: "the apt.sources_list uris snapshot",
+		name:     "third-party-debian-pin-snapshot",
+		file:     "third_party/debian/pin.json",
+		locate:   regexp.MustCompile(`(?s)"snapshot":\s*"\d{8}T\d{6}Z"`),
+		date:     regexp.MustCompile(`"(\d{8})T\d{6}Z"`),
+		describe: "the third_party/debian/pin.json snapshot",
 	},
 	{
 		name:     "tools-ffmpeg-dist-build-sh",

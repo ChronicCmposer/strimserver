@@ -14,6 +14,7 @@
 
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools/bazel:c_controller_transition.bzl", "c_controller_transition")
 
 # The seven asm modules plus every header the preprocessing/assembly passes
 # include (cc_platform.h/cc_layout.inc + the six module headers). Each file
@@ -164,7 +165,7 @@ X86_64_ASM_COPTS = [
     # accepts everything by default, so a floor/cap only on the C-only
     # cc_binary would leave the .S modules ungated. Shared by every
     # per-module cc_library and the aggregate so the gate cannot be missed.
-    "-march=x86-64-v4",
+    "-march=x86_64_v4",
     "-mno-avx512f",
     "-mno-avx512vl",
     "-mno-avx512bw",
@@ -495,7 +496,7 @@ cc_binary(
 # =============================================================================
 
 cc_binary(
-    name = "controller_asm_x86_64",
+    name = "controller_asm_x86_64_bin",
     srcs = [
         "//core/controller/alternate/c:cc_grpc.c",
         "//core/controller/alternate/c:cc_ctr.c",
@@ -506,16 +507,17 @@ cc_binary(
         "//core/controller/alternate/c:cc_grpc_huff.inc",
     ],
     # C-only copts: srcs are just the C protocol layer (arch-neutral). The ISA
-    # floor/cap (-march=x86-64-v4 -mno-avx512*) lives on the asm compilation
+    # floor/cap (-march=x86_64_v4 -mno-avx512*) lives on the asm compilation
     # itself — controller_asm_lib_x86_64 above, which compiles the .S modules.
     copts = [
         "-std=gnu11",
+        "-D_GNU_SOURCE",
         "-Wall",
         "-Wextra",
         "-Werror",
     ],
-    # Static link: same rationale as controller_asm — the controller image
-    # is FROM scratch, so the binary needs no loader/libs at runtime.
+    # Static musl link via the hermetic zig musl transition: same rationale as
+    # controller_asm — the binary needs no loader/libs at runtime.
     linkopts = [
         "-lm",
         "-ldl",
@@ -531,4 +533,12 @@ cc_binary(
         "//third_party/containerd-api:codecs",
         "//third_party/libwebsockets:libwebsockets",
     ],
+)
+
+c_controller_transition(
+    name = "controller_asm_x86_64",
+    target = ":controller_asm_x86_64_bin",
+    to_arch = "amd64",
+    out = "controller_asm_x86_64",
+    tags = ["manual"],
 )

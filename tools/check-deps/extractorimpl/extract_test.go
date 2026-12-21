@@ -418,58 +418,6 @@ FFMPEG_DIST_ROOTFS="${FFMPEG_DIST_ROOTFS:-}"
 	}
 }
 
-// TestScrapeBzlPinQemu proves the qemu_x86_64 repo-rule default in
-// tools/bazel/qemu_x86_64.bzl yields exactly one bzl-pin/qemu dependency
-// carrying the pinned version, the download.qemu.org source, the bzl file, and
-// the cross-stripping note -- and never a script-pin qemu. The fixture carries
-// all three attrs (build_script, qemu_version, build_timeout) so the regex
-// provably targets only the qemu_version default.
-func TestScrapeBzlPinQemu(t *testing.T) {
-	const bzl = `
-qemu_x86_64 = repository_rule(
-    implementation = _qemu_x86_64_impl,
-    attrs = {
-        "build_script": attr.label(
-            default = "//tools/qemu:build-qemu.sh",
-            allow_single_file = True,
-            doc = "The patched-qemu build script (tracks changes via the label).",
-        ),
-        "qemu_version": attr.string(
-            default = "11.0.2",
-            doc = "QEMU_VERSION pin; must match a supported tools/qemu pin.",
-        ),
-        "build_timeout": attr.int(
-            default = 3600,
-            doc = "Seconds allowed for the qemu source build (meson/ninja).",
-        ),
-    },
-)
-`
-	deps, unknowns := scrapeBzlPinQemu([]byte(bzl), "tools/bazel/qemu_x86_64.bzl")
-	if len(unknowns) != 0 {
-		t.Fatalf("scrapeBzlPinQemu unknowns = %v, want none", unknowns)
-	}
-	if len(deps) != 1 {
-		t.Fatalf("scrapeBzlPinQemu deps = %v, want exactly one", deps)
-	}
-	if findDep(t, deps, "script-pin", "qemu") != nil {
-		t.Errorf("scrapeBzlPinQemu must not emit a script-pin qemu: %v", deps)
-	}
-	got := deps[0]
-	if got.Category != "bzl-pin" || got.Name != "qemu" || got.Version != "11.0.2" {
-		t.Errorf("bzl-pin qemu dep = %v, want bzl-pin/qemu 11.0.2", got)
-	}
-	if got.Source != "https://download.qemu.org" {
-		t.Errorf("bzl-pin qemu source = %q, want https://download.qemu.org", got.Source)
-	}
-	if got.File != "tools/bazel/qemu_x86_64.bzl" {
-		t.Errorf("bzl-pin qemu file = %q, want tools/bazel/qemu_x86_64.bzl", got.File)
-	}
-	if !strings.Contains(got.Note, "cross-stripping") {
-		t.Errorf("bzl-pin qemu note = %q, want one containing %q", got.Note, "cross-stripping")
-	}
-}
-
 // TestScrapeDlami proves deploy/aws/.env.example's pinned
 // IMAGE_BUILDER_PARENT_IMAGE yields exactly one ami/dlami dependency carrying
 // the pinned id, the env example file, and a us-east-2 annotation. The
@@ -674,7 +622,7 @@ func TestScanCallArgsQuoteAndCommentAware(t *testing.T) {
 }
 
 // TestExtractModuleBazelRealRepo is the integration guard: every repo-rule pin,
-// deb_extract, cross sysroot, apt.install package, s3 integrity pin, qemu call,
+// deb_extract, cross sysroot, s3 integrity pin,
 // and http_archive protoc pin that actually ships in this repo's MODULE.bazel is
 // extracted with its expected version. It locates the repo root by walking up
 // from the test working directory and skips when MODULE.bazel is absent (e.g. a
@@ -700,27 +648,12 @@ func TestExtractModuleBazelRealRepo(t *testing.T) {
 		{common.CategoryToolchain, "amd64_sysroot:libc6", "2.41-11cross1"},
 		{common.CategoryToolchain, "amd64_sysroot:libgcc", "14.2.0-19cross1"},
 		{common.CategoryToolchain, "amd64_sysroot:linux_libc", "6.12.38-1cross1"},
-		{common.CategoryToolBinary, "qemu_x86_64_patched", "11.0.4"},
 		{common.CategoryToolBinary, "protoc_linux_aarch64", "36.2"},
 		{common.CategoryToolBinary, "protoc_linux_x86_64", "36.2"},
 	}
 	for _, tc := range named {
 		if got := findDepVersion(t, deps, tc.category, tc.name, tc.version); got == nil {
 			t.Errorf("%s %q version %q not extracted", tc.category, tc.name, tc.version)
-		}
-	}
-
-	// The 13 apt.install packages, each a versionless base-image donor (the
-	// pinned snapshot governs, not a per-package version).
-	aptPackages := []string{
-		"dash", "busybox-static", "gettext-base", "ca-certificates",
-		"libfdk-aac2t64", "libc6", "coreutils", "libbinutils", "libsframe1",
-		"zlib1g", "libzstd1", "libgcc-s1", "binutils-x86-64-linux-gnu",
-	}
-	for _, name := range aptPackages {
-		got := findDep(t, deps, common.CategoryBaseImage, name)
-		if got == nil || got.Version != "" {
-			t.Errorf("apt.install package %q not extracted as a versionless base-image donor: %v", name, got)
 		}
 	}
 
