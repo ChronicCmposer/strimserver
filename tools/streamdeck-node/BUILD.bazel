@@ -1,0 +1,128 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_test")
+load("//rules:node_runtime.bzl", "node_runtime")
+load("//tools/bazel:deb_file.bzl", "deb_file")
+
+package(default_visibility = ["//visibility:public"])
+
+go_binary(
+    name = "runtime_tree",
+    srcs = ["runtime_tree/main.go"],
+    pure = "on",
+)
+
+go_binary(
+    name = "launcher",
+    srcs = ["launcher/main.go"],
+    pure = "on",
+)
+
+filegroup(
+    name = "node_elf",
+    srcs = select({
+        "//tools/bazel:is_arm64_target": ["@nodejs_linux_arm64//:node_bin"],
+        "//tools/bazel:is_amd64_target": ["@nodejs_linux_amd64//:node_bin"],
+    }),
+)
+
+deb_file(
+    name = "loader_amd64",
+    data = "@debian_donors//libc6/amd64:data",
+    path = "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+)
+
+deb_file(
+    name = "loader_arm64",
+    data = "@debian_donors//libc6/arm64:data",
+    path = "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+)
+
+filegroup(
+    name = "loader",
+    srcs = select({
+        "//tools/bazel:is_arm64_target": [":loader_arm64"],
+        "//tools/bazel:is_amd64_target": [":loader_amd64"],
+    }),
+)
+
+deb_file(
+    name = "libc_so",
+    data = "@debian_donors//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/libc.so.6",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libc.so.6",
+)
+
+deb_file(
+    name = "libm_so",
+    data = "@debian_donors//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/libm.so.6",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libm.so.6",
+)
+
+deb_file(
+    name = "libpthread_so",
+    data = "@debian_donors//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/libpthread.so.0",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libpthread.so.0",
+)
+
+deb_file(
+    name = "libdl_so",
+    data = "@debian_donors//libc6:data",
+    path = "usr/lib/x86_64-linux-gnu/libdl.so.2",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libdl.so.2",
+)
+
+deb_file(
+    name = "libgcc_s_so",
+    data = "@debian_donors//libgcc-s1:data",
+    path = "usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libgcc_s.so.1",
+)
+
+deb_file(
+    name = "libatomic_so",
+    data = "@debian_donors//libatomic1:data",
+    path = "usr/lib/x86_64-linux-gnu/libatomic.so.1.2.0",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libatomic.so.1.2.0",
+    out = "libatomic.so.1",
+)
+
+deb_file(
+    name = "libstdcxx_so",
+    data = "@debian_donors//libstdc++6:data",
+    path = "usr/lib/x86_64-linux-gnu/libstdc++.so.6.0.33",
+    path_arm64 = "usr/lib/aarch64-linux-gnu/libstdc++.so.6.0.33",
+    out = "libstdc++.so.6",
+)
+
+node_runtime(
+    name = "streamdeck_node_runtime",
+    node = ":node_elf",
+    loader = ":loader",
+    libs = [
+        ":libc_so",
+        ":libm_so",
+        ":libpthread_so",
+        ":libdl_so",
+        ":libgcc_s_so",
+        ":libatomic_so",
+        ":libstdcxx_so",
+    ],
+    out = "streamdeck_node_runtime",
+)
+
+go_test(
+    name = "closure_test",
+    srcs = ["closure_test.go"],
+    args = [
+        "$(rootpath :streamdeck_node_runtime)",
+        "$(rootpath :launcher)",
+        "$(rootpath //tools/streamdeck-plugin:rollup_native_addon)",
+    ],
+    data = [
+        ":streamdeck_node_runtime",
+        ":launcher",
+        "//tools/streamdeck-plugin:rollup_native_addon",
+    ],
+    pure = "on",
+)

@@ -33,11 +33,13 @@ var debianExpectedPackages = []string{
 	"busybox-static",
 	"coreutils",
 	"dash",
+	"libatomic1",
 	"libbinutils",
 	"libc6",
 	"libfdk-aac2t64",
 	"libgcc-s1",
 	"libsframe1",
+	"libstdc++6",
 	"libzstd1",
 	"zlib1g",
 }

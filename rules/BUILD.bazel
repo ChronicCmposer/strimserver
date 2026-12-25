@@ -1,3 +1,6 @@
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["build_info.bzl"])
+exports_files([
+    "build_info.bzl",
+    "node_runtime.bzl",
+])

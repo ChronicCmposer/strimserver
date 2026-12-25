@@ -49,6 +49,17 @@
         "sha256": "ce4c8688a1a3ea510186ba95aba74d4c49863094e47e1effc0b602839e840c04"
       }
     },
+    "libatomic1": {
+      "version": "14.2.0-19",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/gcc-14/libatomic1_14.2.0-19_amd64.deb",
+        "sha256": "212b399aae2f7299203d261a57e49372e09565a9a5ea971905f94a3960366c05"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/gcc-14/libatomic1_14.2.0-19_arm64.deb",
+        "sha256": "7ccff90234484bf21ae5ecb79d25b6a84b2f4038f65dd139085b2e3a937cd8dc"
+      }
+    },
     "libbinutils": {
       "version": "2.44-3",
       "amd64": {
@@ -102,6 +113,17 @@
       "arm64": {
         "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/b/binutils/libsframe1_2.44-3_arm64.deb",
         "sha256": "d4a90764fa79858347aaa3197bc4489404f005d9cdbea9b2ec75a607ea5ff518"
+      }
+    },
+    "libstdc++6": {
+      "version": "14.2.0-19",
+      "amd64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/gcc-14/libstdc++6_14.2.0-19_amd64.deb",
+        "sha256": "ab1fa05837aa7a92aae748fd07a18a35f7d18bb4a71c4724fe2bbf0e32089de0"
+      },
+      "arm64": {
+        "url": "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/gcc-14/libstdc++6_14.2.0-19_arm64.deb",
+        "sha256": "6669b0c52a2e7c6af9adfdabce3ff6e286065cdfbc7b85280862b5f799daebee"
       }
     },
     "libzstd1": {

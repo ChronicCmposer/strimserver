@@ -1,0 +1,8 @@
+load("@rules_nodejs//nodejs:toolchain.bzl", "nodejs_toolchain")
+
+package(default_visibility = ["//visibility:public"])
+
+nodejs_toolchain(
+    name = "streamdeck_node_toolchain",
+    node = "//tools/streamdeck-node:launcher",
+)

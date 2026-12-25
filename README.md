@@ -446,7 +446,7 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
 | `libfdk-aac` | `libfdk-aac2t64` (Debian trixie package from `@debian_donors`) | Legacy v1 ffmpeg image; v2 links the vendored `@libfdk_aac` build above |
 | busybox | `busybox-static` (Debian trixie package from `@debian_donors`) | Legacy v1 scratch ffmpeg image only (`gettext-base`/`ca-certificates` Debian packages were dropped because no image consumes them: envsubst is replaced in C and the CA bundle comes from `third_party/ca-certificates`) |
 | iperf3 | `3.19.1-r1` `.apk` (`@iperf3_apk` http_file) on alpine `3.23.3` (digest-pinned `@alpine_linux_amd64` oci.pull) | Optional bandwidth-test image |
-| Node.js | `26.13.1` (from `tools/streamdeck-plugin/.nvmrc` via rules_nodejs `node_version_from_nvmrc`) | Stream Deck plugin build |
+| Node.js | `26.13.1` (from `tools/streamdeck-plugin/.nvmrc` via rules_nodejs `node_version_from_nvmrc`) | Stream Deck plugin build, run through the local hermetic launcher/runtime in `//tools/streamdeck-node` with `//toolchains:streamdeck_node_toolchain` |
 | [pnpm](https://pnpm.io) | `12.23.0` (from `tools/streamdeck-plugin/package.json` `packageManager`) | Stream Deck plugin dependency install and build |
 
 > Note: the FFmpeg build currently compiles for `sm_75`
