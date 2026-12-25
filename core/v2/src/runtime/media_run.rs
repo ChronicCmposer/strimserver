@@ -54,29 +54,29 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         media_time_us: i64,
         source: SourceId,
     ) -> Result<(), TaskError> {
-        match self.audio_liveness.observe_media(media_time_us) {
+        match self.segment.audio_liveness.observe_media(media_time_us) {
             Liveness::Alive => {
-                if *self.audio_presence == AudioPresence::Absent {
-                    self.fill_silence_to(*self.last_video_output, source)?;
+                if self.segment.audio_presence == AudioPresence::Absent {
+                    self.fill_silence_to(self.segment.last_video_output, source)?;
                 }
                 Ok(())
             }
             Liveness::Stalled { silent_for_us } => {
-                *self.audio_presence = AudioPresence::Absent;
+                self.segment.audio_presence = AudioPresence::Absent;
                 self.resources.metrics.inc_audio_liveness_stalls();
                 log::warn!(
                     target: "media",
                     "audio liveness stalled: no audio frame for {} us of media time",
                     silent_for_us
                 );
-                self.fill_silence_to(*self.last_video_output, source)?;
-                if *self.audio_stall_recoveries == 0 {
+                self.fill_silence_to(self.segment.last_video_output, source)?;
+                if self.segment.audio_stall_recoveries == 0 {
                     return Err(restartable(RestartableError::DecodeDied(format!(
                         "audio stalled for {silent_for_us} us of media time after \
                          {MAX_AUDIO_STALL_RECOVERIES} in-run recoveries"
                     ))));
                 }
-                *self.audio_stall_recoveries -= 1;
+                self.segment.audio_stall_recoveries -= 1;
                 self.recover_audio_stall(silent_for_us)
             }
         }
@@ -87,12 +87,20 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         target_output_90k: i64,
         source: SourceId,
     ) -> Result<(), TaskError> {
-        if *self.audio_presence == AudioPresence::Present {
+        if self.segment.audio_presence == AudioPresence::Present {
             return Ok(());
         }
+        self.emit_silence_until(target_output_90k, source)
+    }
+
+    fn emit_silence_until(
+        &mut self,
+        target_output_90k: i64,
+        source: SourceId,
+    ) -> Result<(), TaskError> {
         let generator = SilenceGenerator::new();
         let mut emitted = 0usize;
-        while self.rebaser.next_audio_out() < target_output_90k
+        while self.segment.timeline.next_audio_out() < target_output_90k
             && emitted < MAX_SILENCE_FRAMES_PER_OBSERVATION
         {
             let frame = generator.next_frame().map_err(|error| {
@@ -101,7 +109,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             let trace = FrameTrace::new(
                 MEDIA_AUDIO,
                 trace_source_id(source),
-                *self.generation,
+                self.segment.id.get(),
             );
             if let FrameEmit::AtBoundary =
                 self.emit_pcm_frame(frame, AAC_FRAME_SAMPLES as i64, trace)?
@@ -113,35 +121,27 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         Ok(())
     }
 
+    fn fill_audio_source_gap(&mut self, gap_90k: i64) {
+        self.segment.audio_samples = self
+            .segment
+            .audio_samples
+            .saturating_add(OutputTimeline::audio_samples_for_output(gap_90k));
+    }
+
     fn recover_audio_stall(&mut self, silent_for_us: i64) -> Result<(), TaskError> {
-        self.resources.reset_epoch().map_err(|error| {
-            restartable(RestartableError::DecodeDied(format!(
-                "audio stall recovery epoch reset: {error}"
-            )))
-        })?;
+        self.segment
+            .start_source_segment(self.resources, SourceTransition::AudioStallRecovery)
+            .map_err(|error| {
+                restartable(RestartableError::DecodeDied(format!(
+                    "audio stall recovery source segment: {error}"
+                )))
+            })?;
         log::warn!(
             target: "media",
-            "audio stall recovery: resetting source epoch after {} us without audio ({}) attempts left",
+            "audio stall recovery: resetting source segment after {} us without audio ({}) attempts left",
             silent_for_us,
-            *self.audio_stall_recoveries
+            self.segment.audio_stall_recoveries
         );
-        begin_source_epoch(
-            &mut *self.resources,
-            &mut EpochState {
-                rebaser: &mut *self.rebaser,
-                audio_packet_clock: &mut *self.audio_packet_clock,
-                audio_samples: &mut *self.audio_samples,
-                video_sink_tb: &mut *self.video_sink_tb,
-                force_idr: &mut *self.force_idr,
-                video_tracker: &mut *self.video_tracker,
-                audio_tracker: &mut *self.audio_tracker,
-                generation: &mut *self.generation,
-                audio_presence: *self.audio_presence,
-            },
-            &mut *self.audio_liveness,
-            &mut *self.audio_presence,
-        );
-        *self.audio_presence = AudioPresence::Absent;
         Ok(())
     }
 
@@ -152,6 +152,16 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         source: SourceId,
     ) -> Result<(), TaskError> {
         let media_time_us = packet_media_time_us(packet);
+        let time_base = packet.time_base();
+        if time_base.num > 0 && time_base.den > 0 {
+            let gap_90k = self
+                .segment
+                .timeline
+                .audio_source_gap_output_90k(media_time_us, AAC_FRAME_SAMPLES as i64);
+            if gap_90k > 0 {
+                self.fill_audio_source_gap(gap_90k);
+            }
+        }
         let decode = self.audio_send_packet(packet, timing, source, media_time_us)?;
         while let Some(frame) = self.audio_next_decoded_frame(media_time_us)? {
             let filter_enter_ns = trace::monotonic_ns();
@@ -187,14 +197,20 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             if error.code != AVERROR_EAGAIN {
                 self.resources.metrics.inc_audio_frames_dropped("decode");
                 let mut failed =
-                    trace_base(timing, MEDIA_AUDIO, source, *self.generation, packet);
+                    trace_base(
+                        timing,
+                        MEDIA_AUDIO,
+                        source,
+                        self.segment.id.get(),
+                        packet,
+                    );
                 failed
                     .stage_mut(STAGE_DECODE)
                     .mark(decode_enter_ns, decode_exit_ns);
                 failed.mark_drop(STAGE_DECODE, DROP_DECODE_ERROR);
                 self.resources.telemetry.record(failed);
                 tolerate_audio_decode_error(
-                    self.audio_tracker,
+                    &mut self.segment.audio_tracker,
                     media_time_us,
                     "send_packet",
                     &error.description(),
@@ -213,10 +229,10 @@ impl<S: RtmpSession> MediaRun<'_, S> {
     ) -> Result<Option<Frame>, TaskError> {
         match self.resources.source.audio_decoder.receive_frame() {
             Ok(Some(frame)) => {
-                self.audio_tracker.record_success();
-                self.audio_liveness.note_frame(media_time_us);
-                *self.audio_presence = AudioPresence::Present;
-                *self.audio_stall_recoveries = MAX_AUDIO_STALL_RECOVERIES;
+                self.segment.audio_tracker.record_success();
+                self.segment.audio_liveness.note_frame(media_time_us);
+                self.segment.audio_presence = AudioPresence::Present;
+                self.segment.audio_stall_recoveries = MAX_AUDIO_STALL_RECOVERIES;
                 Ok(Some(frame))
             }
             Ok(None) => Ok(None),
@@ -226,7 +242,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                 }
                 self.resources.metrics.inc_audio_frames_dropped("decode");
                 tolerate_audio_decode_error(
-                    self.audio_tracker,
+                    &mut self.segment.audio_tracker,
                     media_time_us,
                     "receive_frame",
                     &error.description(),
@@ -249,7 +265,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         if let Err(error) = self.resources.source.audio_filter.push_frame(&mut frame) {
             self.resources.metrics.inc_audio_frames_dropped("filter");
             tolerate_audio_decode_error(
-                self.audio_tracker,
+                &mut self.segment.audio_tracker,
                 media_time_us,
                 "filter push_frame",
                 &error.description(),
@@ -278,7 +294,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                 Err(error) => {
                     self.resources.metrics.inc_audio_frames_dropped("filter");
                     tolerate_audio_decode_error(
-                        self.audio_tracker,
+                        &mut self.segment.audio_tracker,
                         media_time_us,
                         "filter pull_frame",
                         &error.description(),
@@ -304,7 +320,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             timing,
             MEDIA_AUDIO,
             trace_source_id(source),
-            *self.generation,
+            self.segment.id.get(),
             packet,
         );
         audio_trace
@@ -322,8 +338,11 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         samples: i64,
         mut audio_trace: FrameTrace,
     ) -> Result<FrameEmit, TaskError> {
-        let output = self.rebaser.rebase_audio(*self.audio_samples, samples);
-        *self.audio_samples = self.audio_samples.saturating_add(samples);
+        let output = self
+            .segment
+            .timeline
+            .audio_output_from_samples(self.segment.audio_samples, samples);
+        self.segment.audio_samples = self.segment.audio_samples.saturating_add(samples);
         if self
             .timer
             .tail_cut_pts()
@@ -345,7 +364,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         audio_trace
             .stage_mut(STAGE_ENCODE)
             .mark(encode_enter_ns, encode_submit_exit_ns);
-        let packet_pts = self.audio_packet_clock.next_out().max(pts);
+        let packet_pts = self.segment.audio_packet_clock.next_out().max(pts);
         let trace_source = audio_trace.source;
         stash_pending_audio(
             &mut self.resources.pending_audio_encode,
@@ -356,7 +375,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         drain_encoded_limited(
             &mut self.resources.audio_encoder,
             self.mux,
-            PacketTimestamps::audio(self.audio_packet_clock, pts, samples),
+            PacketTimestamps::audio(&mut self.segment.audio_packet_clock, pts, samples),
             usize::MAX,
             DrainBoundary::None,
             &mut *self.packet_spans,
@@ -367,7 +386,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             self.packet_spans.as_slice(),
             &mut self.resources.pending_audio_encode,
             trace_source,
-            *self.generation,
+            self.segment.id.get(),
             |pending| {
                 route_pending_trace(
                     pending,
@@ -390,15 +409,15 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             SourceId::Live => "live",
             SourceId::Offline => "offline",
         };
-        let decode_errors_before = self.video_tracker.total_errors();
+        let decode_errors_before = self.segment.video_tracker.total_errors();
         let mut frames = Vec::new();
         let mut decode_timing = DecodeTiming::default();
         let action = decode_packet_timed(
             &mut self.resources.source.video_decoder,
             packet,
             source_id,
-            *self.generation,
-            self.video_tracker,
+            self.segment.id.get(),
+            &mut self.segment.video_tracker,
             &mut frames,
             &mut decode_timing,
             &mut trace::monotonic_ns,
@@ -409,6 +428,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             wait_ns: decode_timing.wait_ns(),
         };
         let decode_errors = self
+            .segment
             .video_tracker
             .total_errors()
             .saturating_sub(decode_errors_before);
@@ -420,7 +440,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                 timing,
                 MEDIA_VIDEO,
                 trace_source_id(source),
-                *self.generation,
+                self.segment.id.get(),
                 packet,
             );
             failed
@@ -465,7 +485,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                     timing,
                     MEDIA_VIDEO,
                     trace_source_id(source),
-                    *self.generation,
+                    self.segment.id.get(),
                     packet,
                 );
                 stamp_decode_filter(&mut failed, stamps, filter_enter_ns);
@@ -485,10 +505,11 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         filter_enter_ns: u64,
         filter_gpu_start: &mut Option<GpuEvent>,
     ) -> Result<FrameFlow, TaskError> {
-        let input = rescale(filtered.pts(), *self.video_sink_tb, OUTPUT_90K).unwrap_or(0);
-        let output = self.rebaser.rebase_video(input);
-        *self.last_video_output = output;
-        let frame_is_key = filtered.is_key() || *self.force_idr;
+        let input =
+            rescale(filtered.pts(), self.segment.video_sink_tb, OUTPUT_90K).unwrap_or(0);
+        let output = self.segment.timeline.video_output_from_source_pts(input);
+        self.segment.last_video_output = output;
+        let frame_is_key = filtered.is_key() || self.segment.force_idr;
         let gate = self
             .timer
             .before_submit(self.timer.media_pts(output), frame_is_key);
@@ -498,7 +519,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                 timing,
                 MEDIA_VIDEO,
                 trace_source_id(source),
-                *self.generation,
+                self.segment.id.get(),
                 packet,
             );
             stamp_decode_filter(&mut failed, stamps, filter_enter_ns);
@@ -515,7 +536,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             timing,
             MEDIA_VIDEO,
             trace_source_id(source),
-            *self.generation,
+            self.segment.id.get(),
             packet,
         );
         stamp_decode_filter(&mut frame_trace, stamps, filter_enter_ns);
@@ -529,10 +550,10 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         }
         let pts = rescale(output, OUTPUT_90K, VIDEO_ENCODER_TIME_BASE).unwrap_or(output);
         filtered.set_pts(pts);
-        if *self.force_idr {
+        if self.segment.force_idr {
             self.resources.metrics.inc_force_idr("reconnect");
         }
-        apply_forced_idr(&mut filtered, self.force_idr);
+        apply_forced_idr(&mut filtered, &mut self.segment.force_idr);
         let encode_enter_ns = trace::monotonic_ns();
         pending.set_encode_gpu_start(self.record_gpu_event());
         self.resources
@@ -598,7 +619,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             &mut self.resources.pending_encode,
             None,
             trace_source_id(source),
-            *self.generation,
+            self.segment.id.get(),
             |pending| {
                 route_pending_trace(
                     pending,
@@ -627,7 +648,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         }
         if outcome.request_idr {
             self.resources.metrics.inc_drop_windows();
-            *self.force_idr = true;
+            self.segment.force_idr = true;
         }
         Ok(outcome.boundary_keyframe)
     }

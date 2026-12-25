@@ -153,7 +153,7 @@ rust_library(
 # PID 1 entrypoint.
 rust_binary(
     name = "strimserver",
-    srcs = ["src/main.rs", "src/runtime.rs", "src/runtime_test.rs", "src/runtime/timer.rs", "src/runtime/media_run.rs", "src/main_tests.rs"],
+    srcs = ["src/main.rs", "src/runtime.rs", "src/runtime_test.rs", "src/runtime/software_pipeline_test.rs", "src/runtime/software_pipeline_test/group_1.rs", "src/runtime/software_pipeline_test/group_2.rs", "src/runtime/software_pipeline_test/group_3.rs", "src/runtime/software_pipeline_test/group_4.rs", "src/runtime/software_pipeline_test/group_5.rs", "src/runtime/timer_expiry_desired_test.rs", "src/runtime/media_time_timer_test.rs", "src/runtime/timer.rs", "src/runtime/media_run.rs", "src/runtime/drain.rs", "src/runtime/media_loop.rs", "src/runtime/pipeline.rs", "src/runtime/segment.rs", "src/runtime/supervisor.rs", "src/runtime/trace_support.rs", "src/main_tests.rs"],
     crate_features = select({
         ":software": ["software"],
         "//conditions:default": [],
@@ -475,7 +475,7 @@ rust_test(
 
 rust_test(
     name = "strimserver_main_test",
-    srcs = ["src/main.rs", "src/runtime.rs", "src/runtime_test.rs", "src/runtime/timer.rs", "src/runtime/media_run.rs", "src/main_tests.rs"],
+    srcs = ["src/main.rs", "src/runtime.rs", "src/runtime_test.rs", "src/runtime/software_pipeline_test.rs", "src/runtime/software_pipeline_test/group_1.rs", "src/runtime/software_pipeline_test/group_2.rs", "src/runtime/software_pipeline_test/group_3.rs", "src/runtime/software_pipeline_test/group_4.rs", "src/runtime/software_pipeline_test/group_5.rs", "src/runtime/timer_expiry_desired_test.rs", "src/runtime/media_time_timer_test.rs", "src/runtime/timer.rs", "src/runtime/media_run.rs", "src/runtime/drain.rs", "src/runtime/media_loop.rs", "src/runtime/pipeline.rs", "src/runtime/segment.rs", "src/runtime/supervisor.rs", "src/runtime/trace_support.rs", "src/main_tests.rs"],
     crate_root = "src/main.rs",
     # The offline clip is the real run-start seek fixture (D92 T4b); the test
     # only demuxes it and never decodes. The live loop TS is the real HEVC
