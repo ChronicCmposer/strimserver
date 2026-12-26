@@ -893,12 +893,10 @@ sh_binary(
     visibility = ["//visibility:public"],
 )
 
-# `bazel run //:bump_version -- patch` -- bumps the latest vX.Y.Z git tag
-# (`make bump-version LEVEL=patch`). Tag-based versioning: git tags are the
-# source of truth (no VERSION file). Reads git directly from the repo root;
-# no data/args.
-sh_binary(
+# `bazel run //:bump_version -- patch` -- bumps the latest vX.Y.Z git tag.
+# Tag-based versioning: git tags are the source of truth (no VERSION file).
+alias(
     name = "bump_version",
-    srcs = ["scripts/bump-version.sh"],
+    actual = "//third_party/workspace-tools:bump_version",
     visibility = ["//visibility:public"],
 )

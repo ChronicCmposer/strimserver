@@ -1,0 +1,56 @@
+load("@rules_go//go:def.bzl", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(glob(["*.ts"]))
+
+filegroup(
+    name = "sources",
+    srcs = glob(["*.ts"]),
+)
+
+go_test(
+    name = "node_test",
+    srcs = [
+        "helpers_test.go",
+        "node_test.go",
+    ],
+    args = [
+        "$(rootpath //tools/streamdeck-node:launcher)",
+        "$(rootpath //tools/streamdeck-node:streamdeck_node_runtime)",
+        "$(rootpath :config.test.ts)",
+        "$(rootpath :state.test.ts)",
+        "$(rootpath :runner.test.ts)",
+        "$(rootpath :commit.test.ts)",
+        "$(rootpath :outcome.test.ts)",
+    ],
+    data = [
+        ":commit.test.ts",
+        ":config.test.ts",
+        ":outcome.test.ts",
+        ":runner.test.ts",
+        ":state.test.ts",
+        ":sources",
+        "//tools/streamdeck-node:launcher",
+        "//tools/streamdeck-node:streamdeck_node_runtime",
+    ],
+    pure = "on",
+)
+
+go_test(
+    name = "bundle_test",
+    srcs = [
+        "helpers_test.go",
+        "bundle_test.go",
+    ],
+    args = [
+        "$(rootpath //third_party/esbuild:esbuild_binary)",
+        "$(rootpath :index.ts)",
+    ],
+    data = [
+        ":index.ts",
+        ":sources",
+        "//third_party/esbuild:esbuild_binary",
+    ],
+    pure = "on",
+)

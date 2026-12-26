@@ -448,6 +448,8 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
 | iperf3 | `3.19.1-r1` `.apk` (`@iperf3_apk` http_file) on alpine `3.23.3` (digest-pinned `@alpine_linux_amd64` oci.pull) | Optional bandwidth-test image |
 | Node.js | `26.13.1` (from `tools/streamdeck-plugin/.nvmrc` via rules_nodejs `node_version_from_nvmrc`) | Stream Deck plugin build, run through the local hermetic launcher/runtime in `//tools/streamdeck-node` with `//toolchains:streamdeck_node_toolchain` |
 | [pnpm](https://pnpm.io) | `12.23.0` (from `tools/streamdeck-plugin/package.json` `packageManager`) | Stream Deck plugin dependency install and build |
+| [esbuild](https://esbuild.github.io) | `0.28.2` (npm package + `@esbuild/linux-arm64` / `@esbuild/linux-x64` binaries, pinned in `third_party/esbuild/pin.json` via the `esbuild` module extension) | Build-time bundler for the opencode plugin tooling; not linked into shipped images |
+| [@opencode/plugin](https://www.npmjs.com/package/@opencode/plugin) | `2.6.7` (npm package pinned in `third_party/opencode-plugin-sdk/pin.json`, fetched as `@opencode_plugin_sdk`) | OpenCode v2.6.7 host plugin SDK (Promise/Effect APIs); not linked into shipped images |
 
 > Note: the FFmpeg build currently compiles for `sm_75`
 > (Turing, e.g. the T4 in `g4dn` instances). To run the
@@ -1030,24 +1032,27 @@ version — there is no `VERSION` file. `make release` /
 --tags --exact-match`, so a release is always attached to an
 existing, pushed tag.
 
-Bump the latest tag and push it in one step:
+Bump the latest tag and push it in one step with the hermetic
+`bump_version` tool materialized from `//third_party/workspace-tools`:
 
 ```bash
-make bump-version LEVEL=patch    # v1.0.3 -> v1.0.4
-make bump-version LEVEL=minor    # v1.0.3 -> v1.1.0
-make bump-version LEVEL=major    # v1.0.3 -> v2.0.0
+bazel run //:bump_version -- patch    # v1.0.3 -> v1.0.4
+bazel run //:bump_version -- minor    # v1.0.3 -> v1.1.0
+bazel run //:bump_version -- major    # v1.0.3 -> v2.0.0
 ```
 
-(`bazel run //:bump_version -- patch` is the underlying command.)
-The script validates `LEVEL` (`major|minor|patch`), finds the
+The tool validates the level (`major|minor|patch`), finds the
 highest existing `vX.Y.Z` tag, and refuses to run unless:
 
 - the working tree is clean (`git status --porcelain` is empty);
 - you are on the `dev` branch;
-- local `dev` is synced with `origin/dev`;
-- the tag being bumped from is on the `origin/dev` or
-  `origin/release/*` line — so a release line can't be forked
-  off an arbitrary branch.
+- every configured remote's `dev` branch matches local `HEAD`;
+- the tag being bumped from is reachable from `HEAD` or appears on a
+  `*/release/*` remote-tracking branch — so a release line can't be
+  forked off an arbitrary branch.
+
+It creates an annotated tag and pushes it without force to every
+configured remote.
 
 The very first tag must be created manually — there is nothing
 to bump from yet:
@@ -1076,6 +1081,29 @@ handling, PAT/PMT parsing, NVENC option construction, FLV
 `codecpar`/sequence headers, SRT lifecycle, and redaction. The
 generated-file staleness check covers `strimserver.env.example`
 and the Stream Deck wire types.
+
+### OpenCode release tools
+
+Project-local OpenCode plugins in `.opencode/plugins/` expose the routine release
+operations directly as durable tools, so the agent does not have to rediscover
+the repository commands:
+
+- `strimserver_commit` — commit all working-tree changes and push the current
+  branch without force to every configured remote.
+- `strimserver_bump_patch` — create and push the next annotated patch tag
+  through `bazel run //:bump_version -- patch`.
+- `strimserver_release_build` — build all `RELEASE_TARGETS` from
+  `deploy/aws/.env` with `BAZEL_RELEASE_CONFIG`, bootstrapping
+  `workspace_status` and defaulting S3 env to `strimserver.cvbn.cc` /
+  `us-east-2`.
+- `strimserver_release_deploy` — run the release build first, then
+  `bazel run --config=<config> //deploy/aws:stackctl -- -y deploy`.
+
+The plugin lives at `.opencode/plugins/strimserver-release/`; its durable call
+state and full logs are stored under
+`$XDG_STATE_HOME/opencode/strimserver-release/<project-hash>/<call-key>/`
+(fallback `$HOME/.local/state`). Verify it with
+`bazel test //.opencode/plugins/strimserver-release:node_test //.opencode/plugins/strimserver-release:bundle_test`.
 
 ### Version provenance and mismatch troubleshooting
 

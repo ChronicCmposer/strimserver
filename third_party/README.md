@@ -41,6 +41,9 @@ layer and its production build stays green.
 | `//third_party/qemu:qemu-x86-64` | `hermetic_llvm_tool_transition` wrapper | Pinned hermetic QEMU 11.0.4 `x86_64-linux-user` static aarch64 emulator (`buildkit-direct-execve`), usable as an exec tool |
 | `//third_party/qemu:qemu_smoke_test` | `go_test` | Static ELF, `safe_execve`, `--version` 11.0.4, and x86_64 guest fixture smoke test |
 | `//third_party/qemu:pin.json` | pin manifest | QEMU 11.0.4 source archive pin and overlay source lists |
+| `//third_party/esbuild:esbuild` | `filegroup` | Pinned esbuild 0.28.2 JS API (`@esbuild` npm package) |
+| `//third_party/esbuild:esbuild_binary` | `filegroup` | Pinned native esbuild executable selected by target arch (`@esbuild_linux_{arm64,x64}`) |
+| `//third_party/opencode-plugin-sdk:opencode_plugin_sdk` | `filegroup` | Pinned `@opencode/plugin` 2.6.7 OpenCode v2 ESM SDK (`package.json` + `dist/**`) |
 
 ## Gate builds
 
@@ -329,6 +332,37 @@ cc target in the package carries `target_compatible_with =
 artifacts. `cuda_headers_smoke_test` stays header-only (deps `:cuda_cudart` +
 `:libnvvm_headers`) and asserts `CUDART_VERSION` (13050 for CUDA 13.5) plus the
 `nvvmVersion` declaration signature (libnvvm has no version macro).
+
+### JavaScript packages (`//third_party/esbuild`, `//third_party/opencode-plugin-sdk`)
+
+The repository pins two npm packages as `third_party` deps. Both are fetched
+by Bazel-native `download_and_extract`/`http_archive` from
+`registry.npmjs.org` tarballs (sha256-verified, `strip_prefix = "package"`),
+not by host npm. They are build tooling only: nothing links them into the
+shipped controller or images and neither is added to `//third_party:phase3a_gate`
+or `//third_party:phase3a_tests`.
+
+- **esbuild 0.28.2 (MIT).** `third_party/esbuild/pin.json` is the single source
+  of truth for the JS package (`@esbuild`) and both Linux native binary
+  packages (`@esbuild/linux-arm64`, `@esbuild/linux-x64`). The `esbuild` module
+  extension (`third_party/esbuild/esbuild.bzl`, wired in `MODULE.bazel`)
+  instantiates `@esbuild`, `@esbuild_linux_arm64`, and `@esbuild_linux_x64`
+  from the pin; `//third_party/esbuild:esbuild` exposes the JS API and
+  `//third_party/esbuild:esbuild_binary` selects the target-arch executable.
+  Overlays `BUILD.esbuild` / `BUILD.esbuild_binary` export the fetched files.
+- **@opencode/plugin 2.6.7 (MIT).** `third_party/opencode-plugin-sdk/pin.json`
+  pins the OpenCode v2 host plugin SDK tarball matching OpenCode v2.6.7;
+  `MODULE.bazel`'s `http_archive(name = "opencode_plugin_sdk", ...)` overlays
+  `BUILD.opencode_plugin_sdk`, exposing `package.json` and `dist/**` as
+  `//third_party/opencode-plugin-sdk:opencode_plugin_sdk`. Its runtime deps
+  (`effect` 4.1.0, `@ai-sdk/provider`, and the `@opencode/*` 2.6.7 packages) are
+  supplied by the OpenCode host's runtime module resolution, not vendored here.
+  This is the SDK shipped with OpenCode v2.6.7; the older v1
+  `@opencode-ai/plugin` 1.19.x package is not compatible with the v2.6.7 host.
+
+`tools/deps-pins/third_party_npm_pins_test.go` checks both pins against the
+MODULE.bazel wiring, and `check-deps` resolves their npm registry tarball URLs
+through the registry `/latest` endpoint.
 
 ### Why a repo rule for libwebsockets instead of http_archive?
 

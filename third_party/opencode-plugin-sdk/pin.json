@@ -1,0 +1,9 @@
+{
+  "name": "@opencode/plugin",
+  "version": "2.6.7",
+  "upstream": "https://registry.npmjs.org/@opencode/plugin/-/plugin-2.6.7.tgz",
+  "sha256": "d70e33bc070696ed6d53cc11bcc4de796068fadca490e706d84f48a815ed75d5",
+  "owner_repo": null,
+  "license": "MIT",
+  "strip_prefix": "package"
+}

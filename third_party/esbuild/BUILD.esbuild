@@ -1,0 +1,28 @@
+# Overlaid BUILD for the fetched esbuild npm package (applied as BUILD.bazel).
+# Npm tarballs extract under package/, so strip_prefix = "package" leaves
+# package.json, lib/, and bin/ at the repository root.
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "LICENSE.md",
+    "README.md",
+    "bin/esbuild",
+    "lib/main.d.ts",
+    "lib/main.js",
+    "package.json",
+])
+
+# The esbuild JavaScript API and its package metadata. The native executable
+# comes from the matching @esbuild/linux-{arm64,x64} repository via
+# //third_party/esbuild:esbuild_binary.
+filegroup(
+    name = "esbuild",
+    srcs = [
+        "LICENSE.md",
+        "package.json",
+        "lib/main.d.ts",
+        "lib/main.js",
+        "bin/esbuild",
+    ],
+)

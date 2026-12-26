@@ -241,6 +241,13 @@ func matchesCratesArchive(dep common.Dependency) bool {
 		strings.Contains(dep.Source, "static.crates.io/crates/")
 }
 
+// matchesNpmRegistryArchive selects vendored npm packages whose Source is an
+// npm registry tarball URL (third_party/esbuild, third_party/opencode-plugin-sdk).
+func matchesNpmRegistryArchive(dep common.Dependency) bool {
+	return dep.Category == common.CategoryToolBinary &&
+		resolverimpl.NpmPackageFromRegistryURL(dep.Source) != ""
+}
+
 // matchesGitOverrideModule selects the bazel-module dependencies a
 // git_override redirected to a GitHub remote (the extractor stamps the
 // remote into Source), so they resolve against the remote's tags instead of

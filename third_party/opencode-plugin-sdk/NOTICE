@@ -1,0 +1,7 @@
+@opencode/plugin 2.6.7
+
+Upstream package: https://registry.npmjs.org/@opencode/plugin/-/plugin-2.6.7.tgz
+SHA-256: d70e33bc070696ed6d53cc11bcc4de796068fadca490e706d84f48a815ed75d5
+License: MIT (per package.json). The npm tarball contains no LICENSE file; the
+LICENSE file in this directory is the MIT license text from the opencode
+repository at tag v2.6.7 (https://github.com/anomalyco/opencode/blob/v2.6.7/LICENSE).

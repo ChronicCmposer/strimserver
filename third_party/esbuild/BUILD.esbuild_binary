@@ -1,0 +1,16 @@
+# Overlaid BUILD for an @esbuild/linux-* native binary npm package.
+# Npm tarballs extract under package/, so strip_prefix = "package" leaves
+# bin/esbuild at the repository root.
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "README.md",
+    "bin/esbuild",
+    "package.json",
+])
+
+filegroup(
+    name = "esbuild",
+    srcs = ["bin/esbuild"],
+)

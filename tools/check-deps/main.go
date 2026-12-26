@@ -152,6 +152,10 @@ func main() {
 		networkedDep(Matches(common.CategoryToolBinary, "libwebsockets"), resolverimpl.LibwebsocketsResolve(fetcher)),
 		githubDep(common.CategoryToolBinary, "protobuf_c", "protobuf-c", "protobuf-c", fetcher),
 		networkedDep(Matches(common.CategoryToolBinary, "containerd_api"), resolverimpl.ContainerdAPIResolve(fetcher)),
+		// Vendored npm packages (esbuild, @opencode/plugin) are pinned by
+		// their registry tarball URL; resolve the latest published version
+		// through the registry's /<package>/latest endpoint.
+		networkedDep(matchesNpmRegistryArchive, resolverimpl.NpmResolve(fetcher)),
 		networkedDep(matchesCratesArchive, resolverimpl.CratesResolve(fetcher)),
 		// The vendored third_party/<lib>/pin.json manifests name the same three
 		// libraries with their upstream spelling (c-ares, containerd-api,

@@ -86,6 +86,29 @@ func TestMatchesGitHubURL(t *testing.T) {
 	}
 }
 
+// TestMatchesNpmRegistryArchive proves the npm resolver matcher owns tool
+// binaries pinned by an npm registry tarball URL and rejects other categories
+// or non-registry sources.
+func TestMatchesNpmRegistryArchive(t *testing.T) {
+	cases := []struct {
+		category string
+		source   string
+		want     bool
+	}{
+		{common.CategoryToolBinary, "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz", true},
+		{common.CategoryToolBinary, "https://registry.npmjs.org/@opencode/plugin/-/plugin-2.6.7.tgz", true},
+		{common.CategoryToolBinary, "https://github.com/evanw/esbuild/archive/refs/tags/0.28.2.tar.gz", false},
+		{common.CategoryNPM, "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz", false},
+		{common.CategoryToolBinary, "", false},
+	}
+	for _, tc := range cases {
+		got := matchesNpmRegistryArchive(common.Dependency{Category: tc.category, Source: tc.source})
+		if got != tc.want {
+			t.Errorf("matchesNpmRegistryArchive(%s, %q) = %v, want %v", tc.category, tc.source, got, tc.want)
+		}
+	}
+}
+
 // TestMatchResolverPreservesFirstMatchOrder proves the hybrid matchers slot
 // into the existing strict first-match-wins dispatch: when both an exact and a
 // prefix entry own the dependency, whichever entry is listed first wins.

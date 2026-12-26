@@ -11,7 +11,7 @@ _HEX_DIGITS = "0123456789abcdef"
 _ARCHES = ["amd64", "arm64"]
 
 _OVERLAY_BUILD = """package(default_visibility = ["//visibility:public"])
-exports_files(["workspace_status", "publish"])
+exports_files(["workspace_status", "publish", "bump_version"])
 """
 
 

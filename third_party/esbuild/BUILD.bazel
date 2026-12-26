@@ -1,0 +1,33 @@
+# In-repo package for the pinned esbuild npm packages. The archives are fetched
+# by @//third_party/esbuild:esbuild.bzl from pin.json; this package exposes
+# stable labels for the JavaScript API and the arch-selected native binary.
+#
+# esbuild is 0.28.2 (MIT). The npm package has no bundled native executable for
+# Linux: npm's postinstall normally resolves the optional @esbuild/linux-* dep.
+# Here MODULE.bazel fetches both @esbuild/linux-arm64 and @esbuild/linux-x64
+# from the same pin.json, and :esbuild_binary selects by target arch.
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "BUILD.esbuild",
+    "BUILD.esbuild_binary",
+    "esbuild.bzl",
+    "pin.json",
+])
+
+# The esbuild JavaScript API (package.json, lib/main.js, lib/main.d.ts).
+filegroup(
+    name = "esbuild",
+    srcs = ["@esbuild//:esbuild"],
+)
+
+# The native esbuild executable for the target architecture.
+filegroup(
+    name = "esbuild_binary",
+    srcs = select({
+        "//tools/bazel:is_amd64_target": ["@esbuild_linux_x64//:esbuild"],
+        "//tools/bazel:is_arm64_target": ["@esbuild_linux_arm64//:esbuild"],
+        "//conditions:default": [],
+    }),
+)

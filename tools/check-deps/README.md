@@ -50,7 +50,9 @@ category/name match, an **architecture-normalized name prefix** (so
 `golangci_lint_linux_amd64` also owns `…_arm64`, and `mediamtx_dist` owns
 `mediamtx_dist_arm64`), or a **URL-derived** GitHub match (owner/repo parsed
 from the pin's download URL). Unmatched pins are reported as `unknown` with a
-reason.
+reason. Vendored npm packages pinned by a `registry.npmjs.org` tarball URL
+resolve their latest published version through the registry's
+`/<package>/latest` endpoint (scoped names path-escaped).
 
 ## Report schema
 

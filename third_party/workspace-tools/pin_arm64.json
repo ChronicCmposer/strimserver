@@ -1,7 +1,7 @@
 {
   "name": "workspace-tools-arm64",
   "arch": "arm64",
-  "version": "v0.1.1",
-  "url": "https://github.com/ChronicCmposer/workspace-tools/releases/download/v0.1.1/workspace-tools-linux-arm64-v0.1.1.tar.gz",
-  "sha256": "67973e6daf26299d0a0fcab62dab218a13a7fe655f625c6de9e81081e9eaefca"
+  "version": "v0.1.2",
+  "url": "https://github.com/ChronicCmposer/workspace-tools/releases/download/v0.1.2/workspace-tools-linux-arm64-v0.1.2.tar.gz",
+  "sha256": "bf0a076512d644049edc2935f88f686e3368b25eb3debfb3ae1654e17a538e8d"
 }

@@ -369,6 +369,35 @@
         }
       }
     },
+    "//third_party/esbuild:esbuild.bzl%esbuild": {
+      "general": {
+        "bzlTransitiveDigest": "uJ/KyJekprZidO62cYWrS9vatVPmgta3QXD1asXPE+k=",
+        "usagesDigest": "PM37RjkH+USVB2bcPo4k4MU7oIfbcCT9HS2YmIFHsdw=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "esbuild": {
+            "repoRuleId": "@@//third_party/esbuild:esbuild.bzl%_esbuild_archive",
+            "attributes": {
+              "build_file": "@@//third_party/esbuild:BUILD.esbuild"
+            }
+          },
+          "esbuild_linux_arm64": {
+            "repoRuleId": "@@//third_party/esbuild:esbuild.bzl%_esbuild_archive",
+            "attributes": {
+              "platform": "linux-arm64",
+              "build_file": "@@//third_party/esbuild:BUILD.esbuild_binary"
+            }
+          },
+          "esbuild_linux_x64": {
+            "repoRuleId": "@@//third_party/esbuild:esbuild.bzl%_esbuild_archive",
+            "attributes": {
+              "platform": "linux-x64",
+              "build_file": "@@//third_party/esbuild:BUILD.esbuild_binary"
+            }
+          }
+        }
+      }
+    },
     "//third_party/libaws:libaws-module-extension.bzl%libaws": {
       "general": {
         "bzlTransitiveDigest": "9GNX/WdV4n36wl8B9abP7Mm1qOomLvkI/WHHN8W44sk=",
@@ -407,7 +436,7 @@
     },
     "//third_party/workspace-tools:workspace-tools-module-extension.bzl%workspace_tools": {
       "general": {
-        "bzlTransitiveDigest": "Z57qCQRkQ0vyKOi+tWKA1i72B9wbhrZgp8f9wOpkCQU=",
+        "bzlTransitiveDigest": "oqpzN1awZXpZLw838WwVreefYyf0G9k5D0naDQBbPss=",
         "usagesDigest": "3GKl7jo6T/yIoSG+jD1KEh6gAlaowdJ182cl7v7PyTE=",
         "recordedInputs": [],
         "generatedRepoSpecs": {

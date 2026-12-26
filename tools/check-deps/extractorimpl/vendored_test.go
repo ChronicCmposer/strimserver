@@ -270,6 +270,8 @@ func TestExtractVendoredPinsRealRepo(t *testing.T) {
 		"debian-donors":    "20261104T000000Z",
 		"glib":             "2.84.4-3~deb13u5",
 		"qemu":             "11.0.4",
+		"esbuild":          "0.28.2",
+		"@opencode/plugin": "2.6.7",
 		// Every managed crate from third_party/rust/pins.json must be emitted
 		// too; managed directories themselves are skipped (they have no
 		// per-crate pin.json), so no unknowns may be produced above.

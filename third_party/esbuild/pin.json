@@ -1,0 +1,23 @@
+{
+  "name": "esbuild",
+  "version": "0.28.2",
+  "upstream": "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz",
+  "sha256": "e045f94c235c7adc50e77ba2a579c7bec41b496b6b47c3a7845f7c1e19959a88",
+  "owner_repo": null,
+  "license": "MIT",
+  "strip_prefix": "package",
+  "binaries": {
+    "linux-arm64": {
+      "package": "@esbuild/linux-arm64",
+      "version": "0.28.2",
+      "upstream": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz",
+      "sha256": "a96dbfa41d3ef5dbd1ef22b1c10d5187be9267e86093a870f06402a7ec931596"
+    },
+    "linux-x64": {
+      "package": "@esbuild/linux-x64",
+      "version": "0.28.2",
+      "upstream": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz",
+      "sha256": "9573bb2233aab0f9ea7647d5cca9726113cc1768de61d66b17267f4db84488f6"
+    }
+  }
+}

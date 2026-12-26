@@ -1,0 +1,14 @@
+# Overlaid BUILD for the fetched @opencode/plugin npm package (applied as
+# BUILD.bazel). Npm tarballs extract under package/, so strip_prefix = "package"
+# leaves package.json and dist/ at the repository root.
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["package.json"])
+
+# The complete published package: package.json and every ESM entry point and
+# declaration under dist/ (including dist/promise/** and dist/effect/**).
+filegroup(
+    name = "opencode_plugin_sdk",
+    srcs = ["package.json"] + glob(["dist/**"]),
+)

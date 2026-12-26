@@ -28,8 +28,6 @@ common --@rules_go//go/config:pure
 # industry-standard DO_NOT_TRACK env is read by the module's repository rule.
 common --repo_env=DO_NOT_TRACK=1
 
-build --disk_cache=~/.cache/strimserver-bazel-cache
-
 # =============================================================================
 # Wave 0-A: hermetic musl C toolchain (zig cc) — see MODULE.bazel
 # =============================================================================

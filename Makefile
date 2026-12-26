@@ -46,7 +46,7 @@ REPO_ENV := $(if $(STRIMSERVER_S3_BUCKET), \
 GIT_COMMIT ?= $(shell git rev-parse HEAD)
 
 .PHONY: prepare bootstrap-workspace-status generate check-generated controller test-v2 strimserver package package-rust package-arm64 package-all release \
-	bump-version require-build-info check-no-twitch-key check-deps check-deps-json \
+	require-build-info check-no-twitch-key check-deps check-deps-json \
 	check-ffmpeg-dist-deps check-openssh-dist-deps \
 	publish-all publish-strimserver publish-iperf3 publish-streamdeck publish-ffmpeg-dist publish-openssh-dist
 
@@ -153,15 +153,6 @@ GIT_TAG ?= $(shell git describe --tags --exact-match 2>/dev/null)
 # reaches any packaged output.
 release: bootstrap-workspace-status require-build-info check-no-twitch-key
 	GIT_TAG=$(GIT_TAG) bazel run $(REPO_ENV) --config=release //:release
-
-# Bump the latest vX.Y.Z git tag and push it (tag-based versioning; git tags
-# are the source of truth). Guards: clean tree, on `dev`, synced with
-# origin/dev, and the tag must be on the origin/dev or origin/release/* line.
-bump-version:
-	@if [ -z "$(LEVEL)" ]; then \
-	  echo "usage: make bump-version LEVEL=major|minor|patch" >&2; exit 1; \
-	fi
-	bazel run $(REPO_ENV) //:bump_version -- "$(LEVEL)"
 
 # Publish everything to S3 in one bazel run: ALL FOUR strimserver deployment
 # tars (Go + C, amd64 + arm64, each with its .sha256), the Stream Deck plugin

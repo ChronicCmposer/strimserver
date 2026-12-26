@@ -1,0 +1,22 @@
+# In-repo package for the pinned @opencode/plugin npm package. The archive
+# is fetched by MODULE.bazel's http_archive(name = "opencode_plugin_sdk") from
+# pin.json; this package re-exports the package contents under a stable label.
+#
+# @opencode/plugin is the OpenCode V2 host plugin SDK (2.6.7, matching the
+# OpenCode v2.6.7 host). Its runtime dependencies (effect, @ai-sdk/provider,
+# @opencode/{ai,client,protocol,schema,util}) are supplied by the host when the
+# plugin is loaded, not vendored here.
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "BUILD.opencode_plugin_sdk",
+    "NOTICE",
+    "pin.json",
+])
+
+# package.json + dist/** (ESM JavaScript and TypeScript declarations).
+alias(
+    name = "opencode_plugin_sdk",
+    actual = "@opencode_plugin_sdk//:opencode_plugin_sdk",
+)
