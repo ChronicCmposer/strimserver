@@ -4,10 +4,10 @@
     {
       "name": "anyhow",
       "crate": "anyhow",
-      "version": "1.0.100",
-      "url": "https://static.crates.io/crates/anyhow/anyhow-1.0.100.crate",
-      "sha256": "a23eb6b1614318a8071c9b2521f36b424b2c83db5eb3a0fead4a6c0809af6e61",
-      "strip_prefix": "anyhow-1.0.100",
+      "version": "1.0.105",
+      "url": "https://static.crates.io/crates/anyhow/anyhow-1.0.105.crate",
+      "sha256": "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902",
+      "strip_prefix": "anyhow-1.0.105",
       "license": "MIT OR Apache-2.0",
       "dir": "third_party/anyhow",
       "build_file": "//third_party/anyhow:BUILD.anyhow"
@@ -26,10 +26,10 @@
     {
       "name": "bytes",
       "crate": "bytes",
-      "version": "1.10.1",
-      "url": "https://static.crates.io/crates/bytes/bytes-1.10.1.crate",
-      "sha256": "d71b6127be86fdcfddb610f7182ac57211d4b18a3e9c82eb2d17662f2227ad6a",
-      "strip_prefix": "bytes-1.10.1",
+      "version": "1.12.2",
+      "url": "https://static.crates.io/crates/bytes/bytes-1.12.2.crate",
+      "sha256": "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c",
+      "strip_prefix": "bytes-1.12.2",
       "license": "MIT",
       "dir": "third_party/bytes",
       "build_file": "//third_party/bytes:BUILD.bytes"
@@ -37,10 +37,10 @@
     {
       "name": "crossbeam_channel",
       "crate": "crossbeam-channel",
-      "version": "0.5.15",
-      "url": "https://static.crates.io/crates/crossbeam-channel/crossbeam-channel-0.5.15.crate",
-      "sha256": "82b8f8f868b36967f9606790d1903570de9ceaf870a7bf9fbbd3016d636a2cb2",
-      "strip_prefix": "crossbeam-channel-0.5.15",
+      "version": "0.5.17",
+      "url": "https://static.crates.io/crates/crossbeam-channel/crossbeam-channel-0.5.17.crate",
+      "sha256": "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1",
+      "strip_prefix": "crossbeam-channel-0.5.17",
       "license": "MIT OR Apache-2.0",
       "dir": "third_party/crossbeam-channel",
       "build_file": "//third_party/crossbeam-channel:BUILD.crossbeam_channel"
@@ -48,10 +48,10 @@
     {
       "name": "fastrand",
       "crate": "fastrand",
-      "version": "2.3.0",
-      "url": "https://static.crates.io/crates/fastrand/fastrand-2.3.0.crate",
-      "sha256": "37909eebbb50d72f9059c3b6d82c0463f2ff062c9e95845c43a6c9c0355411be",
-      "strip_prefix": "fastrand-2.3.0",
+      "version": "2.5.0",
+      "url": "https://static.crates.io/crates/fastrand/fastrand-2.5.0.crate",
+      "sha256": "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223",
+      "strip_prefix": "fastrand-2.5.0",
       "license": "Apache-2.0 OR MIT",
       "dir": "third_party/fastrand",
       "build_file": "//third_party/fastrand:BUILD.fastrand"
@@ -81,10 +81,10 @@
     {
       "name": "log",
       "crate": "log",
-      "version": "0.4.28",
-      "url": "https://static.crates.io/crates/log/log-0.4.28.crate",
-      "sha256": "34080505efa8e45a4b816c349525ebe327ceaa8559756f0356cba97ef3bf7432",
-      "strip_prefix": "log-0.4.28",
+      "version": "0.4.35",
+      "url": "https://static.crates.io/crates/log/log-0.4.35.crate",
+      "sha256": "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c",
+      "strip_prefix": "log-0.4.35",
       "license": "MIT OR Apache-2.0",
       "dir": "third_party/log",
       "build_file": "//third_party/log:BUILD.log"
@@ -125,10 +125,10 @@
     {
       "name": "thiserror",
       "crate": "thiserror",
-      "version": "2.0.17",
-      "url": "https://static.crates.io/crates/thiserror/thiserror-2.0.17.crate",
-      "sha256": "f63587ca0f12b72a0600bcba1d40081f830876000bb46dd2337a3051618f4fc8",
-      "strip_prefix": "thiserror-2.0.17",
+      "version": "2.0.24",
+      "url": "https://static.crates.io/crates/thiserror/thiserror-2.0.24.crate",
+      "sha256": "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6",
+      "strip_prefix": "thiserror-2.0.24",
       "license": "MIT OR Apache-2.0",
       "dir": "third_party/thiserror",
       "build_file": "//third_party/thiserror:BUILD.thiserror",
@@ -143,10 +143,10 @@
     {
       "name": "thiserror_impl",
       "crate": "thiserror-impl",
-      "version": "2.0.17",
-      "url": "https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.17.crate",
-      "sha256": "3ff15c8ecd7de3849db632e14d18d2571fa09dfc5ed93479bc4485c7a517c913",
-      "strip_prefix": "thiserror-impl-2.0.17",
+      "version": "2.0.24",
+      "url": "https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.24.crate",
+      "sha256": "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1",
+      "strip_prefix": "thiserror-impl-2.0.24",
       "license": "MIT OR Apache-2.0",
       "dir": "third_party/thiserror",
       "build_file": "//third_party/thiserror:BUILD.thiserror-impl"
@@ -165,10 +165,10 @@
     {
       "name": "zeroize",
       "crate": "zeroize",
-      "version": "1.8.1",
-      "url": "https://static.crates.io/crates/zeroize/zeroize-1.8.1.crate",
-      "sha256": "ced3678a2879b30306d323f4542626697a464a97c0a07c9aebf7ebca65cd4dde",
-      "strip_prefix": "zeroize-1.8.1",
+      "version": "1.9.2",
+      "url": "https://static.crates.io/crates/zeroize/zeroize-1.9.2.crate",
+      "sha256": "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa",
+      "strip_prefix": "zeroize-1.9.2",
       "license": "Apache-2.0 OR MIT",
       "dir": "third_party/zeroize",
       "build_file": "//third_party/zeroize:BUILD.zeroize"
@@ -176,20 +176,20 @@
     {
       "name": "crossbeam_utils",
       "crate": "crossbeam-utils",
-      "version": "0.8.21",
-      "url": "https://static.crates.io/crates/crossbeam-utils/crossbeam-utils-0.8.21.crate",
-      "sha256": "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28",
-      "strip_prefix": "crossbeam-utils-0.8.21",
+      "version": "0.8.23",
+      "url": "https://static.crates.io/crates/crossbeam-utils/crossbeam-utils-0.8.23.crate",
+      "sha256": "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6",
+      "strip_prefix": "crossbeam-utils-0.8.23",
       "license": "MIT OR Apache-2.0",
       "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"crossbeam_utils\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_features = [\"std\"],\n    crate_name = \"crossbeam_utils\",\n    edition = \"2021\",\n    rustc_flags = [\n        \"--check-cfg=cfg(crossbeam_loom)\",\n        \"--check-cfg=cfg(crossbeam_no_atomic)\",\n        \"--check-cfg=cfg(crossbeam_sanitize_thread)\",\n        \"--check-cfg=cfg(feature,values(\\\"default\\\",\\\"std\\\"))\",\n        \"--check-cfg=cfg(test)\",\n    ],\n    version = \"{{version}}\",\n)\n"
     },
     {
       "name": "cfg_if",
       "crate": "cfg-if",
-      "version": "1.0.4",
-      "url": "https://static.crates.io/crates/cfg-if/cfg-if-1.0.4.crate",
-      "sha256": "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801",
-      "strip_prefix": "cfg-if-1.0.4",
+      "version": "1.0.5",
+      "url": "https://static.crates.io/crates/cfg-if/cfg-if-1.0.5.crate",
+      "sha256": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
+      "strip_prefix": "cfg-if-1.0.5",
       "license": "MIT OR Apache-2.0",
       "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"cfg_if\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_name = \"cfg_if\",\n    edition = \"2018\",\n    version = \"{{version}}\",\n)\n"
     },
@@ -234,32 +234,42 @@
       "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"getrandom\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_features = [\"std\"],\n    crate_name = \"getrandom\",\n    edition = \"2021\",\n    compile_data = [\"README.md\"],\n    rustc_flags = [\n        \"--check-cfg=cfg(getrandom_msan)\",\n        \"--check-cfg=cfg(getrandom_backend,values(\\\"wasm_js\\\",\\\"linux_raw\\\",\\\"rdrand\\\",\\\"rndr\\\",\\\"custom\\\"))\",\n        \"--check-cfg=cfg(getrandom_test_linux_without_fallback)\",\n        \"--check-cfg=cfg(getrandom_test_linux_fallback)\",\n        \"--check-cfg=cfg(getrandom_windows_legacy)\",\n        \"--check-cfg=cfg(feature,values(\\\"default\\\",\\\"rustc-dep-of-std\\\",\\\"std\\\",\\\"wasm_js\\\"))\",\n    ],\n    version = \"{{version}}\",\n    deps = [\n        \"@cfg_if//:cfg_if\",\n        \"@libc//:libc\",\n    ],\n)\n"
     },
     {
+      "name": "errno",
+      "crate": "errno",
+      "version": "0.3.15",
+      "url": "https://static.crates.io/crates/errno/errno-0.3.15.crate",
+      "sha256": "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776",
+      "strip_prefix": "errno-0.3.15",
+      "license": "MIT OR Apache-2.0",
+      "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"errno\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_features = [\"std\"],\n    crate_name = \"errno\",\n    edition = \"2018\",\n    version = \"{{version}}\",\n    deps = [\n        \"@libc//:libc\",\n    ],\n)\n"
+    },
+    {
       "name": "signal_hook_registry",
       "crate": "signal-hook-registry",
-      "version": "1.4.6",
-      "url": "https://static.crates.io/crates/signal-hook-registry/signal-hook-registry-1.4.6.crate",
-      "sha256": "b2a4719bff48cee6b39d12c020eeb490953ad2443b7055bd0b21fca26bd8c28b",
-      "strip_prefix": "signal-hook-registry-1.4.6",
+      "version": "1.4.9",
+      "url": "https://static.crates.io/crates/signal-hook-registry/signal-hook-registry-1.4.9.crate",
+      "sha256": "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34",
+      "strip_prefix": "signal-hook-registry-1.4.9",
       "license": "Apache-2.0/MIT",
-      "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"signal_hook_registry\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_name = \"signal_hook_registry\",\n    edition = \"2015\",\n    version = \"{{version}}\",\n    deps = [\n        \"@libc//:libc\",\n    ],\n)\n"
+      "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"signal_hook_registry\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_name = \"signal_hook_registry\",\n    edition = \"2015\",\n    version = \"{{version}}\",\n    deps = [\n        \"@errno//:errno\",\n        \"@libc//:libc\",\n    ],\n)\n"
     },
     {
       "name": "data_encoding",
       "crate": "data-encoding",
-      "version": "2.4.0",
-      "url": "https://static.crates.io/crates/data-encoding/data-encoding-2.4.0.crate",
-      "sha256": "c2e66c9d817f1720209181c316d28635c050fa304f9c79e47a520882661b7308",
-      "strip_prefix": "data-encoding-2.4.0",
+      "version": "2.11.1",
+      "url": "https://static.crates.io/crates/data-encoding/data-encoding-2.11.1.crate",
+      "sha256": "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06",
+      "strip_prefix": "data-encoding-2.11.1",
       "license": "MIT",
       "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"data_encoding\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_features = [\"alloc\", \"std\"],\n    crate_name = \"data_encoding\",\n    edition = \"2018\",\n    version = \"{{version}}\",\n)\n"
     },
     {
       "name": "http",
       "crate": "http",
-      "version": "1.3.1",
-      "url": "https://static.crates.io/crates/http/http-1.3.1.crate",
-      "sha256": "f4a85d31aea989eead29a3aaf9e1115a180df8282431156e533de47660892565",
-      "strip_prefix": "http-1.3.1",
+      "version": "1.6.0",
+      "url": "https://static.crates.io/crates/http/http-1.6.0.crate",
+      "sha256": "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05",
+      "strip_prefix": "http-1.6.0",
       "license": "MIT OR Apache-2.0",
       "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"http\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_features = [\"std\"],\n    crate_name = \"http\",\n    edition = \"2018\",\n    rustc_flags = [\n        \"-Adangerous_implicit_autorefs\",\n    ],\n    version = \"{{version}}\",\n    deps = [\n        \"@bytes//:bytes\",\n        \"@fnv//:fnv\",\n        \"@itoa//:itoa\",\n    ],\n)\n"
     },
@@ -377,10 +387,10 @@
     {
       "name": "serde",
       "crate": "serde",
-      "version": "1.0.229",
-      "url": "https://static.crates.io/crates/serde/serde-1.0.229.crate",
-      "sha256": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba",
-      "strip_prefix": "serde-1.0.229",
+      "version": "1.0.230",
+      "url": "https://static.crates.io/crates/serde/serde-1.0.230.crate",
+      "sha256": "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9",
+      "strip_prefix": "serde-1.0.230",
       "license": "MIT OR Apache-2.0",
       "dir": "third_party/serde",
       "build_file": "//third_party/serde:BUILD.serde",
@@ -395,10 +405,10 @@
     {
       "name": "serde_core",
       "crate": "serde_core",
-      "version": "1.0.229",
-      "url": "https://static.crates.io/crates/serde_core/serde_core-1.0.229.crate",
-      "sha256": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48",
-      "strip_prefix": "serde_core-1.0.229",
+      "version": "1.0.230",
+      "url": "https://static.crates.io/crates/serde_core/serde_core-1.0.230.crate",
+      "sha256": "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28",
+      "strip_prefix": "serde_core-1.0.230",
       "license": "MIT OR Apache-2.0",
       "dir": "third_party/serde_core",
       "build_file": "//third_party/serde_core:BUILD.serde_core",
@@ -413,10 +423,10 @@
     {
       "name": "serde_derive",
       "crate": "serde_derive",
-      "version": "1.0.229",
-      "url": "https://static.crates.io/crates/serde_derive/serde_derive-1.0.229.crate",
-      "sha256": "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348",
-      "strip_prefix": "serde_derive-1.0.229",
+      "version": "1.0.230",
+      "url": "https://static.crates.io/crates/serde_derive/serde_derive-1.0.230.crate",
+      "sha256": "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e",
+      "strip_prefix": "serde_derive-1.0.230",
       "license": "MIT OR Apache-2.0",
       "dir": "third_party/serde_derive",
       "build_file": "//third_party/serde_derive:BUILD.serde_derive"
@@ -424,21 +434,28 @@
     {
       "name": "serde_json",
       "crate": "serde_json",
-      "version": "1.0.154",
-      "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.154.crate",
-      "sha256": "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6",
-      "strip_prefix": "serde_json-1.0.154",
+      "version": "1.0.157",
+      "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate",
+      "sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+      "strip_prefix": "serde_json-1.0.157",
       "license": "MIT OR Apache-2.0",
       "dir": "third_party/serde_json",
-      "build_file": "//third_party/serde_json:BUILD.serde_json"
+      "build_file": "//third_party/serde_json:BUILD.serde_json",
+      "patches": [
+        "//third_party/serde_json:patches/serde_json_private_include.patch"
+      ],
+      "patch_strip": 1,
+      "overlays": {
+        "src/private_build.rs": "//third_party/serde_json:overlays/private.rs"
+      }
     },
     {
       "name": "proc_macro2",
       "crate": "proc-macro2",
-      "version": "1.0.107",
-      "url": "https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate",
-      "sha256": "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9",
-      "strip_prefix": "proc-macro2-1.0.107",
+      "version": "1.0.112",
+      "url": "https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.112.crate",
+      "sha256": "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263",
+      "strip_prefix": "proc-macro2-1.0.112",
       "license": "MIT OR Apache-2.0",
       "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"proc_macro2\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_features = [\"proc-macro\"],\n    crate_name = \"proc_macro2\",\n    crate_root = \"src/lib.rs\",\n    edition = \"2021\",\n    rustc_flags = [\n        \"--cfg=wrap_proc_macro\",\n        \"--cfg=proc_macro_span_location\",\n        \"--cfg=proc_macro_span_file\",\n        \"--check-cfg=cfg(docsrs)\",\n        \"--check-cfg=cfg(feature, values(\\\"nightly\\\",\\\"proc-macro\\\",\\\"span-locations\\\"))\",\n        \"--check-cfg=cfg(fuzzing)\",\n        \"--check-cfg=cfg(no_is_available)\",\n        \"--check-cfg=cfg(no_literal_byte_character)\",\n        \"--check-cfg=cfg(no_literal_c_string)\",\n        \"--check-cfg=cfg(no_source_text)\",\n        \"--check-cfg=cfg(proc_macro_span)\",\n        \"--check-cfg=cfg(proc_macro_span_file)\",\n        \"--check-cfg=cfg(proc_macro_span_location)\",\n        \"--check-cfg=cfg(procmacro2_backtrace)\",\n        \"--check-cfg=cfg(procmacro2_build_probe)\",\n        \"--check-cfg=cfg(procmacro2_nightly_testing)\",\n        \"--check-cfg=cfg(procmacro2_semver_exempt)\",\n        \"--check-cfg=cfg(randomize_layout)\",\n        \"--check-cfg=cfg(span_locations)\",\n        \"--check-cfg=cfg(super_unstable)\",\n        \"--check-cfg=cfg(wrap_proc_macro)\",\n    ],\n    version = \"{{version}}\",\n    deps = [\n        \"@unicode_ident//:unicode_ident\",\n    ],\n)\n"
     },
@@ -486,10 +503,10 @@
     {
       "name": "flate2",
       "crate": "flate2",
-      "version": "1.1.4",
-      "url": "https://static.crates.io/crates/flate2/flate2-1.1.4.crate",
-      "sha256": "dc5a4e564e38c699f2880d3fda590bedc2e69f3f84cd48b457bd892ce61d0aa9",
-      "strip_prefix": "flate2-1.1.4",
+      "version": "1.1.11",
+      "url": "https://static.crates.io/crates/flate2/flate2-1.1.11.crate",
+      "sha256": "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4",
+      "strip_prefix": "flate2-1.1.11",
       "license": "MIT OR Apache-2.0",
       "dir": "third_party/flate2",
       "build_file": "//third_party/flate2:BUILD.flate2"
@@ -497,10 +514,10 @@
     {
       "name": "miniz_oxide",
       "crate": "miniz_oxide",
-      "version": "0.8.9",
-      "url": "https://static.crates.io/crates/miniz_oxide/miniz_oxide-0.8.9.crate",
-      "sha256": "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316",
-      "strip_prefix": "miniz_oxide-0.8.9",
+      "version": "0.9.1",
+      "url": "https://static.crates.io/crates/miniz_oxide/miniz_oxide-0.9.1.crate",
+      "sha256": "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c",
+      "strip_prefix": "miniz_oxide-0.9.1",
       "license": "MIT OR Zlib OR Apache-2.0",
       "dir": "third_party/miniz_oxide",
       "build_file": "//third_party/miniz_oxide:BUILD.miniz_oxide"
@@ -508,10 +525,10 @@
     {
       "name": "crc32fast",
       "crate": "crc32fast",
-      "version": "1.5.0",
-      "url": "https://static.crates.io/crates/crc32fast/crc32fast-1.5.0.crate",
-      "sha256": "9481c1c90cbf2ac953f07c8d4a58aa3945c425b7185c9154d67a65e4230da511",
-      "strip_prefix": "crc32fast-1.5.0",
+      "version": "1.5.6",
+      "url": "https://static.crates.io/crates/crc32fast/crc32fast-1.5.6.crate",
+      "sha256": "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945",
+      "strip_prefix": "crc32fast-1.5.6",
       "license": "MIT OR Apache-2.0",
       "dir": "third_party/crc32fast",
       "build_file": "//third_party/crc32fast:BUILD.crc32fast"
@@ -530,10 +547,10 @@
     {
       "name": "memchr",
       "crate": "memchr",
-      "version": "2.8.3",
-      "url": "https://static.crates.io/crates/memchr/memchr-2.8.3.crate",
-      "sha256": "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98",
-      "strip_prefix": "memchr-2.8.3",
+      "version": "2.8.4",
+      "url": "https://static.crates.io/crates/memchr/memchr-2.8.4.crate",
+      "sha256": "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36",
+      "strip_prefix": "memchr-2.8.4",
       "license": "Unlicense OR MIT",
       "build_content": "load(\"@rules_rs//rs:rust_library.bzl\", \"rust_library\")\n\npackage(default_visibility = [\"//visibility:public\"])\n\nrust_library(\n    name = \"memchr\",\n    srcs = glob([\"src/**/*.rs\"]),\n    crate_features = [\"std\", \"alloc\"],\n    crate_name = \"memchr\",\n    crate_root = \"src/lib.rs\",\n    edition = \"2021\",\n    rustc_flags = [\n        \"--check-cfg=cfg(feature, values(\\\"alloc\\\",\\\"avx2\\\",\\\"logging\\\",\\\"neon\\\",\\\"simd128\\\",\\\"sse2\\\",\\\"std\\\"))\",\n        \"--check-cfg=cfg(miri)\",\n        \"--check-cfg=cfg(test)\",\n    ],\n    version = \"{{version}}\",\n)\n"
     }

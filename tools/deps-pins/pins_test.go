@@ -48,7 +48,7 @@ var pins = []pin{
 	{
 		name:    "rules_go",
 		file:    "MODULE.bazel",
-		needles: []string{`bazel_dep(name = "rules_go", version = "0.65.0")`},
+		needles: []string{`bazel_dep(name = "rules_go", version = "0.66.0")`},
 	},
 	{
 		name:    "aspect_rules_js",
@@ -58,7 +58,7 @@ var pins = []pin{
 	{
 		name:    "rules_cc",
 		file:    "MODULE.bazel",
-		needles: []string{`bazel_dep(name = "rules_cc", version = "0.2.28")`},
+		needles: []string{`bazel_dep(name = "rules_cc", version = "0.2.31")`},
 	},
 	{
 		name:    "rules_nodejs",
@@ -69,8 +69,8 @@ var pins = []pin{
 		name: "golangci-lint-artifacts",
 		file: "MODULE.bazel",
 		needles: []string{
-			"golangci-lint-2.15.0-linux-amd64.tar.gz",
-			"golangci-lint-2.15.0-linux-arm64.tar.gz",
+			"golangci-lint-2.16.0-linux-amd64.tar.gz",
+			"golangci-lint-2.16.0-linux-arm64.tar.gz",
 		},
 	},
 	{
@@ -174,9 +174,9 @@ var pins = []pin{
 	{
 		// The pinned distlib wheel URL only asserts the version-derived file
 		// name; its sha256 is not yet known and must not be hardcoded here.
-		name:    "qemu-distlib-0.4.4",
+		name:    "qemu-distlib-0.4.5",
 		file:    "tools/qemu/build-qemu.sh",
-		needles: []string{"distlib-0.4.4-py2.py3-none-any.whl"},
+		needles: []string{"distlib-0.4.5-py2.py3-none-any.whl"},
 	},
 	{
 		name:    "streamdeck-rollup",
@@ -186,7 +186,7 @@ var pins = []pin{
 	{
 		name:    "streamdeck-package-manager",
 		file:    "tools/streamdeck-plugin/package.json",
-		needles: []string{`"packageManager": "pnpm@12.23.0"`},
+		needles: []string{`"packageManager": "pnpm@12.31.0"`},
 	},
 	{
 		name:    "go-winio",
@@ -199,40 +199,40 @@ var pins = []pin{
 	// failure identifies both the file and the exact value still missing.
 
 	{
-		name:    "bazelversion-9.3.3",
+		name:    "bazelversion-9.4.0",
 		file:    ".bazelversion",
-		needles: []string{"9.3.3"},
+		needles: []string{"9.4.0"},
 	},
 	{
-		name:    "nvmrc-26.13.1",
+		name:    "nvmrc-26.15.1",
 		file:    "tools/streamdeck-plugin/.nvmrc",
-		needles: []string{"26.13.1"},
+		needles: []string{"26.15.1"},
 	},
 	{
-		name:    "controller-gomod-go-1.27.4",
+		name:    "controller-gomod-go-1.27.5",
 		file:    "core/controller/go.mod",
-		needles: []string{"go 1.27.4"},
+		needles: []string{"go 1.27.5"},
 	},
 	{
-		name:    "check-deps-gomod-go-1.27.4",
+		name:    "check-deps-gomod-go-1.27.5",
 		file:    "tools/check-deps/go.mod",
-		needles: []string{"go 1.27.4"},
+		needles: []string{"go 1.27.5"},
 	},
 	{
-		name:          "env-project-go-version-tag-go1.27.4",
+		name:          "env-project-go-version-tag-go1.27.5",
 		file:          ".env",
-		needles:       []string{`PROJECT_GO_VERSION_TAG="go1.27.4"`},
+		needles:       []string{`PROJECT_GO_VERSION_TAG="go1.27.5"`},
 		skipIfMissing: true,
 	},
 	{
-		name:    "deps-check-workflow-go-version-1.27.4",
+		name:    "deps-check-workflow-go-version-1.27.5",
 		file:    ".github/workflows/deps-check.yml",
-		needles: []string{"go-version: 1.27.4"},
+		needles: []string{"go-version: 1.27.5"},
 	},
 	{
-		name:    "deps-strict-workflow-go-version-1.27.4",
+		name:    "deps-strict-workflow-go-version-1.27.5",
 		file:    ".github/workflows/deps-strict.yml",
-		needles: []string{"go-version: 1.27.4"},
+		needles: []string{"go-version: 1.27.5"},
 	},
 	{
 		name:    "controller-gomod-containerd-v2.3.6",
@@ -262,9 +262,9 @@ var pins = []pin{
 		presentIf: "go.opentelemetry.io/otel/trace",
 	},
 	{
-		name:    "fish-deploy-4.9.3",
+		name:    "fish-deploy-4.10.0",
 		file:    "deploy/aws/fish-deploy.sh",
-		needles: []string{"fish-4.9.3-linux-x86_64.tar.xz"},
+		needles: []string{"fish-4.10.0-linux-x86_64.tar.xz"},
 	},
 }
 

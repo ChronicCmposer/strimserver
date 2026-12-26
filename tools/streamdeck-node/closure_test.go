@@ -63,8 +63,8 @@ func TestNodeRuntimeClosure(t *testing.T) {
 		return report
 	}
 	report := run([]string{"STREAMDECK_NODE_RUNTIME=" + runtimeDir})
-	if report.Version != "v26.13.1" {
-		t.Fatalf("launcher Node version = %q, want %q", report.Version, "v26.13.1")
+	if report.Version != "v26.15.1" {
+		t.Fatalf("launcher Node version = %q, want %q", report.Version, "v26.15.1")
 	}
 	poisoned := run([]string{
 		"STREAMDECK_NODE_RUNTIME=" + runtimeDir,

@@ -9,10 +9,10 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_shell", version = "0.10.0")
 
-# rules_cc is pinned to 0.2.28 (not the historical 0.1.1): hermetic_cc_toolchain
+# rules_cc is pinned to 0.2.31 (not the historical 0.1.1): hermetic_cc_toolchain
 # 4.3.0 requires >= 0.2.14, and bzlmod's max-version selection already resolves
-# 0.2.28 in practice. Declaring it keeps --check_direct_dependencies happy.
-bazel_dep(name = "rules_cc", version = "0.2.28")
+# 0.2.31 in practice. Declaring it keeps --check_direct_dependencies happy.
+bazel_dep(name = "rules_cc", version = "0.2.31")
 
 single_version_override(
     module_name = "rules_cc",
@@ -20,16 +20,16 @@ single_version_override(
     patches = [
         "//tools/bazel/patches:rules_cc_disable_host_autoconfig.patch",
     ],
-    version = "0.2.28",
+    version = "0.2.31",
 )
 
 # --- Hermetic Rust toolchain (rules_rs) -------------------------------------
-# rules_rs 0.2.5 provides the Rust toolchain module extension and the rust_*
+# rules_rs 0.2.7 provides the Rust toolchain module extension and the rust_*
 # rules. It references @llvm labels, so the llvm BCR module is declared too, but
 # its toolchain is deliberately NOT registered: the Rust musl targets link with
 # the zig/musl C/C++ toolchain below instead.
-bazel_dep(name = "rules_rs", version = "0.2.5")
-bazel_dep(name = "llvm", version = "0.8.27")
+bazel_dep(name = "rules_rs", version = "0.2.7")
+bazel_dep(name = "llvm", version = "0.8.28")
 
 # --- Hermetic C/C++ toolchains (Wave 0-A) ----------------------------------
 # C targets use the pinned hermetic_cc_toolchain (zig cc 0.15.2). Selection is
@@ -80,11 +80,11 @@ use_repo(rules_rust, "rules_rust")
 # previously-added BCR bazel_deps were removed.
 
 # --- Go controller -----------------------------------------------------------
-bazel_dep(name = "rules_go", version = "0.65.0")
+bazel_dep(name = "rules_go", version = "0.66.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
 bazel_dep(name = "rules_oci", version = "2.3.5")
-bazel_dep(name = "rules_pkg", version = "1.3.0")
+bazel_dep(name = "rules_pkg", version = "1.4.0")
 bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
 bazel_dep(name = "rules_nodejs", version = "6.7.7")
@@ -101,8 +101,8 @@ single_version_override(
     patches = [
         "//tools/bazel/patches:aspect_bazel_lib_no_bats.patch",
         # aspect_bazel_lib 2.22.5 ships the older config-file copy_to_directory
-        # binary, but bazel_lib 3.8.0's bin action emits the newer flag CLI.
-        # Fetch bazel_lib 3.8.0's matching binary for this toolchain.
+        # binary, but bazel_lib 3.9.0's bin action emits the newer flag CLI.
+        # Fetch bazel_lib 3.9.0's matching binary for this toolchain.
         "//tools/bazel/patches:aspect_bazel_lib_copy_to_directory_toolchain.patch",
     ],
     version = "2.22.5",
@@ -110,7 +110,7 @@ single_version_override(
 
 # aspect_bazel_lib depends on its own renamed successor module, which
 # registers the same bats-core toolchain independently -- patch it out too.
-# Pinned to 3.8.0 (not aspect_bazel_lib's own 3.0.0 floor): aspect_rules_js
+# Pinned to 3.9.0 (not aspect_bazel_lib's own 3.0.0 floor): aspect_rules_js
 # requires bazel_lib >= 3.7.0, and single_version_override forces bzlmod's
 # normal max-version selection to exactly the version given here, so this
 # has to track whatever the highest real requirement in the graph is.
@@ -120,7 +120,7 @@ single_version_override(
     patches = [
         "//tools/bazel/patches:bazel_lib_no_bats.patch",
     ],
-    version = "3.8.0",
+    version = "3.9.0",
 )
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
@@ -143,7 +143,7 @@ use_repo(
 # golangci-lint pinned as a downloaded release tarball (checksummed) instead
 # of `go install`ed over the network on every lint-enabled build.
 #
-# v2.15.0 (module path github.com/golangci/golangci-lint/v2) is required: the
+# v2.16.0 (module path github.com/golangci/golangci-lint/v2) is required: the
 # old v1 line stopped at v1.64.8 and refuses to analyze a go.mod declaring a
 # newer Go version than it was built with, so it cannot lint this module's
 # `go 1.26.4`. See the "version: 2" line added to .golangci.yml alongside
@@ -250,17 +250,17 @@ s3_http_file = use_repo_rule("//tools/bazel:s3_download.bzl", "s3_http_file")
 http_archive(
     name = "golangci_lint_linux_amd64",
     build_file_content = "exports_files([\"golangci-lint\"])",
-    sha256 = "9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea",
-    strip_prefix = "golangci-lint-2.15.0-linux-amd64",
-    url = "https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz",
+    sha256 = "9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758",
+    strip_prefix = "golangci-lint-2.16.0-linux-amd64",
+    url = "https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golangci-lint-2.16.0-linux-amd64.tar.gz",
 )
 
 http_archive(
     name = "golangci_lint_linux_arm64",
     build_file_content = "exports_files([\"golangci-lint\"])",
-    sha256 = "b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998",
-    strip_prefix = "golangci-lint-2.15.0-linux-arm64",
-    url = "https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz",
+    sha256 = "528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066",
+    strip_prefix = "golangci-lint-2.16.0-linux-arm64",
+    url = "https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golangci-lint-2.16.0-linux-arm64.tar.gz",
 )
 
 # --- Debian donor packages for the FROM-scratch images ----------------------
@@ -391,15 +391,15 @@ tarball_strip_symlinks(
 # C bundles' arch transition). curl is configured with USE_MBEDTLS +
 # HTTP_ONLY (only the HTTPS GET the ddns client needs); mbedTLS uses its
 # stock default config -- mbedtls 3.6.7 is the exact backend the BCR curl
-# module (8.22.0) ships and tests, and curl 8.23.0 keeps that same mbedtls
+# module (8.22.0) ships and tests, and curl 8.24.0 keeps that same mbedtls
 # backend, so the TLS 1.2/1.3 + X.509-verification set curl's mbedtls
 # backend needs is the tested combination.
 http_archive(
     name = "curl",
     build_file = "//third_party/curl:BUILD.curl",
-    sha256 = "e3de77cfa6367083c776a26647fc9f633b538c06c3baa73d931a252ac8f72b49",
-    strip_prefix = "curl-8.23.0",
-    url = "https://github.com/curl/curl/releases/download/curl-8_23_0/curl-8.23.0.tar.gz",
+    sha256 = "879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4",
+    strip_prefix = "curl-8.24.0",
+    url = "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.gz",
 )
 
 http_archive(
@@ -537,6 +537,7 @@ rust_crate(name = "crossbeam_utils")
 rust_crate(name = "crypto_common")
 rust_crate(name = "data_encoding")
 rust_crate(name = "digest")
+rust_crate(name = "errno")
 rust_crate(name = "fastrand")
 rust_crate(name = "fnv")
 rust_crate(name = "generic_array")
@@ -941,18 +942,19 @@ register_toolchains(
 )
 
 # --- stackctl (deploy pipeline migration, pilot) ---------------------------
-# Pinned to the annotated v0.3.4 tag (commit f4c33748) so every operator uses
+# Pinned to the annotated v0.4.0 tag (commit 74cbc685) so every operator uses
 # the same deploy binary. The wrapper target //deploy/aws:stackctl resolves
 # @stackctl//core/cli/dispatch:stackctl from this pin.
-# v0.3.4 adds BAZEL_RELEASE_CONFIG (passed to Bazel as --config=<value>),
-# all-remotes provenance gating, and restricts --allow-dirty to rollback and
-# --skip-build.
-bazel_dep(name = "stackctl", version = "0.3.4")
+# v0.4.0 adds PROJECT_KIND=site static-site templates and validation; the
+# instance path keeps BAZEL_RELEASE_CONFIG (passed to Bazel as --config=<value>),
+# all-remotes provenance gating, and the --allow-dirty restriction to rollback
+# and --skip-build.
+bazel_dep(name = "stackctl", version = "0.4.0")
 
 git_override(
     module_name = "stackctl",
     # Public GitHub mirror; https is served, so Bazel's fetch needs no host
     # ssh key (the former git.cmposer.cc remote was ssh-only).
     remote = "https://github.com/ChronicCmposer/stackctl.git",
-    commit = "f4c33748cdda5e6874ba16f05a2f6d86dca0214e",
+    commit = "74cbc6856fb9d1f02ad4e75755c71868c3bec9fd",
 )

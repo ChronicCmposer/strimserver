@@ -364,9 +364,9 @@ make bootstrap-workspace-status   # once after checkout / pin bump
 GIT_TAG=v1.0.0 bazel run --config=release //:release
 ```
 
-### Release provenance workflow (stackctl v0.3.4)
+### Release provenance workflow (stackctl v0.4.0)
 
-`deploy/aws:stackctl` is pinned to **v0.3.4**. The Bazel wrapper enforces a
+`deploy/aws:stackctl` is pinned to **v0.4.0**. The Bazel wrapper enforces a
 stamped-provenance guard: mutating verbs (`provision`, `deploy`, `refresh-ami`,
 `launch`, `terminate`, `start`, `stop`, `reset-ddns`) exit nonzero unless built
 with `--config=release` so `STABLE_GIT_TAG`/`STABLE_GIT_COMMIT` carry a real
@@ -829,8 +829,8 @@ bundled defaults (DDNS disabled) stay in effect.
    only in the final `configure-local-encoder.zsh` command; the deploy log also
    names the file, and the operator can re-read it on the host with
    `sudo cat /mnt/nvme/srt-passphrase`.
-7. `fish-deploy.sh` — skipped loudly on aarch64 (pinned fish 4.9.3 is
-   x86_64-only; fish is an operator convenience shell, not a dependency).
+7. `fish-deploy.sh` — skipped loudly on aarch64 (the pinned fish 4.10.0
+   build is x86_64-only; fish is an operator convenience shell, not a dependency).
 8. Host tools are baked: `htop` and the experimental OpenSSH RPM ship in the
    AMI, so the runtime path installs neither (`host tools are baked into the
    AMI; skipping runtime package installs`). There is no `dnf` on the fast path.

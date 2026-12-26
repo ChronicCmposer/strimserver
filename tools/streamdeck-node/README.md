@@ -1,6 +1,6 @@
 # tools/streamdeck-node: hermetic Stream Deck Node runtime
 
-`//tools/streamdeck-plugin` runs the pinned official glibc Node 26.13.1 and the
+`//tools/streamdeck-plugin` runs the pinned official glibc Node 26.15.1 and the
 published glibc Rollup addon, but neither may depend on runtime libraries from
 the host filesystem. This package supplies their complete ELF runtime closure
 through Bazel-declared inputs:
@@ -28,4 +28,4 @@ toolchains are left untouched.
 `closure_test` reads the raw Node and Rollup `.node` ELF headers, asserts every
 `DT_NEEDED` library and the interpreter exist in the declared runtime, then
 runs the launcher under a clean-and-poisoned environment and checks Node
-26.13.1's loaded shared objects all resolve inside that runtime directory.
+26.15.1's loaded shared objects all resolve inside that runtime directory.

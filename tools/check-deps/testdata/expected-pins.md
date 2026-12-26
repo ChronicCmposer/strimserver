@@ -69,10 +69,10 @@ from the **actual working tree** (no invented values).
 
 | source | file | name | version | kind | tracked_now |
 |---|---|---|---|---|---|
-| MODULE.bazel:http_archive | `MODULE.bazel` | golangci_lint_linux_amd64 | 2.15.0 | version | yes |
-| MODULE.bazel:http_archive | `MODULE.bazel` | golangci_lint_linux_amd64:sha256 | 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea | integrity | yes |
-| MODULE.bazel:http_archive | `MODULE.bazel` | golangci_lint_linux_arm64 | 2.15.0 | version | yes |
-| MODULE.bazel:http_archive | `MODULE.bazel` | golangci_lint_linux_arm64:sha256 | b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998 | integrity | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | golangci_lint_linux_amd64 | 2.16.0 | version | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | golangci_lint_linux_amd64:sha256 | 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758 | integrity | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | golangci_lint_linux_arm64 | 2.16.0 | version | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | golangci_lint_linux_arm64:sha256 | 528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066 | integrity | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | protobuf_c | 1.5.2 | version | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | protobuf_c:sha256 | e2c86271873a79c92b58fef7ebf8de1aa0df4738347a8bd5d4e65a80a16d0d24 | integrity | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | protoc_linux_aarch64 | 36.2 | version | no |
@@ -81,8 +81,8 @@ from the **actual working tree** (no invented values).
 | MODULE.bazel:http_archive | `MODULE.bazel` | protoc_linux_x86_64:sha256 | 121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278 | integrity | no |
 | MODULE.bazel:http_archive | `MODULE.bazel` | containerd_api | 1.12.0 | version | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | containerd_api:sha256 | 6978892e8ab09b36f5c09311f856ae07411cd9efd76a5213d125a733f08753fa | integrity | yes |
-| MODULE.bazel:http_archive | `MODULE.bazel` | curl | 8.23.0 | version | yes |
-| MODULE.bazel:http_archive | `MODULE.bazel` | curl:sha256 | e3de77cfa6367083c776a26647fc9f633b538c06c3baa73d931a252ac8f72b49 | integrity | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | curl | 8.24.0 | version | yes |
+| MODULE.bazel:http_archive | `MODULE.bazel` | curl:sha256 | 879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4 | integrity | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | mbedtls | 3.6.7 | version | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | mbedtls:sha256 | a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6 | integrity | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | cares | 1.34.9 | version | yes |
@@ -111,20 +111,20 @@ from the **actual working tree** (no invented values).
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | platforms | 1.1.0 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | bazel_skylib | 1.9.2 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_shell | 0.10.0 | version | yes |
-| MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_cc | 0.2.28 | version | yes |
+| MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_cc | 0.2.31 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | hermetic_cc_toolchain | 4.3.0 | version | yes |
-| MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_go | 0.65.0 | version | yes |
+| MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_go | 0.66.0 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | gazelle | 0.54.0 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | aspect_bazel_lib | 2.22.5 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_oci | 2.3.5 | version | yes |
-| MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_pkg | 1.3.0 | version | yes |
+| MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_pkg | 1.4.0 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | aspect_rules_js | 3.6.1 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | aspect_rules_ts | 3.10.1 | version | yes |
 | MODULE.bazel:bazel_dep | `MODULE.bazel` | rules_nodejs | 6.7.7 | version | yes |
-| MODULE.bazel:bazel_dep | `MODULE.bazel` | stackctl | 0.3.4 | version | yes |
+| MODULE.bazel:bazel_dep | `MODULE.bazel` | stackctl | 0.4.0 | version | yes |
 | MODULE.bazel:single_version_override | `MODULE.bazel` | aspect_bazel_lib | 2.22.5 | version | yes |
-| MODULE.bazel:single_version_override | `MODULE.bazel` | bazel_lib | 3.8.0 | version | yes |
-| MODULE.bazel:single_version_override | `MODULE.bazel` | rules_cc | 0.2.28 | version | yes |
+| MODULE.bazel:single_version_override | `MODULE.bazel` | bazel_lib | 3.9.0 | version | yes |
+| MODULE.bazel:single_version_override | `MODULE.bazel` | rules_cc | 0.2.31 | version | yes |
 | MODULE.bazel:oci.pull | `MODULE.bazel` | alpine | sha256:25109184c71bdad752c8312a8623239686a9a2071e8825f20acb8f2198c3f659 | integrity | yes |
 | MODULE.bazel:tarball_strip_symlinks | `MODULE.bazel` | libwebsockets | 5.1.0 | version | no |
 | MODULE.bazel:tarball_strip_symlinks | `MODULE.bazel` | libwebsockets:sha256 | 22d44a6440c424388e8a52aaf433cb519c631802d8f146e53eb346520c07376d | integrity | no |
@@ -150,8 +150,8 @@ from the **actual working tree** (no invented values).
 | MODULE.bazel:s3_http_file | `MODULE.bazel` | openssh_dist:sha256 | 74d02eeb7e4eb60c5218fcd7e6c62da5470a6a01264534ea51277ec4eee8946d | integrity | no |
 | MODULE.bazel:s3_http_file | `MODULE.bazel` | openssh_dist_arm64 | — | version | no |
 | MODULE.bazel:s3_http_file | `MODULE.bazel` | openssh_dist_arm64:sha256 | c306f6388f3f5fbd37bca9421c9c89b08d6201da980a778f4589618779311f34 | integrity | no |
-| tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | distlib | 0.4.4 | version | yes |
-| tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | distlib-0.4.4-py2.py3-none-any.whl:sha256 | cf09d55b1e85a89576b036aeb71550bfd68320f3f21761ca329eadadad918638 | integrity | no |
+| tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | distlib | 0.4.5 | version | yes |
+| tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | distlib-0.4.5-py2.py3-none-any.whl:sha256 | 5ecb9de421959c555a9c322614685c4584c5875030047663ae54042ffca80a61 | integrity | no |
 | tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | qemu | 8.2.2 | version | no |
 | tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | qemu-8.2.2.tar.xz:sha256 | 847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3 | integrity | no |
 | tools/qemu/build-qemu.sh | `tools/qemu/build-qemu.sh` | qemu-9.2.4.tar.xz:sha256 | f3cc1c4eabfdb288218ac3e33763dbe9e276d8bc890b867a2335d58de2ddd39a | integrity | no |
@@ -182,8 +182,8 @@ from the **actual working tree** (no invented values).
 | tools/ffmpeg-dist/publish.sh | `tools/ffmpeg-dist/publish.sh` | GENCODE | arch=compute_75,code=sm_75 | version | no |
 | tools/ffmpeg-dist/publish.sh | `tools/ffmpeg-dist/publish.sh` | qemu | 8.2.2 | version | yes |
 | scripts/upload-artifact.sh | `scripts/upload-artifact.sh` | EXPECTED_SHA256 | 3531de59f1964dd849780d3d247993a1f2028e950873b47ccc05df154eda7e21 | integrity | no |
-| deploy/aws/fish-deploy.sh | `deploy/aws/fish-deploy.sh` | fish | 4.9.3 | version | no |
-| deploy/aws/fish-deploy.sh | `deploy/aws/fish-deploy.sh` | fish-4.9.3-linux-x86_64.tar.xz:sha256 | 8f643d10ad1abb0ef7072764c01ceb5cf61b2d373fda400cf60f0bad69b7e095 | integrity | no |
+| deploy/aws/fish-deploy.sh | `deploy/aws/fish-deploy.sh` | fish | 4.10.0 | version | no |
+| deploy/aws/fish-deploy.sh | `deploy/aws/fish-deploy.sh` | fish-4.10.0-linux-x86_64.tar.xz:sha256 | 94536e26ee0edfc849ca6fa51dd43250365d3f26f17340a1d54af1749c8ffae6 | integrity | no |
 | deploy/aws/.env.example | `deploy/aws/.env.example` | dlami | ami-0eb917ce8b21a5a71 | version | yes |
 | third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_nvcc_linux_x86_64 | 13.5.37 | version | yes |
 | third_party/cuda/manifest.json | `third_party/cuda/manifest.json` | cuda_nvcc_linux_x86_64:sha256 | ac41262734f3c62cd75a502081cfae093b03b846d7f9274d8b1eb41f83209b96 | integrity | yes |
@@ -211,8 +211,8 @@ from the **actual working tree** (no invented values).
 | third_party/pin.json | `third_party/cares/pin.json` | c-ares:sha256 | c222b6d681096f9444d2c4863d2c1174019e27cacca0a4a5c114d36dd7d7bf78 | integrity | no |
 | third_party/pin.json | `third_party/containerd-api/pin.json` | containerd-api | 1.12.0 | version | no |
 | third_party/pin.json | `third_party/containerd-api/pin.json` | containerd-api:sha256 | 6978892e8ab09b36f5c09311f856ae07411cd9efd76a5213d125a733f08753fa | integrity | no |
-| third_party/pin.json | `third_party/curl/pin.json` | curl | 8.23.0 | version | no |
-| third_party/pin.json | `third_party/curl/pin.json` | curl:sha256 | e3de77cfa6367083c776a26647fc9f633b538c06c3baa73d931a252ac8f72b49 | integrity | no |
+| third_party/pin.json | `third_party/curl/pin.json` | curl | 8.24.0 | version | no |
+| third_party/pin.json | `third_party/curl/pin.json` | curl:sha256 | 879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4 | integrity | no |
 | third_party/pin.json | `third_party/libwebsockets/pin.json` | libwebsockets | 5.1.0 | version | no |
 | third_party/pin.json | `third_party/libwebsockets/pin.json` | libwebsockets:sha256 | 22d44a6440c424388e8a52aaf433cb519c631802d8f146e53eb346520c07376d | integrity | no |
 | third_party/pin.json | `third_party/mbedtls/pin.json` | mbedtls | 3.6.7 | version | no |
@@ -232,7 +232,7 @@ from the **actual working tree** (no invented values).
 | third_party/pin.json | `third_party/debian/pin.json` | debian-donors | 20261104T000000Z | version | no |
 | third_party/pin.json | `third_party/qemu/pin.json` | qemu | 11.0.4 | version | no |
 | third_party/pin.json | `third_party/qemu/pin.json` | qemu:sha256 | b099a10abe4a98ac1a53a4f52cb2367651ad9fcd1c0531beb14921f1524ca9ae | integrity | no |
-| .env | `.env` | PROJECT_GO_VERSION_TAG | go1.27.4 | version | no |
+| .env | `.env` | PROJECT_GO_VERSION_TAG | go1.27.5 | version | no |
 | .env | `.env` | S3_BUCKET_NAME | strimserver.cvbn.cc | version | no |
 | .env | `.env` | DEPLOYMENT_SRC | s3://strimserver.cvbn.cc/${STRIMSERVER_C_X86_64_DEPLOYMENT_FILE_NAME} | version | no |
 | .env | `.env` | STRIMSERVER_GO_X86_64_DEPLOYMENT_FILE_NAME | strimserver-deployment-go-amd64.tar | version | no |
@@ -250,7 +250,7 @@ from the **actual working tree** (no invented values).
 | streamdeck manifest | `tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template` | Software.MinimumVersion | 6.6 | version | no |
 | streamdeck manifest | `tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template` | Nodejs.Version | 24 | version | no |
 | streamdeck manifest | `tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template` | OS.mac.MinimumVersion | 13 | version | no |
-| package.json | `tools/streamdeck-plugin/package.json` | packageManager | pnpm@12.23.0 | version | yes |
+| package.json | `tools/streamdeck-plugin/package.json` | packageManager | pnpm@12.31.0 | version | yes |
 | package.json | `tools/streamdeck-plugin/package.json` | engines.node | >=26 | version | no |
 | package.json | `tools/streamdeck-plugin/package.json` | dependencies:@elgato/streamdeck | ^2 | version | yes |
 | package.json | `tools/streamdeck-plugin/package.json` | devDependencies:@rollup/plugin-commonjs | 29.0.3 | version | yes |
@@ -260,7 +260,7 @@ from the **actual working tree** (no invented values).
 | package.json | `tools/streamdeck-plugin/package.json` | devDependencies:rollup | 4.64.5 | version | yes |
 | package.json | `tools/streamdeck-plugin/package.json` | devDependencies:tslib | ^2 | version | yes |
 | package.json | `tools/streamdeck-plugin/package.json` | devDependencies:typescript | 6.0.3 | version | yes |
-| CI with inputs | `.github/workflows/deps-check.yml` | actions/setup-go:go-version | 1.27.4 | version | no |
+| CI with inputs | `.github/workflows/deps-check.yml` | actions/setup-go:go-version | 1.27.5 | version | no |
 | CI with inputs | `.github/workflows/deps-check.yml` | actions/setup-node:node-version-file | tools/streamdeck-plugin/.nvmrc | version | no |
 | CI with inputs | `.github/workflows/deps-check.yml` | actions/setup-node:cache | pnpm | version | no |
 | CI with inputs | `.github/workflows/deps-check.yml` | actions/setup-node:cache-dependency-path | tools/streamdeck-plugin/pnpm-lock.yaml | version | no |
@@ -274,9 +274,9 @@ from the **actual working tree** (no invented values).
 | CI uses | `.github/workflows/deps-check.yml` | actions/setup-node | v7.0.0 | version | yes |
 | CI uses | `.github/workflows/deps-check.yml` | bazelbuild/setup-bazelisk | v3 | version | yes |
 | CI uses | `.github/workflows/controller-ci.yml` | bazelbuild/setup-bazelisk | v3 | version | yes |
-| toolchain | `.bazelversion` | Bazel | 9.3.3 | version | yes |
-| toolchain | `tools/streamdeck-plugin/.nvmrc` | Node | 26.13.1 | version | yes |
-| toolchain | `core/controller/go.mod` | Go | 1.27.4 | version | yes |
+| toolchain | `.bazelversion` | Bazel | 9.4.0 | version | yes |
+| toolchain | `tools/streamdeck-plugin/.nvmrc` | Node | 26.15.1 | version | yes |
+| toolchain | `core/controller/go.mod` | Go | 1.27.5 | version | yes |
 | core/controller/go.mod require | `core/controller/go.mod` | github.com/coder/websocket | v1.8.15 | version | yes |
 | core/controller/go.mod require | `core/controller/go.mod` | github.com/containerd/containerd/api | v1.11.1 | version | yes |
 | core/controller/go.mod require | `core/controller/go.mod` | github.com/containerd/containerd/v2 | v2.3.6 | version | yes |

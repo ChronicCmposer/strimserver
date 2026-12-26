@@ -105,7 +105,7 @@ fi
 MACHINE="$(uname -m)"
 if [[ "$MACHINE" != "x86_64" && "$MACHINE" != "amd64" ]]; then
    printf "\n*** fish shell: skipped on %s ***\n" "$MACHINE"
-   printf "The pinned fish 4.9.3 release URL is x86_64-only and strimserver does not\n"
+   printf "The pinned fish 4.10.0 build is x86_64-only and strimserver does not\n"
    printf "ship a pinned aarch64 fish build. fish is an operator convenience shell,\n"
    printf "not required by strimserver - install it manually later if you want it:\n"
    printf "  sudo dnf install fish     # or build from https://github.com/fish-shell/fish-shell\n\n"
@@ -113,8 +113,8 @@ if [[ "$MACHINE" != "x86_64" && "$MACHINE" != "amd64" ]]; then
 fi
 
 printf "configuring fish shell...\n"
-FISH_DIST_URL="https://github.com/fish-shell/fish-shell/releases/download/4.9.3/fish-4.9.3-linux-x86_64.tar.xz"
-FISH_DIST_CHECKSUM="8f643d10ad1abb0ef7072764c01ceb5cf61b2d373fda400cf60f0bad69b7e095"
+FISH_DIST_URL="https://github.com/fish-shell/fish-shell/releases/download/4.10.0/fish-4.10.0-linux-x86_64.tar.xz"
+FISH_DIST_CHECKSUM="94536e26ee0edfc849ca6fa51dd43250365d3f26f17340a1d54af1749c8ffae6"
 FISH_TEMP_DIR="$(mktemp -d)"
 FISH_DIST_FILE="$FISH_TEMP_DIR/fish-bin.tar.xz"
 FISH_SYSTEM_CONFIG_FILE="/etc/fish/config.fish"

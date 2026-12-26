@@ -1,0 +1,11 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -393,7 +393,7 @@ mod private {
+     #[cfg(feature = "arbitrary_precision")]
+     pub use crate::number::NumberTestingExt;
+ }
+ 
+-include!(concat!(env!("OUT_DIR"), "/private.rs"));
++include!("private_build.rs");
+ 
+ #[cfg(feature = "std")]

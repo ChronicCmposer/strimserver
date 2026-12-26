@@ -20,6 +20,7 @@
     "https://bcr.bazel.build/modules/apple_support/1.21.1/MODULE.bazel": "5809fa3efab15d1f3c3c635af6974044bac8a4919c62238cce06acee8a8c11f1",
     "https://bcr.bazel.build/modules/apple_support/1.24.1/MODULE.bazel": "f46e8ddad60aef170ee92b2f3d00ef66c147ceafea68b6877cb45bd91737f5f8",
     "https://bcr.bazel.build/modules/apple_support/2.5.2/MODULE.bazel": "bb1b7081e390a8d3885f642cb0073dfcf8e7a36525e079fa8f5835af7079c0fe",
+    "https://bcr.bazel.build/modules/apple_support/2.9.0/MODULE.bazel": "a0c39a33fcb3f69862df482219b0efc0577b556521830ffcd526f173fbd3218a",
     "https://bcr.bazel.build/modules/apple_support/2.9.1/MODULE.bazel": "fb209b83ed172af587419acb3340389cfe3260669e5f1c05e1ac3974aca614e0",
     "https://bcr.bazel.build/modules/apple_support/2.9.1/source.json": "247d9f86d94c546533fb01e6e18b018486f9a6dff5faccae8838ef12e659b2a7",
     "https://bcr.bazel.build/modules/aspect_bazel_lib/2.22.5/MODULE.bazel": "004ba890363d05372a97248c37205ae64b6fa31047629cd2c0895a9d0c7779e8",
@@ -52,13 +53,13 @@
     "https://bcr.bazel.build/modules/bazel_features/1.41.0/MODULE.bazel": "6e0f87fafed801273c371d41e22a15a6f8abf83fdd7f87d5e44ad317b94433d0",
     "https://bcr.bazel.build/modules/bazel_features/1.42.0/MODULE.bazel": "e8ca15cb2639c5f12183db6dcb678735555d0cdd739b32a0418b6532b5e565f8",
     "https://bcr.bazel.build/modules/bazel_features/1.42.1/MODULE.bazel": "275a59b5406ff18c01739860aa70ad7ccb3cfb474579411decca11c93b951080",
-    "https://bcr.bazel.build/modules/bazel_features/1.45.0/MODULE.bazel": "7daec6d87ab0703417486d4cb948af0b06f55d4d7c08cbb5978c80e79b538edf",
-    "https://bcr.bazel.build/modules/bazel_features/1.50.0/MODULE.bazel": "2083ef9c7a469f520890483ccf8e0189d6e71e2117e7752e15e6554433d5ae3e",
-    "https://bcr.bazel.build/modules/bazel_features/1.50.0/source.json": "e0ee3debde2789ff56e4452e612d126925ba9ab64d4bde79c67f099d2902df9b",
+    "https://bcr.bazel.build/modules/bazel_features/1.55.0/MODULE.bazel": "6cd2e9a25e1f28957c87c94ebf7a5a730d2312582d97c24ec1e1e9a5e6aca596",
+    "https://bcr.bazel.build/modules/bazel_features/1.57.0/MODULE.bazel": "2e55e441cc5d6a0963ab56e05f5cde72d5dae8d01c1f4959efadf0af7da2d0b0",
+    "https://bcr.bazel.build/modules/bazel_features/1.57.0/source.json": "7ae140a351fa66825b65a296c8958ef606a8d2df36814515575d0379802bd2cc",
     "https://bcr.bazel.build/modules/bazel_features/1.9.0/MODULE.bazel": "885151d58d90d8d9c811eb75e3288c11f850e1d6b481a8c9f766adee4712358b",
     "https://bcr.bazel.build/modules/bazel_features/1.9.1/MODULE.bazel": "8f679097876a9b609ad1f60249c49d68bfab783dd9be012faf9d82547b14815a",
-    "https://bcr.bazel.build/modules/bazel_lib/3.8.0/MODULE.bazel": "ac892a5b9b1d6b755c915f1e82663cb71ebffb4183d57f95c6507fafc2cac53a",
-    "https://bcr.bazel.build/modules/bazel_lib/3.8.0/source.json": "45eb621b9efa8fbc4c1c9f2ea484fc0e330558a1d8e120b063f7463363adc854",
+    "https://bcr.bazel.build/modules/bazel_lib/3.9.0/MODULE.bazel": "d308e9b0ae9b3a53f5fca2ed2f8b5cd743ea8922ab1a96c105345b73b44db1c8",
+    "https://bcr.bazel.build/modules/bazel_lib/3.9.0/source.json": "757ae2c886e4a5901cc2e11b1920b9852c774569520ad94c069065aa3889dd16",
     "https://bcr.bazel.build/modules/bazel_skylib/1.0.3/MODULE.bazel": "bcb0fd896384802d1ad283b4e4eb4d718eebd8cb820b0a2c3a347fb971afd9d8",
     "https://bcr.bazel.build/modules/bazel_skylib/1.1.1/MODULE.bazel": "1add3e7d93ff2e6998f9e118022c84d163917d912f5afafb3058e3d2f1545b5e",
     "https://bcr.bazel.build/modules/bazel_skylib/1.2.0/MODULE.bazel": "44fe84260e454ed94ad326352a698422dbe372b21a1ac9f3eab76eb531223686",
@@ -112,8 +113,8 @@
     "https://bcr.bazel.build/modules/libxml2/2.15.3/MODULE.bazel": "a6bffafd8aa8b0c13eaa4bf25d55be188ec8548549395f03e98c39bab264adaa",
     "https://bcr.bazel.build/modules/libxml2/2.15.3/source.json": "fd7c420cb14981416c9fadd0db555bd1e249355e0e5b63b2ce15b92996b5fbfb",
     "https://bcr.bazel.build/modules/llvm/0.8.18/MODULE.bazel": "56d507d49c02498731fa5a95fa48a778368f2d23c0f6184a578d057e58830458",
-    "https://bcr.bazel.build/modules/llvm/0.8.27/MODULE.bazel": "1abc4db629a4b3c975682b8402a5e5b6885a5dfe8e07411917ecedaf6d9529f5",
-    "https://bcr.bazel.build/modules/llvm/0.8.27/source.json": "9172db076ba2be8df939e98adbe9624a46f4b6dc31171e87e4d1e3ef6a8d3e9f",
+    "https://bcr.bazel.build/modules/llvm/0.8.28/MODULE.bazel": "7fb2b5d9948e852c00804f8eb4d062694749d9fc240937287e011ebbbe242702",
+    "https://bcr.bazel.build/modules/llvm/0.8.28/source.json": "28a170467cc43fcbe5546f8369344879656390621f8b0b6ada344eee2a639335",
     "https://bcr.bazel.build/modules/mimalloc/3.5.3/MODULE.bazel": "d4555726ceff5240bef25b0ec38b1c80c68337eec2b4b5df20cf611df1383e6a",
     "https://bcr.bazel.build/modules/mimalloc/3.5.3/source.json": "e94e4baf53f881236b86b16c436c6ab4a338b37135e370154802a7111c0dda28",
     "https://bcr.bazel.build/modules/nlohmann_json/3.6.1/MODULE.bazel": "6f7b417dcc794d9add9e556673ad25cb3ba835224290f4f848f8e2db1e1fca74",
@@ -161,8 +162,8 @@
     "https://bcr.bazel.build/modules/rules_apple/3.16.0/MODULE.bazel": "0d1caf0b8375942ce98ea944be754a18874041e4e0459401d925577624d3a54a",
     "https://bcr.bazel.build/modules/rules_apple/4.1.0/MODULE.bazel": "76e10fd4a48038d3fc7c5dc6e63b7063bbf5304a2e3bd42edda6ec660eebea68",
     "https://bcr.bazel.build/modules/rules_apple/4.1.0/source.json": "8ee81e1708756f81b343a5eb2b2f0b953f1d25c4ab3d4a68dc02754872e80715",
-    "https://bcr.bazel.build/modules/rules_cc/0.2.28/MODULE.bazel": "4b8e2e7400997a38717b943cb5aadc0137c2986cc079502a269d2e600ff0e557",
-    "https://bcr.bazel.build/modules/rules_cc/0.2.28/source.json": "a14b45d5c79a91705f1c758d89dde606c194b61eee7ebb3e8010c2d84454c90d",
+    "https://bcr.bazel.build/modules/rules_cc/0.2.31/MODULE.bazel": "1854c71cb1d93e543694b4f0feb734a3681cb5f7f2017b5eff14815b93fd59c1",
+    "https://bcr.bazel.build/modules/rules_cc/0.2.31/source.json": "366c10422a849234fc0ed4e45f1a9797a63c94108664a7e0a3a78a4919007a17",
     "https://bcr.bazel.build/modules/rules_foreign_cc/0.9.0/MODULE.bazel": "c9e8c682bf75b0e7c704166d79b599f93b72cfca5ad7477df596947891feeef6",
     "https://bcr.bazel.build/modules/rules_fuzzing/0.5.2/MODULE.bazel": "40c97d1144356f52905566c55811f13b299453a14ac7769dfba2ac38192337a8",
     "https://bcr.bazel.build/modules/rules_go/0.41.0/MODULE.bazel": "55861d8e8bb0e62cbd2896f60ff303f62ffcb0eddb74ecb0e5c0cbe36fc292c8",
@@ -171,7 +172,8 @@
     "https://bcr.bazel.build/modules/rules_go/0.59.0/MODULE.bazel": "b7e43e7414a3139a7547d1b4909b29085fbe5182b6c58cbe1ed4c6272815aeae",
     "https://bcr.bazel.build/modules/rules_go/0.62.0/MODULE.bazel": "8ee616065c3d2b2f7ac0880108316ce8d0c332b3a30aad24e95c0bc124ec853e",
     "https://bcr.bazel.build/modules/rules_go/0.65.0/MODULE.bazel": "9aedb8cc7186d99881b438b545334e6c8ea38619a43b79b4240d1181d5e88abe",
-    "https://bcr.bazel.build/modules/rules_go/0.65.0/source.json": "36eb4ae1387d5f910968c277de3f8d91627c7b3a321f3b3de166ea7014fd00f3",
+    "https://bcr.bazel.build/modules/rules_go/0.66.0/MODULE.bazel": "be40ef58cd1a1388a17f07c158ec0454659f641bc1f07d6d56d3bdf5561d883f",
+    "https://bcr.bazel.build/modules/rules_go/0.66.0/source.json": "3ab925de210c8f51a945d4668d46608e130b6f8c325adc66f07a569e87bc5e60",
     "https://bcr.bazel.build/modules/rules_java/4.0.0/MODULE.bazel": "5a78a7ae82cd1a33cef56dc578c7d2a46ed0dca12643ee45edbb8417899e6f74",
     "https://bcr.bazel.build/modules/rules_java/5.3.5/MODULE.bazel": "a4ec4f2db570171e3e5eb753276ee4b389bae16b96207e9d3230895c99644b86",
     "https://bcr.bazel.build/modules/rules_java/6.0.0/MODULE.bazel": "8a43b7df601a7ec1af61d79345c17b31ea1fedc6711fd4abfd013ea612978e39",
@@ -210,7 +212,8 @@
     "https://bcr.bazel.build/modules/rules_pkg/0.7.0/MODULE.bazel": "df99f03fc7934a4737122518bb87e667e62d780b610910f0447665a7e2be62dc",
     "https://bcr.bazel.build/modules/rules_pkg/1.0.1/MODULE.bazel": "5b1df97dbc29623bccdf2b0dcd0f5cb08e2f2c9050aab1092fd39a41e82686ff",
     "https://bcr.bazel.build/modules/rules_pkg/1.3.0/MODULE.bazel": "ae0bdefbacc990c91f843206c90cf0f4be620639a5bf22119043599ba86d51a3",
-    "https://bcr.bazel.build/modules/rules_pkg/1.3.0/source.json": "58ae84c545141762f7c434c0ce78bfb55ef0be08d84863e7f0503fff135fe4e2",
+    "https://bcr.bazel.build/modules/rules_pkg/1.4.0/MODULE.bazel": "5de7c18f7e034a260c097dcb0852edb381f6feb686b3a8f34ddcd2b24912d091",
+    "https://bcr.bazel.build/modules/rules_pkg/1.4.0/source.json": "4f68e824d67a1def348ce4bb153667de471a32cd12c704a19b1c2df4dbd2e01f",
     "https://bcr.bazel.build/modules/rules_proto/4.0.0/MODULE.bazel": "a7a7b6ce9bee418c1a760b3d84f83a299ad6952f9903c67f19e4edd964894e06",
     "https://bcr.bazel.build/modules/rules_proto/5.3.0-21.7/MODULE.bazel": "e8dff86b0971688790ae75528fe1813f71809b5afd57facb44dad9e8eca631b7",
     "https://bcr.bazel.build/modules/rules_proto/6.0.0-rc1/MODULE.bazel": "1e5b502e2e1a9e825eef74476a5a1ee524a92297085015a052510b09a1a09483",
@@ -233,8 +236,8 @@
     "https://bcr.bazel.build/modules/rules_python/1.7.0/MODULE.bazel": "d01f995ecd137abf30238ad9ce97f8fc3ac57289c8b24bd0bf53324d937a14f8",
     "https://bcr.bazel.build/modules/rules_python/1.8.0/MODULE.bazel": "c151c025dbcc93d8f62ab68ecc313c9176a868a0e6386981bf2a12aec77cbe7b",
     "https://bcr.bazel.build/modules/rules_python/1.8.0/source.json": "356397eed5b46971d8c585c92098d70495078a80bf18bebcb4209f44b495f3e6",
-    "https://bcr.bazel.build/modules/rules_rs/0.2.5/MODULE.bazel": "ec34136992dca8aa4a5b90a519c79ecf4a9318f8d46db3eeb305dfc602874294",
-    "https://bcr.bazel.build/modules/rules_rs/0.2.5/source.json": "e022e6eddd432d44b19cb81ea500edeeaaacaa69638ce7ccebec67ea622892c4",
+    "https://bcr.bazel.build/modules/rules_rs/0.2.7/MODULE.bazel": "22f66cbc990f08f7f203fb57a1b0d6d9425875a5f5fdb6e0a7e4b66621990ee0",
+    "https://bcr.bazel.build/modules/rules_rs/0.2.7/source.json": "d2ce9411281fae0b26806c29d447767b2a9a176bc1acd8a8ccdaa21e680cbe5d",
     "https://bcr.bazel.build/modules/rules_shell/0.10.0/MODULE.bazel": "1cc312fe587a4ad879f67d6bf042d9b6ddce2c4498cff26e5016cb845ebd76dc",
     "https://bcr.bazel.build/modules/rules_shell/0.10.0/source.json": "d596343e614072e72488cb3e4fda224a1569025bed3bcba7bd283e889a16fa0c",
     "https://bcr.bazel.build/modules/rules_shell/0.2.0/MODULE.bazel": "fda8a652ab3c7d8fee214de05e7a9916d8b28082234e8d2c0094505c5268ed3c",
@@ -260,11 +263,12 @@
     "https://bcr.bazel.build/modules/tar.bzl/0.10.4/source.json": "20143442376c03426f6135292ba02d825cb75308aa47e6bf42dd4cc5a435c2ff",
     "https://bcr.bazel.build/modules/tar.bzl/0.5.1/MODULE.bazel": "7c2eb3dcfc53b0f3d6f9acdfd911ca803eaf92aadf54f8ca6e4c1f3aee288351",
     "https://bcr.bazel.build/modules/tar.bzl/0.7.0/MODULE.bazel": "cc1acd85da33c80e430b65219a620d54d114628df24a618c3a5fa0b65e988da9",
+    "https://bcr.bazel.build/modules/toml2json/0.0.29/MODULE.bazel": "879ae5df78c731c7e77433bfda5bedfce473587460098b06e3decb329ea98aa1",
+    "https://bcr.bazel.build/modules/toml2json/0.0.29/source.json": "0727891ba580d34d3757491082a12b601a4efd6070a0c55b9ac18082ecd49089",
     "https://bcr.bazel.build/modules/upb/0.0.0-20220923-a547704/MODULE.bazel": "7298990c00040a0e2f121f6c32544bab27d4452f80d9ce51349b1a28f3005c43",
     "https://bcr.bazel.build/modules/windows_support/0.4.1/MODULE.bazel": "2287f95ac65c48ea05197f626a9b5711ea3c88cea61f2a5782882bdd55fdeb51",
     "https://bcr.bazel.build/modules/windows_support/0.4.1/source.json": "bdb72e6717b00135e0a4a8512b3f6b626df0baea0bde74bf7312c7484f791287",
     "https://bcr.bazel.build/modules/with_cfg.bzl/0.12.0/MODULE.bazel": "b573395fe63aef4299ba095173e2f62ccfee5ad9bbf7acaa95dba73af9fc2b38",
-    "https://bcr.bazel.build/modules/with_cfg.bzl/0.12.0/source.json": "3f3fbaeafecaf629877ad152a2c9def21f8d330d91aa94c5dc75bbb98c10b8b8",
     "https://bcr.bazel.build/modules/xz/5.4.5.bcr.8/MODULE.bazel": "e48a69bd54053c2ec5fffc2a29fb70122afd3e83ab6c07068f63bc6553fa57cc",
     "https://bcr.bazel.build/modules/yq.bzl/0.1.1/MODULE.bazel": "9039681f9bcb8958ee2c87ffc74bdafba9f4369096a2b5634b88abc0eaefa072",
     "https://bcr.bazel.build/modules/yq.bzl/0.3.4/MODULE.bazel": "d3a270662f5d766cd7229732d65a5a5bc485240c3007343dd279edfb60c9ae27",
@@ -762,7 +766,7 @@
     "@@stackctl+//third_party/libaws:libaws-module-extension.bzl%libaws": {
       "general": {
         "bzlTransitiveDigest": "YHOb52vtDCvYeUCJdhJjakyqRZ2tc/eAxA7W4TCtvzU=",
-        "usagesDigest": "lMhEl3sdPZAKQ9kkQXq4x1ciHUnHhr+WkbMJ6h2wlUk=",
+        "usagesDigest": "aUmNosgGn41fHNY3AmvF7XMp5iL1YZSYr2IxTHUSefY=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "libaws": {
@@ -1090,206 +1094,206 @@
           "6f1b08de9e2dd94f69c52e524ab6834737275253291e8fd7f1c12ed4eceeda89"
         ]
       },
-      "1.27.4": {
+      "1.27.5": {
         "aix_ppc64": [
-          "go1.27.4.aix-ppc64.tar.gz",
-          "338a4830bfb09dcfc89d5ec80610d39f50305490ee0402826519cb3f5e3f783b"
+          "go1.27.5.aix-ppc64.tar.gz",
+          "0ee01aca447191c33a35ccd7e9b79d258ec09ea8837df5da7e74efbde79de890"
         ],
         "darwin_amd64": [
-          "go1.27.4.darwin-amd64.tar.gz",
-          "2b799377704ef12db39bd254995d5c348c9cc8d86562ca817724390e56c38f43"
+          "go1.27.5.darwin-amd64.tar.gz",
+          "830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597"
         ],
         "darwin_arm64": [
-          "go1.27.4.darwin-arm64.tar.gz",
-          "91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4"
+          "go1.27.5.darwin-arm64.tar.gz",
+          "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0"
         ],
         "dragonfly_amd64": [
-          "go1.27.4.dragonfly-amd64.tar.gz",
-          "0d8ba3b49cd49bc2b482512647d851aa157a2d2924ecf6c371185de8e5ec5a06"
+          "go1.27.5.dragonfly-amd64.tar.gz",
+          "16261c72051ff883f7e9b979fbeeabb8b92049727e07bf08b6bc1b19b40673ae"
         ],
         "freebsd_386": [
-          "go1.27.4.freebsd-386.tar.gz",
-          "a9ab56efddcbfbb27cf4a59264e8fe0ac1612884f9fa84155b833cad73f58529"
+          "go1.27.5.freebsd-386.tar.gz",
+          "047308bd5196167b2ef6609a5b2eda4e0a6be529b3487c7a1cd427c08c263068"
         ],
         "freebsd_amd64": [
-          "go1.27.4.freebsd-amd64.tar.gz",
-          "063e079bf195da4bc2a1f424be26f20a57d64e0b7cc951cab943e6341a4ec0d3"
+          "go1.27.5.freebsd-amd64.tar.gz",
+          "b1df1ca97048c895fd50b3948847fc48a291f7dad477067d2f2ef612411ae368"
         ],
         "freebsd_arm": [
-          "go1.27.4.freebsd-arm.tar.gz",
-          "3b1b4b0bf4848bf2d95ce02d3fba9fc2c4e7801ec8b1441d19d50b8c446cca76"
+          "go1.27.5.freebsd-arm.tar.gz",
+          "41c894d43ba39cf0a378c5ecbccb44def2a592c83614408ce68f89c10971f248"
         ],
         "freebsd_arm64": [
-          "go1.27.4.freebsd-arm64.tar.gz",
-          "73a3ee5f5e17a67d3ae7ccd8d06c6d4e7d59cfd1bed86427bf2d42c0bd3a6701"
+          "go1.27.5.freebsd-arm64.tar.gz",
+          "0e1a965b7762d59a0d4dc76d0b67a22a28ee22d019831d80650df9598714a557"
         ],
         "illumos_amd64": [
-          "go1.27.4.illumos-amd64.tar.gz",
-          "e0607e33048ba0ac36be1e423e502bcc2eafb4a4c164aa1d134bf0bf1e92f19e"
+          "go1.27.5.illumos-amd64.tar.gz",
+          "6e8eec1971af0563e7e38d1b919dde002fbecb730ea95eb021f41b54cde3ed26"
         ],
         "linux_386": [
-          "go1.27.4.linux-386.tar.gz",
-          "6ecb45737d2315acb0dbbc97ea8e13e7c19d4c796abe8d68907c40bce6f50bf7"
+          "go1.27.5.linux-386.tar.gz",
+          "55e419f43a03c4e560658ffc0ba28b4c7c1e0b7b609305bfc3afebf0f996e1c1"
         ],
         "linux_amd64": [
-          "go1.27.4.linux-amd64.tar.gz",
-          "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"
+          "go1.27.5.linux-amd64.tar.gz",
+          "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
         ],
         "linux_arm64": [
-          "go1.27.4.linux-arm64.tar.gz",
-          "3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92"
+          "go1.27.5.linux-arm64.tar.gz",
+          "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
         ],
         "linux_armv6l": [
-          "go1.27.4.linux-armv6l.tar.gz",
-          "e50964c41c6e187375387939e2f380de7250eba44e2259dfeb75c540d9d585c3"
+          "go1.27.5.linux-armv6l.tar.gz",
+          "405cb7f96e3be002c3751cff0ee4ac18a64358e3bb7c4a33321e91efbaca8b66"
         ],
         "linux_loong64": [
-          "go1.27.4.linux-loong64.tar.gz",
-          "e484849e103aa464e4f8dd0ab7fe174a7948c50b6156aaf24d39b25841e276dd"
+          "go1.27.5.linux-loong64.tar.gz",
+          "c0adcc7dac98c56e33c4f988a740fe25e87366ea7d4954a489da968238910cae"
         ],
         "linux_mips": [
-          "go1.27.4.linux-mips.tar.gz",
-          "31eb199b46b91ee1f416f5a2bdf52b94146c59fb9f7600551158042f3e12d61e"
+          "go1.27.5.linux-mips.tar.gz",
+          "7cd9ad7d0ac0a5b825c8f88fe9abe6a6209d2de461c8d10d7d20bd0537fe2ae8"
         ],
         "linux_mips64": [
-          "go1.27.4.linux-mips64.tar.gz",
-          "019bbe71ab71b7ddbf352a2ae5616c644d5a583df541c16f575142558fd93e8c"
+          "go1.27.5.linux-mips64.tar.gz",
+          "be44d656f71c79e821faabf0f71a480821e7f4ede3d94b98646f5c27b5ddff7a"
         ],
         "linux_mips64le": [
-          "go1.27.4.linux-mips64le.tar.gz",
-          "99516595926eb3d17678795c0840234808491b3b21d383bd3df318b02629b1e1"
+          "go1.27.5.linux-mips64le.tar.gz",
+          "d420635ce9d176801db296f4fc4e9d46d6aea5acefa07fa7371411fc2d527002"
         ],
         "linux_mipsle": [
-          "go1.27.4.linux-mipsle.tar.gz",
-          "4b9609edf06a9ce7a495f5ca402f86ee557e5a3de00a135ac9a5a9e458d52881"
+          "go1.27.5.linux-mipsle.tar.gz",
+          "8b0bb6eb0aec692d07da0cec224264c434bb17b1589aeabcb1452ba1b83e27ca"
         ],
         "linux_ppc64": [
-          "go1.27.4.linux-ppc64.tar.gz",
-          "d03699175326d176e920d5165bc4ab274ef2311f97d5180ffc9c0d82403a650c"
+          "go1.27.5.linux-ppc64.tar.gz",
+          "7a357bf9f8f20fca2a4b50c25ae7396702e77b0bb34f178b44a036f7b23a603b"
         ],
         "linux_ppc64le": [
-          "go1.27.4.linux-ppc64le.tar.gz",
-          "f508314644fa6f466d1935f8a34f01e7980092a4730bfb9d7fa3ffde81910d20"
+          "go1.27.5.linux-ppc64le.tar.gz",
+          "2583e61e6f328806a95eada232b016ef845e8ee0623c71d796873a6da2fe4085"
         ],
         "linux_riscv64": [
-          "go1.27.4.linux-riscv64.tar.gz",
-          "19e9c376178180588954a896baca95f8baa03b69216f18316af4ee2c251cc623"
+          "go1.27.5.linux-riscv64.tar.gz",
+          "ee1248d3a7674e01d2d28845a7a81c7e8b00d7ce5552043c2ed51363fdb27097"
         ],
         "linux_s390x": [
-          "go1.27.4.linux-s390x.tar.gz",
-          "4e56b1b9f26c649c1f3dc61fd16443d0154bd0860e59a8032b4cb05ac42f283e"
+          "go1.27.5.linux-s390x.tar.gz",
+          "8c5e9f9734743ec4a34ff91fd3fb6a86343b889d3f28fda409917f1c6e946fa3"
         ],
         "netbsd_386": [
-          "go1.27.4.netbsd-386.tar.gz",
-          "8209f9a102edc9f7049425811345d75692214c8801c482bae9de35cbf50060e6"
+          "go1.27.5.netbsd-386.tar.gz",
+          "2fa877a1ca5c5081566346da6543d261b8daeeb40eeda7d4aa4c88a0e3f8ba9b"
         ],
         "netbsd_amd64": [
-          "go1.27.4.netbsd-amd64.tar.gz",
-          "ba4f547835ed302e9d5e376fa63246a7a6c32af9576778135d5d680205a91472"
+          "go1.27.5.netbsd-amd64.tar.gz",
+          "52108252eb31e4042110a16e28d336ad0762f59bef331ebc3f8a60961bd157c4"
         ],
         "netbsd_arm": [
-          "go1.27.4.netbsd-arm.tar.gz",
-          "1ea0b1344b6716b632835dc44da30b729cb479ec9ba9d7b6d68232e0d506dbf5"
+          "go1.27.5.netbsd-arm.tar.gz",
+          "b20798ab561a9349b91653d3d459720ccc89b7a6603feacfe0daa254595e5e15"
         ],
         "netbsd_arm64": [
-          "go1.27.4.netbsd-arm64.tar.gz",
-          "6f5f8d77225c91d3209b4a3565da5e3742798fdfa4024dca200c45fdd37a52a9"
+          "go1.27.5.netbsd-arm64.tar.gz",
+          "e6d02f7457de25775bac973b88e16b2bce65028db150d2ffc14312d068a8d8cc"
         ],
         "openbsd_386": [
-          "go1.27.4.openbsd-386.tar.gz",
-          "4e355307663a9e6d56749d1833f5d1745222ffc58d2e7c84581c9a6422fc1719"
+          "go1.27.5.openbsd-386.tar.gz",
+          "ae9a923ec247638a8d5c6a7afbd7a04f30816b8d7f2778bbcf0deab7a06e96c1"
         ],
         "openbsd_amd64": [
-          "go1.27.4.openbsd-amd64.tar.gz",
-          "cb3b5da893614c4814c096052d7bc538d6743a33ddee3df06e060e1d3a7f7020"
+          "go1.27.5.openbsd-amd64.tar.gz",
+          "5232f04604393d07e1935d9cfc4a501e01b24cf622a01a200e3e768714859d30"
         ],
         "openbsd_arm": [
-          "go1.27.4.openbsd-arm.tar.gz",
-          "6d39928b44063c54f152cf4ed07d17dd51493f8ff2d5aa1deff0998d07772330"
+          "go1.27.5.openbsd-arm.tar.gz",
+          "5f8ce9e1bbac33c664a5f08557124c4971fcfa9c6262e9496bd03f508dec6344"
         ],
         "openbsd_arm64": [
-          "go1.27.4.openbsd-arm64.tar.gz",
-          "fc7e05cbfcf2a1392d1e268107b14b1e37a1972ab9cbc42ef46036ba9103fe9c"
+          "go1.27.5.openbsd-arm64.tar.gz",
+          "5fb52ce3b0d120a9ac9ffdab7983eb36bd55b223ce7c40b8b874839941138e49"
         ],
         "openbsd_ppc64": [
-          "go1.27.4.openbsd-ppc64.tar.gz",
-          "d0fd121ab9f641ae5d8e3f93002f83c90ec0abf97f03b5e9685a2a2f8c921f78"
+          "go1.27.5.openbsd-ppc64.tar.gz",
+          "ad448586e4642c333c16fd36c1a88419a772e834ef1559a07bcfefc9ccbf5e27"
         ],
         "openbsd_riscv64": [
-          "go1.27.4.openbsd-riscv64.tar.gz",
-          "7db3d541301cf18ce5da4128a8a7f8b7a68cbc72f749d7e9a953efefdbd03431"
+          "go1.27.5.openbsd-riscv64.tar.gz",
+          "3f28ea19e9889688740eff7242dcfb847a0e9ca5339e7ae9c6320271fe49638b"
         ],
         "plan9_386": [
-          "go1.27.4.plan9-386.tar.gz",
-          "39afbd683443a8218fc642f0860d7b7f6f80ea9810d89b696c6dd0dd82799aa2"
+          "go1.27.5.plan9-386.tar.gz",
+          "9279a35b74baefdde5a4057a7d5e2633f664fe227079f91e0ed819bf13f0a968"
         ],
         "plan9_amd64": [
-          "go1.27.4.plan9-amd64.tar.gz",
-          "1e6c1965008c3958e56f948c77b6e7cc6b674deb1ab59fc1dcd8941195a8f3bd"
+          "go1.27.5.plan9-amd64.tar.gz",
+          "4e68221ac2e0e83fef074519599b887984846bcb774f2c60cf97bfd2e8fe6c6a"
         ],
         "plan9_arm": [
-          "go1.27.4.plan9-arm.tar.gz",
-          "142c9fd0b093e1a91cda21f60b84075445e15ec8c530a307a81202533dbaa352"
+          "go1.27.5.plan9-arm.tar.gz",
+          "d712d37204797344572ec2dda916dc2c58dd672c34eee0765c73210d26128195"
         ],
         "solaris_amd64": [
-          "go1.27.4.solaris-amd64.tar.gz",
-          "5db6fa8cbdb19cdbf31be6f1f871716e6a763070ecf210e0fbc9e182ab9749ab"
+          "go1.27.5.solaris-amd64.tar.gz",
+          "23819e5fe8916ba9708985708a89f28fe9187e22af4cb9c4fe1687e3bda64598"
         ],
         "windows_386": [
-          "go1.27.4.windows-386.zip",
-          "ef86c83de402573f0dea26727032e239906ca1ba4f42130ce21c02e789a687f8"
+          "go1.27.5.windows-386.zip",
+          "7c9012d8203902d3298d1a9ec9a619a25c49fd98721fdd2fe5e657cfd72684aa"
         ],
         "windows_amd64": [
-          "go1.27.4.windows-amd64.zip",
-          "178ab98950ac69ab25069307dc6ade79f3816e414cce95b4da166a115cde1e7e"
+          "go1.27.5.windows-amd64.zip",
+          "d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847"
         ],
         "windows_arm64": [
-          "go1.27.4.windows-arm64.zip",
-          "9e7a72565792b8ab370b37ac9ac109799237abacb39ff2f541c438b963c0cc64"
+          "go1.27.5.windows-arm64.zip",
+          "b7e41817ec8dac63a69df507c489b0ea4d958e7fd14fd16e2cf3656b14abf2ef"
         ]
       }
     },
     "@@rules_nodejs+//nodejs:extensions.bzl%node": {
-      "26.13.1": {
-        "26.13.1-darwin_amd64": [
-          "node-v26.13.1-darwin-x64.tar.gz",
-          "node-v26.13.1-darwin-x64",
-          "82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f"
+      "26.15.1": {
+        "26.15.1-darwin_amd64": [
+          "node-v26.15.1-darwin-x64.tar.gz",
+          "node-v26.15.1-darwin-x64",
+          "e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32"
         ],
-        "26.13.1-darwin_arm64": [
-          "node-v26.13.1-darwin-arm64.tar.gz",
-          "node-v26.13.1-darwin-arm64",
-          "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735"
+        "26.15.1-darwin_arm64": [
+          "node-v26.15.1-darwin-arm64.tar.gz",
+          "node-v26.15.1-darwin-arm64",
+          "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515"
         ],
-        "26.13.1-linux_amd64": [
-          "node-v26.13.1-linux-x64.tar.xz",
-          "node-v26.13.1-linux-x64",
-          "5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864"
+        "26.15.1-linux_amd64": [
+          "node-v26.15.1-linux-x64.tar.xz",
+          "node-v26.15.1-linux-x64",
+          "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
         ],
-        "26.13.1-linux_arm64": [
-          "node-v26.13.1-linux-arm64.tar.xz",
-          "node-v26.13.1-linux-arm64",
-          "89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd"
+        "26.15.1-linux_arm64": [
+          "node-v26.15.1-linux-arm64.tar.xz",
+          "node-v26.15.1-linux-arm64",
+          "47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420"
         ],
-        "26.13.1-linux_ppc64le": [
-          "node-v26.13.1-linux-ppc64le.tar.xz",
-          "node-v26.13.1-linux-ppc64le",
-          "06d5638602a919cb9a559eb92520862a387b4a0b170fed8883930b1eb392ec73"
+        "26.15.1-linux_ppc64le": [
+          "node-v26.15.1-linux-ppc64le.tar.xz",
+          "node-v26.15.1-linux-ppc64le",
+          "08d45b0bb57bf563858699de317ba194fe209915373fef3083c0f3d07bf14338"
         ],
-        "26.13.1-linux_s390x": [
-          "node-v26.13.1-linux-s390x.tar.xz",
-          "node-v26.13.1-linux-s390x",
-          "2d65ece78005320dd13cccf15eeb30636a7352c18b92727f4b7c079de7d6969f"
+        "26.15.1-linux_s390x": [
+          "node-v26.15.1-linux-s390x.tar.xz",
+          "node-v26.15.1-linux-s390x",
+          "3a8ab9b9a1a7072c4ca1621e779378dbf6f0c2d7558ec52d4ca581bd9f6b110b"
         ],
-        "26.13.1-windows_amd64": [
-          "node-v26.13.1-win-x64.zip",
-          "node-v26.13.1-win-x64",
-          "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7"
+        "26.15.1-windows_amd64": [
+          "node-v26.15.1-win-x64.zip",
+          "node-v26.15.1-win-x64",
+          "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e"
         ],
-        "26.13.1-windows_arm64": [
-          "node-v26.13.1-win-arm64.zip",
-          "node-v26.13.1-win-arm64",
-          "181ebe431b90787113a9e4fc80d38ce86d37888a353a0386de44d2872e48cb97"
+        "26.15.1-windows_arm64": [
+          "node-v26.15.1-win-arm64.zip",
+          "node-v26.15.1-win-arm64",
+          "41319cc1ed09ff2ec785fcc23343867d03e9479c5ebed3546a7fa50fb220729a"
         ]
       }
     },

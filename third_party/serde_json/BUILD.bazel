@@ -3,7 +3,11 @@
 # alias and the reviewable build overlay.
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["BUILD.serde_json"])
+exports_files([
+    "BUILD.serde_json",
+    "patches/serde_json_private_include.patch",
+    "overlays/private.rs",
+])
 
 alias(
     name = "serde_json",

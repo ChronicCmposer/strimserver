@@ -1,6 +1,6 @@
 --- a/rust/private/rustc.bzl
 +++ b/rust/private/rustc.bzl
-@@ -3696,7 +3696,7 @@ def portable_link_flags(
+@@ -3724,7 +3724,7 @@ def portable_link_flags(
          else:
              return [
                  "-lstatic=%s" % get_lib_name(artifact),

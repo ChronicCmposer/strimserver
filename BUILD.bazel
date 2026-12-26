@@ -1,6 +1,7 @@
 # strimserver root package.
 
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "strip_prefix")
+load("@rules_go//go:def.bzl", "go_binary")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//tools/bazel:c_controller_transition.bzl", "c_controller_transition")
@@ -35,7 +36,7 @@ check_env_file(
 
 # The bundle scripts fall into two mode classes:
 #   * executable scripts - invoked directly on the host (./deploy.sh,
-#     ./setup-gpu.sh, transcode.sh, notify). rules_pkg 1.3.0 does NOT
+#     ./setup-gpu.sh, transcode.sh, notify). rules_pkg 1.4.0 does NOT
 #     preserve the source exec bit for plain source files: pkg_files only
 #     assigns 0755 when the src is an executable RULE (it has a runfiles
 #     manifest); plain files get default_mode "" which the tar writer maps to
@@ -898,5 +899,14 @@ sh_binary(
 alias(
     name = "bump_version",
     actual = "//tools/bump_version:bump_version",
+    visibility = ["//visibility:public"],
+)
+
+go_binary(
+    name = "check_deps_json",
+    srcs = ["check_deps_json.go"],
+    args = ["$(rootpath //tools/check-deps:check-deps)"],
+    data = ["//tools/check-deps:check-deps"],
+    pure = "on",
     visibility = ["//visibility:public"],
 )

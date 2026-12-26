@@ -9,7 +9,7 @@
  ┌──────────────────────────────────────────┐  ┌──────────────────────────────────────────┐  ┌──────────────────────────────────────────┐
  │ BUILD INPUTS + PINS                      │  │ PINNED DEPENDENCY SOURCES                │  │ VENDORED + GOVERNED                      │
  │ BUILD.bazel, MODULE.bazel, .bazelrc      │  │ MODULE.bazel http_archive + s3 fetch     │  │ third_party/: libav libsrt libfdk_aac    │
- │ Bazel 9.3.3; rules/ build_info.bzl       │  │ @ffmpeg_dist, @offline_segment_dist      │  │ cuda curl mbedtls crates protobuf-c      │
+ │ Bazel 9.4.0; rules/ build_info.bzl       │  │ @ffmpeg_dist, @offline_segment_dist      │  │ cuda curl mbedtls crates protobuf-c      │
  │ tools/bazel/* transitions + qemu         │  │ tools/ffmpeg-dist, brb-screen, openssh   │  │ containerd-api ca-certificates yyjson    │
  │ rules_oci, rules_pkg, rules_go, rules_rs │  │ publish pinned tarballs to S3/release    │  │ tools/check-deps, deps-pins, lint;       │
  │ S3 fetch and mirror fallback in MODULE   │  │ S3 env: STRIMSERVER_S3_BUCKET/REGION     │  │ Makefile, README, plans/, docs/defects/  │

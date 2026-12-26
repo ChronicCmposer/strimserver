@@ -1,7 +1,7 @@
 {
   "name": "curl",
-  "version": "8.23.0",
-  "upstream": "https://github.com/curl/curl/releases/download/curl-8_23_0/curl-8.23.0.tar.gz",
-  "sha256": "e3de77cfa6367083c776a26647fc9f633b538c06c3baa73d931a252ac8f72b49",
+  "version": "8.24.0",
+  "upstream": "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.gz",
+  "sha256": "879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4",
   "owner_repo": "curl/curl"
 }

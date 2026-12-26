@@ -8,6 +8,7 @@ rust_library(
     name = "flate2",
     srcs = glob(["src/**/*.rs"]),
     crate_features = ["rust_backend", "any_impl", "miniz_oxide"],
+    compile_data = ["README.md"],
     crate_name = "flate2",
     edition = "2018",
     version = "{{version}}",

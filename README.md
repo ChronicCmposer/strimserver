@@ -435,8 +435,8 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
 | GLib static closure | Debian trixie `20261104T000000Z`: `libgio-2.0-dev` `2.84.4-3~deb13u5`, `libpcre2-dev` `10.46-1~deb13u2`, `libsysprof-capture-4-dev` `48.0-2` (arm64, pinned in `third_party/glib/pin.json`, fetched as `@glib_arm64`) | Static `libglib-2.0.a`/`libpcre2-8.a`/`libsysprof-capture-4.a` closure linked by `//third_party/qemu:qemu-x86-64` |
 | Hermetic aarch64 sysroot | Debian trixie `libc6-dev-arm64-cross` `2.41-11cross1`, `libgcc-14-dev-arm64-cross` `14.2.0-19cross1`, `linux-libc-dev-arm64-cross` `6.12.38-1cross1` (pinned in `tools/bazel/arm64_sysroot.bzl`, fetched as `@arm64_sysroot`) | Static glibc 2.41 headers, CRT objects, and archives for `--config=hermetic_llvm` (GLib/QEMU/probe) |
 | Rust toolchain | GNU targets `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` (registered in `MODULE.bazel`) | Builds `//core/v2:strimserver` and its tests |
-| Go toolchain | `go 1.27.4` (rules_go `go_sdk` from `core/controller/go.mod`) | Legacy v1 controller build/test targets (retained for rollback) |
-| [Bazel](https://bazel.build) | `9.3.3` (pinned in `.bazelversion`; launched via Bazelisk) | Build system for every target; downloads the pinned Rust, Go, Node.js, and other toolchains |
+| Go toolchain | `go 1.27.5` (rules_go `go_sdk` from `core/controller/go.mod`) | Legacy v1 controller build/test targets (retained for rollback) |
+| [Bazel](https://bazel.build) | `9.4.0` (pinned in `.bazelversion`; launched via Bazelisk) | Build system for every target; downloads the pinned Rust, Go, Node.js, and other toolchains |
 | [MediaMTX](https://github.com/bluenviron/mediamtx) | `v1.21.4`, Linux amd64 release tarball (`@mediamtx_dist` http_archive) | Legacy v1 image only (retained for rollback); v2 has no MediaMTX process |
 | Vendored SRT | `1.5.7` (`@libsrt` `http_archive`, sha256 `017cd1e4…`) | Linked by `//core/v2:strimserver` for the in-process SRT listener |
 | Vendored FDK AAC | `3.0.0` (`@libfdk_aac` `http_archive`, sha256 `8538ea8f…`) | Linked by `//core/v2:strimserver` for AAC encoding |
@@ -446,8 +446,8 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
 | `libfdk-aac` | `libfdk-aac2t64` (Debian trixie package from `@debian_donors`) | Legacy v1 ffmpeg image; v2 links the vendored `@libfdk_aac` build above |
 | busybox | `busybox-static` (Debian trixie package from `@debian_donors`) | Legacy v1 scratch ffmpeg image only (`gettext-base`/`ca-certificates` Debian packages were dropped because no image consumes them: envsubst is replaced in C and the CA bundle comes from `third_party/ca-certificates`) |
 | iperf3 | `3.19.1-r1` `.apk` (`@iperf3_apk` http_file) on alpine `3.23.3` (digest-pinned `@alpine_linux_amd64` oci.pull) | Optional bandwidth-test image |
-| Node.js | `26.13.1` (from `tools/streamdeck-plugin/.nvmrc` via rules_nodejs `node_version_from_nvmrc`) | Stream Deck plugin build, run through the local hermetic launcher/runtime in `//tools/streamdeck-node` with `//toolchains:streamdeck_node_toolchain` |
-| [pnpm](https://pnpm.io) | `12.23.0` (from `tools/streamdeck-plugin/package.json` `packageManager`) | Stream Deck plugin dependency install and build |
+| Node.js | `26.15.1` (from `tools/streamdeck-plugin/.nvmrc` via rules_nodejs `node_version_from_nvmrc`) | Stream Deck plugin build, run through the local hermetic launcher/runtime in `//tools/streamdeck-node` with `//toolchains:streamdeck_node_toolchain` |
+| [pnpm](https://pnpm.io) | `12.31.0` (from `tools/streamdeck-plugin/package.json` `packageManager`) | Stream Deck plugin dependency install and build |
 | [esbuild](https://esbuild.github.io) | `0.28.2` (npm package + `@esbuild/linux-arm64` / `@esbuild/linux-x64` binaries, pinned in `third_party/esbuild/pin.json` via the `esbuild` module extension) | Build-time bundler for the opencode plugin tooling; not linked into shipped images |
 | [@opencode/plugin](https://www.npmjs.com/package/@opencode/plugin) | `2.6.7` (npm package pinned in `third_party/opencode-plugin-sdk/pin.json`, fetched as `@opencode_plugin_sdk`) | OpenCode v2.6.7 host plugin SDK (Promise/Effect APIs); not linked into shipped images |
 

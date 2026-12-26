@@ -26,12 +26,12 @@ jobs:
       - uses: bazelbuild/setup-bazelisk@v3
 
       # Go version taken from the `go` directive in core/controller/go.mod
-      # (go 1.27.4; mirrored as PROJECT_GO_VERSION_TAG in .env).
+      # (go 1.27.5; mirrored as PROJECT_GO_VERSION_TAG in .env).
       - uses: actions/setup-go@v7.0.0
         with:
-          go-version: 1.27.4
+          go-version: 1.27.5
 
-      # Node version from tools/streamdeck-plugin/.nvmrc (Node 26.13.1). The
+      # Node version from tools/streamdeck-plugin/.nvmrc (Node 26.15.1). The
       # hermetic check does not shell out to pnpm (--native-tools=false), but
       # setup-node mirrors deps-check.yml so both checks share a toolchain.
       - uses: actions/setup-node@v7.0.0
