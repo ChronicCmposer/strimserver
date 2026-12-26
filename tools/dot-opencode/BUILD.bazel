@@ -10,10 +10,16 @@ go_library(
     visibility = ["//visibility:private"],
 )
 
+filegroup(
+    name = "config",
+    srcs = ["opencode.jsonc"],
+)
+
 opencode_stage(
     name = "stage",
     embed = ":stage_lib",
     entries = {
+        "opencode.jsonc": "//tools/dot-opencode:config",
         "plugins/strimserver-release/": "//tools/dot-opencode/plugins/strimserver-release:index",
         "skills/strimserver-release-workflow/": "//tools/dot-opencode/skills/strimserver-release-workflow:skill",
     },

@@ -12,6 +12,11 @@ import (
 
 var categoryDirectories = []string{"plugins", "commands", "skills", "agents"}
 
+var topLevelConfigFiles = map[string]bool{
+	"opencode.json":  true,
+	"opencode.jsonc": true,
+}
+
 type stageEntry struct {
 	Destination string
 	Source      string
@@ -86,6 +91,12 @@ func validateEntry(entry stageEntry) error {
 		if segment == "" || segment == "." || segment == ".." {
 			return fmt.Errorf("destination %q has invalid path segment", entry.Destination)
 		}
+	}
+	if len(segments) == 1 && topLevelConfigFiles[segments[0]] {
+		if entry.linksDirectory() {
+			return fmt.Errorf("destination %q must not end in /", entry.Destination)
+		}
+		return nil
 	}
 	for _, category := range categoryDirectories {
 		if segments[0] == category {

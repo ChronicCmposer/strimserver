@@ -104,6 +104,42 @@ func TestStageDirectorySymlinkPointsAtSourceDirectory(t *testing.T) {
 	}
 }
 
+func TestStageTopLevelConfigFile(t *testing.T) {
+	workspace := t.TempDir()
+	writeSource(t, workspace, "tools/dot-opencode/opencode.jsonc", "{}\n")
+	entries := []stageEntry{{
+		Destination: "opencode.jsonc",
+		Source:      "tools/dot-opencode/opencode.jsonc",
+	}}
+
+	if err := stage(workspace, entries); err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+
+	linkPath := filepath.Join(workspace, ".opencode", "opencode.jsonc")
+	info, err := os.Lstat(linkPath)
+	if err != nil {
+		t.Fatalf("lstat staged config: %v", err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("staged config is not a symlink")
+	}
+	target, err := os.Readlink(linkPath)
+	if err != nil {
+		t.Fatalf("readlink: %v", err)
+	}
+	if filepath.IsAbs(target) {
+		t.Fatalf("symlink target %q must be relative", target)
+	}
+	content, err := os.ReadFile(linkPath)
+	if err != nil {
+		t.Fatalf("read staged config: %v", err)
+	}
+	if string(content) != "{}\n" {
+		t.Fatalf("staged config content = %q", content)
+	}
+}
+
 func TestStageRemovesStaleStagedFiles(t *testing.T) {
 	workspace := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(workspace, ".opencode", "plugins"), 0o755); err != nil {
@@ -125,7 +161,7 @@ func TestStageRemovesStaleStagedFiles(t *testing.T) {
 }
 
 func TestStageRejectsInvalidDestinations(t *testing.T) {
-	for _, destination := range []string{"../escape.ts", "unknown/file.ts", "plugins/../escape.ts", "plugins//file.ts"} {
+	for _, destination := range []string{"../escape.ts", "unknown/file.ts", "plugins/../escape.ts", "plugins//file.ts", "opencode.txt", "opencode.jsonc/", "config/opencode.jsonc"} {
 		t.Run(destination, func(t *testing.T) {
 			workspace := t.TempDir()
 			writeSource(t, workspace, "out/file.mjs", "content")
