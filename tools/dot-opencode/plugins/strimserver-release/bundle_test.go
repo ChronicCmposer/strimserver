@@ -4,38 +4,16 @@ import (
 	"bytes"
 	"flag"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 )
 
 func TestPluginBundleExternals(t *testing.T) {
 	flag.Parse()
 	args := flag.Args()
-	if len(args) != 2 {
-		t.Fatalf("expected esbuild binary and plugin index, got %v", args)
+	if len(args) != 1 {
+		t.Fatalf("expected plugin bundle, got %v", args)
 	}
-	esbuild := resolveInput(t, args[0])
-	index := resolveInput(t, args[1])
-	outFile := filepath.Join(t.TempDir(), "strimserver-release.plugin.mjs")
-	cmd := exec.Command(
-		esbuild,
-		index,
-		"--bundle",
-		"--format=esm",
-		"--platform=node",
-		"--log-level=warning",
-		"--outfile="+outFile,
-		"--external:@opencode/plugin",
-		"--external:@opencode/plugin/*",
-		"--external:effect",
-		"--external:effect/*",
-	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("esbuild failed: %v\n%s", err, out)
-	}
-	bundled, err := os.ReadFile(outFile)
+	bundled, err := os.ReadFile(resolveInput(t, args[0]))
 	if err != nil {
 		t.Fatalf("read bundle: %v", err)
 	}

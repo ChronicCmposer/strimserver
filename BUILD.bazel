@@ -897,6 +897,6 @@ sh_binary(
 # Tag-based versioning: git tags are the source of truth (no VERSION file).
 alias(
     name = "bump_version",
-    actual = "//third_party/workspace-tools:bump_version",
+    actual = "//tools/bump_version:bump_version",
     visibility = ["//visibility:public"],
 )

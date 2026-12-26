@@ -6,7 +6,9 @@ strimserver release operations:
 - `strimserver_commit` — commit all working-tree modifications and push the
   current branch to every configured remote without force.
 - `strimserver_bump_patch` — create and push the next annotated patch tag via
-  `bazel run //:bump_version -- patch`.
+  `bazel run //:bump_version -- patch`; the thin wrapper resolves the pinned
+  workspace-tools binary and supplies `--branch dev --message-prefix
+  strimserver`.
 - `strimserver_release_build` — build every `RELEASE_TARGETS` entry from
   `deploy/aws/.env` with the configured `BAZEL_RELEASE_CONFIG`.
 - `strimserver_release_deploy` — run that build first, then
@@ -17,11 +19,15 @@ state and full logs live under
 `$XDG_STATE_HOME/opencode/strimserver-release/<project-hash>/<call-key>/`
 (falling back to `$HOME/.local/state`), with 7-day opportunistic pruning.
 
+The committed plugin source lives in this directory. The runtime plugin tree
+under `.opencode/plugins/strimserver-release/` is generated and git-ignored;
+stage it with `bazel run //tools/dot-opencode:stage`.
+
 Verification tooling lives in this directory as well:
 
 ```sh
-bazel test //.opencode/plugins/strimserver-release:node_test \
-           //.opencode/plugins/strimserver-release:bundle_test
+bazel test //tools/dot-opencode/plugins/strimserver-release:node_test \
+           //tools/dot-opencode/plugins/strimserver-release:bundle_test
 ```
 
 `node_test` runs the pure TypeScript modules under the pinned Stream Deck

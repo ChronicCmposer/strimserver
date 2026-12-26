@@ -134,7 +134,7 @@ export default Plugin.define({
       editor.add({
         name: "strimserver_bump_patch",
         description:
-          "Create and push the next patch version tag (vX.Y.Z) using the hermetic workspace-tools bump_version tool (bazel run //:bump_version -- patch). Requires branch dev, a clean tree, and remotes synced with local HEAD.",
+          "Create and push the next patch version tag (vX.Y.Z) using bazel run //:bump_version -- patch (thin wrapper around the pinned workspace-tools bump_version, supplying --branch dev --message-prefix strimserver). Requires branch dev, a clean tree, remotes synced with local HEAD, and the latest tag reachable from HEAD.",
         input: noInput,
         options: { codemode: true },
         execute: Tool.durable({

@@ -1032,8 +1032,9 @@ version — there is no `VERSION` file. `make release` /
 --tags --exact-match`, so a release is always attached to an
 existing, pushed tag.
 
-Bump the latest tag and push it in one step with the hermetic
-`bump_version` tool materialized from `//third_party/workspace-tools`:
+Bump the latest tag and push it in one step with the thin
+`bump_version` wrapper, which resolves the pinned workspace-tools binary
+from Bazel runfiles and supplies `--branch dev --message-prefix strimserver`:
 
 ```bash
 bazel run //:bump_version -- patch    # v1.0.3 -> v1.0.4
@@ -1041,18 +1042,19 @@ bazel run //:bump_version -- minor    # v1.0.3 -> v1.1.0
 bazel run //:bump_version -- major    # v1.0.3 -> v2.0.0
 ```
 
-The tool validates the level (`major|minor|patch`), finds the
-highest existing `vX.Y.Z` tag, and refuses to run unless:
+The shared tool uses the workspace-tools in-process Git bridge (no external
+`git` process or `BUMP_VERSION_GIT` override), validates the level
+(`major|minor|patch`, default `patch`), finds the highest existing `vX.Y.Z`
+tag, and refuses to run unless:
 
 - the working tree is clean (`git status --porcelain` is empty);
 - you are on the `dev` branch;
 - every configured remote's `dev` branch matches local `HEAD`;
-- the tag being bumped from is reachable from `HEAD` or appears on a
-  `*/release/*` remote-tracking branch — so a release line can't be
-  forked off an arbitrary branch.
+- the highest `vX.Y.Z` tag is reachable from `HEAD`.
 
-It creates an annotated tag and pushes it without force to every
-configured remote.
+It creates an annotated `strimserver vX.Y.Z` tag and pushes it without force
+to every configured remote. Caller flags such as an explicit `--branch` or
+`--message-prefix` are forwarded after the wrapper defaults.
 
 The very first tag must be created manually — there is nothing
 to bump from yet:
@@ -1084,7 +1086,9 @@ and the Stream Deck wire types.
 
 ### OpenCode release tools
 
-Project-local OpenCode plugins in `.opencode/plugins/` expose the routine release
+Project-local OpenCode content under `.opencode/` is generated and git-ignored
+from committed sources in `tools/dot-opencode/` via
+`bazel run //tools/dot-opencode:stage`. The release plugin exposes the routine
 operations directly as durable tools, so the agent does not have to rediscover
 the repository commands:
 
@@ -1099,11 +1103,13 @@ the repository commands:
 - `strimserver_release_deploy` — run the release build first, then
   `bazel run --config=<config> //deploy/aws:stackctl -- -y deploy`.
 
-The plugin lives at `.opencode/plugins/strimserver-release/`; its durable call
-state and full logs are stored under
+The plugin source lives at
+`tools/dot-opencode/plugins/strimserver-release/` and stages to
+`.opencode/plugins/strimserver-release/`; its durable call state and full logs
+are stored under
 `$XDG_STATE_HOME/opencode/strimserver-release/<project-hash>/<call-key>/`
 (fallback `$HOME/.local/state`). Verify it with
-`bazel test //.opencode/plugins/strimserver-release:node_test //.opencode/plugins/strimserver-release:bundle_test`.
+`bazel test //tools/dot-opencode/plugins/strimserver-release:node_test //tools/dot-opencode/plugins/strimserver-release:bundle_test`.
 
 ### Version provenance and mismatch troubleshooting
 

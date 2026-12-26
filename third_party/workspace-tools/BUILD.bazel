@@ -23,13 +23,18 @@ materialize_executable(
     }),
 )
 
+filegroup(
+    name = "bump_version_bin",
+    srcs = select({
+        "//tools/bazel:is_amd64_target": ["@workspace-tools-amd64//:bump_version"],
+        "//tools/bazel:is_arm64_target": ["@workspace-tools-arm64//:bump_version"],
+        "//conditions:default": [":unsupported_platform"],
+    }),
+)
+
 materialize_executable(
     name = "bump_version",
-    src = select({
-        "//tools/bazel:is_amd64_target": "@workspace-tools-amd64//:bump_version",
-        "//tools/bazel:is_arm64_target": "@workspace-tools-arm64//:bump_version",
-        "//conditions:default": ":unsupported_platform",
-    }),
+    src = ":bump_version_bin",
 )
 
 materialize_executable(

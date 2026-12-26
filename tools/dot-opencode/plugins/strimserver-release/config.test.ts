@@ -79,7 +79,7 @@ test("resolveS3Env prefers ambient values and falls back to plugin defaults", ()
   );
 });
 
-test("planBump invokes the materialized bump_version tool with patch", () => {
+test("planBump invokes the bump_version wrapper with patch", () => {
   assert.deepEqual(planBump("patch"), [
     {
       key: "bump",

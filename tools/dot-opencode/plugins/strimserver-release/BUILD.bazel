@@ -1,8 +1,26 @@
 load("@rules_go//go:def.bzl", "go_test")
+load("//tools/dot-opencode:bundle.bzl", "opencode_bundle")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files(glob(["*.ts"]))
+
+opencode_bundle(
+    name = "index",
+    entry = "index.ts",
+    esbuild = "//third_party/esbuild:esbuild_binary",
+    externals = [
+        "@opencode/plugin",
+        "@opencode/plugin/*",
+        "effect",
+        "effect/*",
+    ],
+    out = "index.js",
+    srcs = glob(
+        ["*.ts"],
+        exclude = ["*.test.ts"],
+    ),
+)
 
 filegroup(
     name = "sources",
@@ -44,13 +62,11 @@ go_test(
         "bundle_test.go",
     ],
     args = [
-        "$(rootpath //third_party/esbuild:esbuild_binary)",
-        "$(rootpath :index.ts)",
+        "$(rootpath :index)",
     ],
     data = [
-        ":index.ts",
+        ":index",
         ":sources",
-        "//third_party/esbuild:esbuild_binary",
     ],
     pure = "on",
 )

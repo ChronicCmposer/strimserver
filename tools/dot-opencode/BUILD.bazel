@@ -1,0 +1,26 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+load(":stage.bzl", "opencode_stage")
+
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "stage_lib",
+    srcs = ["stage.go"],
+    importpath = "strimserver/tools/dot-opencode",
+    visibility = ["//visibility:private"],
+)
+
+opencode_stage(
+    name = "stage",
+    embed = ":stage_lib",
+    entries = {
+        "plugins/strimserver-release/": "//tools/dot-opencode/plugins/strimserver-release:index",
+    },
+)
+
+go_test(
+    name = "stage_test",
+    srcs = ["stage_test.go"],
+    embed = [":stage_lib"],
+    pure = "on",
+)
