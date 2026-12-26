@@ -15,6 +15,7 @@ opencode_stage(
     embed = ":stage_lib",
     entries = {
         "plugins/strimserver-release/": "//tools/dot-opencode/plugins/strimserver-release:index",
+        "skills/strimserver-release-workflow/": "//tools/dot-opencode/skills/strimserver-release-workflow:skill",
     },
 )
 

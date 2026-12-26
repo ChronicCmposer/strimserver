@@ -1105,8 +1105,11 @@ the repository commands:
 
 The plugin source lives at
 `tools/dot-opencode/plugins/strimserver-release/` and stages to
-`.opencode/plugins/strimserver-release/`; its durable call state and full logs
-are stored under
+`.opencode/plugins/strimserver-release/`. A matching workflow skill lives at
+`tools/dot-opencode/skills/strimserver-release-workflow/` and stages to
+`.opencode/skills/strimserver-release-workflow/`; it documents the required
+tool sequence, prerequisites, and failure handling for future agents. The
+plugin's durable call state and full logs are stored under
 `$XDG_STATE_HOME/opencode/strimserver-release/<project-hash>/<call-key>/`
 (fallback `$HOME/.local/state`). Verify it with
 `bazel test //tools/dot-opencode/plugins/strimserver-release:node_test //tools/dot-opencode/plugins/strimserver-release:bundle_test`.
