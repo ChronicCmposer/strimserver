@@ -185,6 +185,20 @@ rust_binary(
     ],
 )
 
+rust_binary(
+    name = "config_gen",
+    srcs = ["tools/config_gen.rs"],
+    crate_name = "config_gen",
+    edition = "2024",
+    deps = [
+        ":v2_lib",
+        "//core/types/path:strimserver_path_types",
+        "//core/types/status:strimserver_status_types",
+        "//third_party/serde:serde",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
 # D55/D56/D57/D58 regression guard: the shipped v2 entrypoint must be a
 # dynamic glibc ELF that can dlopen libcuda.so.1, and it must not require a
 # glibc newer than the scratch image bakes. The tests below transition the REAL
@@ -546,7 +560,7 @@ cc_test(
 # strimserver:latest image (design §10.1/§11.5) -- FROM scratch.
 #
 # The image is assembled from the pinned third_party/debian donor snapshot exactly like
-# //core:ffmpeg_image: the entrypoint at /usr/local/bin/strimserver, the glibc
+# v2 image: the entrypoint at /usr/local/bin/strimserver, the glibc
 # loader + runtime closure at the canonical multiarch paths, an nsswitch.conf
 # for hostname resolution (the Twitch ingest host is a DNS name), and the baked
 # offline clip. The NVIDIA user-space libs (libcuda.so.1, libnvidia-*) are NOT
@@ -640,7 +654,7 @@ pkg_files(
 
 # aarch64 has no /lib64: the loader canonical path is
 # /lib/ld-linux-aarch64.so.1, and :v2_ld_linux keeps the amd64 output basename
-# on both arches (mirroring //core:ffmpeg_image).
+# on both arches.
 pkg_files(
     name = "v2_loader_arm64",
     srcs = [":v2_ld_linux"],
@@ -709,7 +723,7 @@ pkg_files(
 )
 
 # Arch-aware env file (rules_oci `env` cannot hold a select()). Mirrors
-# //core:ffmpeg_image: amd64 keeps LD_LIBRARY_PATH=/usr/lib64 for the CDI-
+# v2 image: amd64 keeps LD_LIBRARY_PATH=/usr/lib64 for the CDI-
 # injected driver libs; arm64 points at its multiarch dir, where the glibc set
 # and the injected NVIDIA libs resolve.
 write_file(

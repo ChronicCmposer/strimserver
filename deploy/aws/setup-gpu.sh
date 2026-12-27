@@ -87,6 +87,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/nvidia.sh disable=SC1091
 source "$script_dir/lib/nvidia.sh"
 SUDO="${SUDO:-sudo}"
+NVIDIA_CONTAINER_RUNTIME="${NVIDIA_CONTAINER_RUNTIME:-/usr/bin/nvidia-container-runtime}"
 
 # --stage-only: stage + validate the 620 closure and exit before any driver
 # action (no marker, drain, uninstall, or install). NVIDIA_STAGE_ONLY=1 is the
@@ -194,8 +195,8 @@ if [[ "$ARCH" == "arm64" ]]; then
    # check so an operator using the legacy v1 path fails loudly. The v2 unit
    # below does NOT use this path: it injects the GPU through CDI.
    printf "verifying the Option C runtime binary...\n"
-   if [[ ! -x /usr/bin/nvidia-container-runtime ]]; then
-      printf "\n*** ERROR: /usr/bin/nvidia-container-runtime not found. ***\n"
+   if [[ ! -x "$NVIDIA_CONTAINER_RUNTIME" ]]; then
+      printf "\n*** ERROR: %s not found. ***\n" "$NVIDIA_CONTAINER_RUNTIME"
       printf "The arm64 assembly controller points the runc shim at this binary for\n"
       printf "the GPU (ffmpeg) stages; it is provided by the nvidia-container-toolkit\n"
       printf "package. Launch from the arm64 NVIDIA DLAMI for AL2023 (which ships the\n"

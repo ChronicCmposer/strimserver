@@ -1,12 +1,11 @@
 # Overlaid BUILD for the pinned FFmpeg source archive checked out at commit
-# 1a748fe2cd43e3ead22fafb1b5b7d77f153898a8 (the tools/ffmpeg-dist/build.sh
-# FFMPEG_COMMIT), applied as BUILD.bazel at the root of the fetched @libav
-# repository.
+# 1a748fe2cd43e3ead22fafb1b5b7d77f153898a8, applied as BUILD.bazel at the root
+# of the fetched @libav repository.
 #
 # Six static C libraries are built from FFmpeg's own sources with
-# --disable-asm (no nasm, pure C). The feature set reproduces
-# tools/ffmpeg-dist/build.sh's minimal configure enable list; see
-# third_party/libav/README.md for provenance and the exact flag contract.
+# --disable-asm (no nasm, pure C). The feature set is the pinned minimal
+# configure enable list; see third_party/libav/README.md for provenance and the
+# exact flag contract.
 #
 # The configure-generated headers and *_list.c files are committed per target
 # arch under third_party/libav/gen/{amd64,arm64}/ and overlaid into this

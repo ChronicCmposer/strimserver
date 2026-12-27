@@ -1,0 +1,22 @@
+Test-only shell userland bundle
+===============================
+
+This bundle redistributes unmodified binaries extracted from Debian snapshot
+packages for the supported amd64 and arm64 target architectures:
+
+  bash-static 5.3-4
+    GNU Bash, Copyright (C) 1987-2022 Free Software Foundation, Inc.
+    License: GPL-3-or-later (see the package copyright file for details).
+
+  busybox-static 1.38.0-3+b1
+    BusyBox, Copyright 1999-2026 BusyBox Developers.
+    License: GPL-2 (see the package copyright file for details).
+
+The exact Debian snapshot URLs, package versions, and SHA-256 checksums are
+recorded in third_party/shell-userland/pin.json. The complete copyright files
+and license texts accompany the pinned packages in
+usr/share/doc/<package>/copyright inside each .deb archive.
+
+Upstream sources:
+  https://www.gnu.org/software/bash/
+  https://www.busybox.net/

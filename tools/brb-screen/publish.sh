@@ -30,7 +30,7 @@
 #   OUTPUT_PATH   default ~/Downloads/strimserver-offline-2160p60.mp4
 #                 (generate2160p writes there; if you override OUTPUT_PATH,
 #                 move the produced clip yourself before upload/checksum)
-#   S3_BUCKET     required for upload (e.g. s3://<bucket-name>; same placeholder as the root Makefile)
+#   S3_BUCKET     required for upload (e.g. s3://<bucket-name>; same placeholder as other scripts)
 #   AWS_REGION    required for upload (no default)
 #   GITHUB_REPOSITORY default ChronicCmposer/strimserver; owner/repo used for
 #                 the GitHub Release mirror URL

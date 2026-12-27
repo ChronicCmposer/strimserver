@@ -62,10 +62,9 @@ shell, no `ffmpeg` binary, no MediaMTX, and no controller.
 NVIDIA driver libraries and the GPU are injected at runtime via
 CDI (`nvidia.com/gpu`); they are not baked into the image.
 
-The six controller deployment bundle names (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar`)
-are retained during the migration so the on-box `deploy.sh` is shared, but
-every v2 bundle carries the same `strimserver-container.tar` image regardless
-of its `CONTROLLER_VARIANT` label. The standalone CLI is shipped separately as
+The v2 deployment bundles are `strimserver-deployment-rust-{amd64,arm64}.tar`,
+each carrying the `strimserver-container.tar` image and the deployment files.
+The standalone CLI is shipped separately as
 `strimserver-deployment-cli-{amd64,arm64}.tar`, each containing the single bare
 musl-static `strimserver-cli` executable.
 
@@ -374,21 +373,14 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
   host networking, `CAP_SYS_NICE`, GPU access via CDI, and
   bind-mounted config and SRT passphrase. No `CAP_SYS_ADMIN`,
   no containerd socket, and no host `/tmp` mount.
-- Deployment packaging through `make package` (build a
+- Deployment packaging through `bazel build //:package` (build a
   redistributable bundle plus SHA-256 checksum locally),
-  `make release` (attach the bundle and checksum to a GitHub
-  release via the GitHub CLI), and `make publish-strimserver`
-  (build and upload a single-tenant bundle to S3). The Stream
-  Deck plugin is published alongside the deployment tar as its
-  own distributable: `make release` uploads
-  `com.chroniccmposer.strimserver.sdPlugin.zip` and its
-  `com.chroniccmposer.strimserver.sdPlugin.tar.gz` variant
-  (+ checksums) to the GitHub release, and `make publish-strimserver` /
-  `make publish-streamdeck` upload them to
-  `strimserver-streamdeck-plugin.zip` and
-  `strimserver-streamdeck-plugin.tar.gz` on S3. It is a separate
-  artifact — `make package` never includes it inside
-  `strimserver-deployment-go-amd64.tar`.
+  `bazel run --config=release //:release` (attach the bundle and checksum
+  to a GitHub release via the GitHub CLI), and
+  `bazel run //:publish_strimserver` (build and upload a single-tenant
+  bundle to S3). The Stream Deck plugin is published alongside the
+  deployment tar as its own distributable and is never included inside
+  the deployment tar.
 - EC2 setup automation that selects the NVMe ephemeral device by
   model (`Amazon EC2 NVMe Instance Storage`; numeric first match
   when several exist), refuses root/mounted/partitioned/swap
@@ -414,10 +406,6 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
   1080p60, 1440p60, and 2160p60 HEVC files.
 - Optional `iperf3` bandwidth-test container and deployment
   scripts.
-- Experimental OpenSSH RPM, bundled in the six controller
-  `{go,c,rust}-{amd64,arm64}` release tars: built out-of-band by
-  `tools/openssh/publish.sh` and fetched from the pinned
-  `@openssh_dist` / `@openssh_dist_arm64` artifacts.
 
 ## Build dependencies and versions
 
@@ -425,64 +413,40 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
 
 | Component | Version / source | Where used |
 | --- | --- | --- |
-| NVIDIA CUDA redistributables | `13.5.0` (`cuda_nvcc`, `cuda_cudart`, `cuda_crt`, `libnvvm`; per-component sha256 pinned via the `redistrib_13.5.0.json` manifest) | Compile the FFmpeg artifact in `tools/ffmpeg-dist` (producer-only; not needed for a normal package build) |
-| Prebuilt FFmpeg artifact | `ffmpeg-8.1-deb20261104-cuda13.5.0-sm75-1a748fe.tar.gz` (sha256 pinned in `MODULE.bazel` via `s3_http_archive(name = "ffmpeg_dist", ...)`) | Legacy v1 ffmpeg image binary; v2 links the `@libav` libraries directly and ships no `ffmpeg` binary |
-| [FFmpeg](https://github.com/FFmpeg/FFmpeg) | `8.1` at commit `1a748fe` (tip of `release/8.1`, 2026-08-28; pinned and baked into the prebuilt artifact) | Custom FFmpeg build with NVENC/NVDEC, CUDA filters, RTSP/SRT/RTMP-related muxing, and `libfdk_aac` |
-| [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | `n13.1.15.0` at commit `0a6fba9` (pinned in the artifact build) | NVIDIA codec integration for FFmpeg |
-| FFmpeg CUDA `-gencode` | `arch=compute_75,code=sm_75` (Turing / T4 class) | Baked into the prebuilt artifact; see the EC2 note below |
-| Runtime Debian snapshot | `20261104T000000Z` | The single Debian snapshot for the prebuilt FFmpeg artifact (`DEBIAN_SNAPSHOT` in `tools/ffmpeg-dist/{build,publish}.sh`) and the `strimserver:latest` runtime image (`third_party/debian/pin.json` direct donor packages via `@debian_donors`); see FFmpeg reproducibility below |
-| [QEMU](https://www.qemu.org) | `11.0.4` source archive (sha256 pinned in `third_party/qemu/pin.json`, fetched as `@qemu`) | Static aarch64 `x86_64-linux-user` emulator `//third_party/qemu:qemu-x86-64` for in-tree non-x86_64 exec tooling (`//core/controller/c:codegen`); the mediamtx strip path uses `@llvm` `llvm-strip` and no QEMU |
-| GLib static closure | Debian trixie `20261104T000000Z`: `libgio-2.0-dev` `2.84.4-3~deb13u5`, `libpcre2-dev` `10.46-1~deb13u2`, `libsysprof-capture-4-dev` `48.0-2` (arm64, pinned in `third_party/glib/pin.json`, fetched as `@glib_arm64`) | Static `libglib-2.0.a`/`libpcre2-8.a`/`libsysprof-capture-4.a` closure linked by `//third_party/qemu:qemu-x86-64` |
-| Hermetic aarch64 sysroot | Debian trixie `libc6-dev-arm64-cross` `2.41-11cross1`, `libgcc-14-dev-arm64-cross` `14.2.0-19cross1`, `linux-libc-dev-arm64-cross` `6.12.38-1cross1` (pinned in `tools/bazel/arm64_sysroot.bzl`, fetched as `@arm64_sysroot`) | Static glibc 2.41 headers, CRT objects, and archives for `--config=hermetic_llvm` (GLib/QEMU/probe) |
+| NVIDIA CUDA redistributables | `13.5.0` (`cuda_nvcc`, `cuda_cudart`, `cuda_crt`, `libnvvm`; per-component sha256 pinned via the `redistrib_13.5.0.json` manifest) | CUDA libraries linked by `//core/v2:strimserver` |
+| [FFmpeg](https://github.com/FFmpeg/FFmpeg) | `8.1` at commit `1a748fe` (tip of `release/8.1`, 2026-08-28) | `libav*` libraries linked directly by `//core/v2:strimserver` |
+| [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | `n13.1.15.0` at commit `0a6fba9` | NVIDIA codec integration for `@libav` |
+| Runtime Debian snapshot | `20261104T000000Z` | The single Debian snapshot for the `strimserver:latest` runtime image (`third_party/debian/pin.json` direct donor packages via `@debian_donors`) |
 | Rust toolchain | GNU targets `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` (registered in `MODULE.bazel`) | Builds `//core/v2:strimserver` and its tests |
-| Go toolchain | `go 1.27.5` (rules_go `go_sdk` from `core/controller/go.mod`) | Legacy v1 controller build/test targets (retained for rollback) |
+| Go toolchain | `go 1.27.5` (rules_go `go_sdk`) | Build-time repository and deployment tooling (for example `//deploy/aws:stackctl`, dependency checks, and release helpers) |
 | [Bazel](https://bazel.build) | `9.4.0` (pinned in `.bazelversion`; launched via Bazelisk) | Build system for every target; downloads the pinned Rust, Go, Node.js, and other toolchains |
-| [MediaMTX](https://github.com/bluenviron/mediamtx) | `v1.21.4`, Linux amd64 release tarball (`@mediamtx_dist` http_archive) | Legacy v1 image only (retained for rollback); v2 has no MediaMTX process |
 | Vendored SRT | `1.5.7` (`@libsrt` `http_archive`, sha256 `017cd1e4…`) | Linked by `//core/v2:strimserver` for the in-process SRT listener |
 | Vendored FDK AAC | `3.0.0` (`@libfdk_aac` `http_archive`, sha256 `8538ea8f…`) | Linked by `//core/v2:strimserver` for AAC encoding |
-| Vendored nv-codec-headers | `n13.1.15.0` (`@nv_codec_headers` `http_archive`, sha256 `2255bc74…`) | FFmpeg NVENC/NVDEC/ffnvcodec headers for the out-of-band FFmpeg build |
 | Vendored libav | `1a748fe` (`@libav` commit archive, sha256 `519e42c1…`) | FFmpeg `libav*` family (avutil/avcodec/avformat/avfilter/swresample/swscale) linked directly by `//core/v2:strimserver` |
 | Vendored serde | `1.0.229` (plus serde_json `1.0.154` closure; each crate is its own crates.io archive pinned in the single central `third_party/rust/pins.json` and fetched by `third_party/rust/rust_crate.bzl`, exposed through the split packages `third_party/serde`, `third_party/serde_core`, `third_party/serde_derive`, and `third_party/serde_json`) | Rust JSON/serialization rlibs for `//core/v2` |
-| `libfdk-aac` | `libfdk-aac2t64` (Debian trixie package from `@debian_donors`) | Legacy v1 ffmpeg image; v2 links the vendored `@libfdk_aac` build above |
-| busybox | `busybox-static` (Debian trixie package from `@debian_donors`) | Legacy v1 scratch ffmpeg image only (`gettext-base`/`ca-certificates` Debian packages were dropped because no image consumes them: envsubst is replaced in C and the CA bundle comes from `third_party/ca-certificates`) |
 | iperf3 | `3.19.1-r1` `.apk` (`@iperf3_apk` http_file) on alpine `3.23.3` (digest-pinned `@alpine_linux_amd64` oci.pull) | Optional bandwidth-test image |
 | Node.js | `26.15.1` (from `tools/streamdeck-plugin/.nvmrc` via rules_nodejs `node_version_from_nvmrc`) | Stream Deck plugin build, run through the local hermetic launcher/runtime in `//tools/streamdeck-node` with `//toolchains:streamdeck_node_toolchain` |
 | [pnpm](https://pnpm.io) | `12.31.0` (from `tools/streamdeck-plugin/package.json` `packageManager`) | Stream Deck plugin dependency install and build |
 | [esbuild](https://esbuild.github.io) | `0.28.2` (npm package + `@esbuild/linux-arm64` / `@esbuild/linux-x64` binaries, pinned in `third_party/esbuild/pin.json` via the `esbuild` module extension) | Build-time bundler for the opencode plugin tooling; not linked into shipped images |
 | [@opencode/plugin](https://www.npmjs.com/package/@opencode/plugin) | `2.6.7` (npm package pinned in `third_party/opencode-plugin-sdk/pin.json`, fetched as `@opencode_plugin_sdk`) | OpenCode v2.6.7 host plugin SDK (Promise/Effect APIs); not linked into shipped images |
 
-> Note: the FFmpeg build currently compiles for `sm_75`
-> (Turing, e.g. the T4 in `g4dn` instances). To run the
-> ffmpeg stages on a different GPU family — for example the
-> L4 (`sm_89`) in `g6` instances — adjust the `-gencode`
-> target (`GENCODE`) in `tools/ffmpeg-dist` when rebuilding
-> the artifact, or run on a matching instance type.
-
 > **Architecture: host-native by default, per-arch release
-> bundles.** The `strimserver` targets build for the
-> architecture of whatever host runs Bazel — amd64 on an x86_64
-> host, arm64 on an aarch64 host. The deployment bundle C/C++ targets
-> use the registered hermetic zig toolchains: the Go bundles force their
-> target arch with `arch_transition` (`//tools/bazel:linux_amd64`
-> / `//tools/bazel:linux_arm64`), the C bundles use the hermetic
-> zig-musl `c_controller_transition` (both arches), and the Rust v2
-> bundles use the zig-glibc `glibc_arch_transition`. On an aarch64
-> host, `bazel build //:package_all` builds all eight deployment
-> tars in one invocation. *Running* cross-arch test binaries additionally
-> requires `qemu-user` binfmt registered on the host (an OS-level
-> setup, not a Bazel one).
+> bundles.** The `strimserver` targets build for the architecture of whatever
+> host runs Bazel — amd64 on an x86_64 host, arm64 on an aarch64 host. C/C++
+> targets use the registered hermetic zig toolchains, and the Rust v2 bundles
+> use the zig-glibc `glibc_arch_transition`. On an aarch64 host,
+> `bazel build //:package_all` builds the rust and CLI deployment tars in one
+> invocation. *Running* cross-arch test binaries additionally requires
+> `qemu-user` binfmt registered on the host (an OS-level setup, not a Bazel
+> one).
 >
-> `//:package` is the amd64 primary bundle, `//:package_arm64`
-> is the arm64 bundle, `//:package_cli` / `//:package_cli_arm64`
-> are the standalone CLI tars, and `//:package_all` builds all
-> eight deployment tars (the `{go,c,rust}-{amd64,arm64}` controller
-> names plus `cli-{amd64,arm64}`). Every v2 controller bundle
-> carries the same `strimserver-container.tar` image
-> regardless of its `CONTROLLER_VARIANT` label. With no config,
-> tests run natively on the host, and the Stream Deck plugin
-> builds and tests natively (it is architecture-independent
-> JavaScript). The default amd64 deployment target is the
-> **AMD EPYC 7R13** processor used in current-generation AWS GPU
+> `//:package` is the amd64 primary bundle, `//:package_arm64` is the arm64
+> bundle, `//:package_cli` / `//:package_cli_arm64` are the standalone CLI tars,
+> and `//:package_all` builds all four deployment tars
+> (`rust-{amd64,arm64}` and `cli-{amd64,arm64}`). With no config, tests run
+> natively on the host, and the Stream Deck plugin builds and tests natively
+> (it is architecture-independent JavaScript). The default amd64 deployment
+> target is the **AMD EPYC 7R13** processor used in current-generation AWS GPU
 > instances.
 
 ### Hermetic build baseline
@@ -495,11 +459,7 @@ with CGO disabled (`common --@rules_go//go/config:pure`); and file assembly
 uses Bazel-native rules plus the repo-owned Go helper `//tools/build_tool`
 (`tools/bazel/hermetic_actions.bzl`) instead of host `cp`, `chmod`,
 `sha256sum`, `cut`, or `tar`. `//tools/hermetic-baseline:hermetic_baseline_test`
-guards these repository settings. The manual `//core/controller/c:codegen` rule
-uses the same repo-owned `build_tool` helper rather than a host shell; it is not
-part of the default verification or package graph, and on non-x86_64 exec hosts
-its QEMU branch invokes the in-repo hermetic `//third_party/qemu:qemu-x86-64`
-target instead of a fetch-time QEMU build.
+guards these repository settings.
 
 A hermetic aarch64 LLVM C/C++ toolchain is additionally available under
 `--config=hermetic_llvm`: the platform `//tools/bazel:linux_arm64_hermetic_llvm`
@@ -520,50 +480,12 @@ shows only `@llvm` prebuilt tools and repository headers/libraries, never host
 `/usr/bin` or `/usr/include` paths. `//tools/bazel/hermetic_probe:probe_test`
 links a static aarch64 probe against the sysroot and runs it.
 
-The minimal static GLib closure for QEMU's `x86_64-linux-user --static` build
-is pinned under `//third_party/glib` from the same Debian trixie snapshot
-`20261104T000000Z` (arm64 `libgio-2.0-dev` 2.84.4-3~deb13u5, `libpcre2-dev`
-10.46-1~deb13u2, and `libsysprof-capture-4-dev` 48.0-2; exact URLs and SHA-256s
-in `third_party/glib/pin.json`). The `@glib_arm64` repository rule extracts the
-headers, `glibconfig.h`, and static `libglib-2.0.a`/`libpcre2-8.a`/
-`libsysprof-capture-4.a` with Bazel's native extractor and exposes them through
-`//third_party/glib:glib` with the `GLIB_STATIC_COMPILATION` definition,
-header include roots, and `-latomic -lm -pthread` link flags — no host
-`pkg-config`, `gcc`, `g++`, or `clang`. `//third_party/glib:glib_smoke_test`
-builds a static aarch64 binary with `--config=hermetic_llvm` against the
-phase-02 sysroot, exercises GLib hash/string/regex/thread APIs (pulling PCRE2
-and sysprof), and runs it. See `third_party/glib/README.md` for the closure
-and labels.
-
-The pinned QEMU 11.0.4 source and generated overlay live under
-`//third_party/qemu`. The `@qemu` repository rule downloads the SHA-256-pinned
-tarball, applies the committed `buildkit-direct-execve` patches with Bazel
-`ctx.patch`, and overlays the committed `third_party/qemu/gen/`, `overlays.bzl`,
-and `sources.bzl` (no fetch-time compilation and no host tools).
-`//third_party/qemu:qemu-x86-64` is the static aarch64 emulator built from the
-explicit source list with `--config=hermetic_llvm`, the phase-02 LLVM
-toolchain/sysroot, and the phase-03 GLib closure; its smoke test
-`//third_party/qemu:qemu_smoke_test` checks static ELF, the `safe_execve`
-marker, version `11.0.4`, and execution of the committed x86_64 guest fixture.
-The overlay is regenerated out of band by `//tools/qemu-overlay:qemu-overlay`;
-see `third_party/qemu/README.md` for the procedure and labels.
-
-`bazel aquery --config=hermetic_llvm` on the QEMU library and binary targets
-shows only `@llvm` `clang`/`clang++`/`llvm-ar`/`llvm-strip` (including its link
-wrapper) plus the pinned sysroot and GLib inputs; `//core:mediamtx_bin_stripped` is a `StripBinary`
-action using `@llvm//tools:llvm-strip` (no QEMU action), and
-`//third_party/qemu:qemu-x86-64` is consumed by the manual
-`//core/controller/c:codegen` rule on non-x86_64 exec hosts.
-
 Remaining host assumptions are outside that Bazel fetch/build path and are not
 claimed as hermetic: the `--config=release` preflight invokes host `git`/SSH to
 check the branch, annotated tag, configured remotes, and clean worktree; the
-out-of-band `tools/ffmpeg-dist`, `tools/openssh`, `tools/brb-screen`, and
-`tools/qemu/build-qemu.sh` (ffmpeg-dist/openssh only) scripts still require
-host POSIX shell/unix utilities (and, on non-amd64 hosts, meson/ninja/python3/
-pkg-config/gcc/g++/libglib2.0-dev for `build-qemu.sh`); and operator/AWS helper
-scripts use host `jq`, Python 3, `tar`, `sudo`, OpenSSH, and standard shell
-tooling.
+out-of-band `tools/brb-screen` script still requires host POSIX shell/unix
+utilities; and operator/AWS helper scripts use host `jq`, Python 3, `tar`,
+`sudo`, OpenSSH, and standard shell tooling.
 
 ### Host build and deployment tools
 
@@ -574,8 +496,7 @@ pinned by the source tree:
   see `.bazelversion`) — the build system. It downloads and
   pins the Go and Node.js toolchains itself (see
   `MODULE.bazel`); you don't need either installed separately
-  just to build. `make` is kept as a thin facade over `bazel`
-  for muscle memory — see `Makefile`.
+  just to build.
 - **containerd** — runs on the EC2 runtime host and runs the
   single `strimserver:latest` image. The image is assembled
   natively by Bazel (`rules_oci`) from pinned inputs.
@@ -590,21 +511,14 @@ pinned by the source tree:
   `--config=amd64` on an arm64 host. Install and register them
   at the OS level (not via Bazel); default (no config) tests
   run natively on the host and need no emulator.
-- An NVIDIA-capable build environment (CUDA toolchain) is
-  required only when **rebuilding** the GPU FFmpeg artifact
-  via `tools/ffmpeg-dist`; a normal `make package` /
-  `bazel build //:package` consumes the prebuilt artifact and
-  needs no CUDA toolchain.
+- A normal `bazel build //:package` needs no CUDA toolchain; the CUDA
+  redistributables used by the v2 build are fetched from their pins.
 
 ### Helper scripts (`scripts/`)
 
 - `scripts/bucket-cidr-policy.sh` — scope HTTPS-only read
   access to the S3 bucket to an operator CIDR (the IP-scoped
   bucket policy that gates the published artifacts).
-- `scripts/upload-artifact.sh` — upload a built FFmpeg
-  artifact to S3 with no ACL modification (objects get the
-  bucket's default private ACL; the policy above is the only
-  access gate).
 
 The old `check-env.sh` helper is gone. The v2 binary carries the
 same self-check as a flag: build it with `bazel build
@@ -615,18 +529,11 @@ version and commit.
 
 ### Bazel S3 fetch rules (`STRIMSERVER_S3_BUCKET` / `STRIMSERVER_S3_REGION`)
 
-`MODULE.bazel` fetches the two large artifacts through
-`tools/bazel/s3_download.bzl`: the pinned FFmpeg tarball
-(`@ffmpeg_dist`, via `s3_http_archive`) and the offline
-fallback clip (`@offline_segment_dist`, via `s3_http_file`).
-When **both** `STRIMSERVER_S3_BUCKET` and
-`STRIMSERVER_S3_REGION` are set, the S3 URL is used as the
-primary download source; when either is unset, the rules fall
-back to `mirror_urls`. The offline-segment mirror is live, but
-the FFmpeg artifact mirror is intentionally unpublished pending
-the licensing review described under *FFmpeg reproducibility and
-artifact pipeline*, so any build that fetches `@ffmpeg_dist`
-needs both variables:
+`MODULE.bazel` fetches the offline fallback clip through
+`tools/bazel/s3_download.bzl` (`@offline_segment_dist`, via `s3_http_file`).
+When **both** `STRIMSERVER_S3_BUCKET` and `STRIMSERVER_S3_REGION` are set,
+the S3 URL is used as the primary download source; when either is unset, the
+rule falls back to `mirror_urls`:
 
 ```bash
 export STRIMSERVER_S3_BUCKET="your-bucket-name"   # no s3:// prefix
@@ -640,22 +547,8 @@ starts. If you change them after a build, run `bazel shutdown`
 and re-run, or pass them explicitly, e.g.
 `bazel build //:package --repo_env=STRIMSERVER_S3_BUCKET=your-bucket-name --repo_env=STRIMSERVER_S3_REGION=<your-region>`.
 
-`make package` and the `make publish-*` targets bridge the upload-side
-variables onto the repo-rule variables automatically, passing them as
-`--repo_env` flags:
-
-- `S3_BUCKET_NAME` (bare bucket name, unlike `S3_BUCKET`) becomes
-  `STRIMSERVER_S3_BUCKET`.
-- `S3_BUCKET` becomes `STRIMSERVER_S3_BUCKET` with any `s3://` prefix stripped
-  (only when the value actually starts with `s3://`).
-- `AWS_REGION` (then `AWS_DEFAULT_REGION`, then the region configured for the
-  `strimserver` AWS profile) becomes `STRIMSERVER_S3_REGION`.
-
-Explicit `STRIMSERVER_S3_*` values still win, and empty/placeholder values are
-omitted rather than passed as empty `--repo_env` flags. Flags are passed as a
-pair: no S3 flags at all unless a bucket resolves, and a region only alongside
-a bucket. This way a single set of exports configures both upload and fetch,
-while an unconfigured machine keeps using the mirrors.
+Explicit `STRIMSERVER_S3_*` values configure both upload and fetch; an
+unconfigured machine uses the mirrors.
 
 ## Build instructions
 
@@ -670,8 +563,7 @@ Create the runtime configuration file and fill in the
 bitrate and media settings:
 
 ```bash
-make prepare          # bootstrap: cp core/strimserver.env.example core/strimserver.env
-                      # (only when core/strimserver.env doesn't exist yet -- never overwrites)
+cp -n core/strimserver.env.example core/strimserver.env
 $EDITOR core/strimserver.env
 ```
 
@@ -680,17 +572,15 @@ Bootstrap the pinned workspace status binary once after checkout (and after any
 `./bazel-bin/third_party/workspace-tools/workspace_status`:
 
 ```bash
-make bootstrap-workspace-status
-# equivalent: bazel build --workspace_status_command=/bin/true //third_party/workspace-tools:workspace_status
+bazel build --workspace_status_command=/bin/true //third_party/workspace-tools:workspace_status
 ```
 
 Leave `TWITCH_STREAM_KEY` **empty** for any bundle you intend
-to redistribute (via `make package` / `make release`): the
-key is a secret injected at deploy time by
-`setup_strimserver` / `deploy.sh`, not baked into the bundle,
-and `make package` / `make release` refuse to build if it is
-non-empty. A private, single-tenant S3 build (`make
-publish-strimserver`) may bake your own key instead.
+to redistribute (via `bazel build //:package` / `bazel run --config=release
+//:release`): the key is a secret injected at deploy time by
+`setup_strimserver` / `deploy.sh`, not baked into the bundle, and those
+targets refuse to build if it is non-empty. A private, single-tenant S3
+build (`bazel run //:publish_strimserver`) may bake your own key instead.
 
 The redistributable bundle likewise ships DDNS disabled: leave
 `ENABLE_DDNS="false"` and `DDNS_DOMAIN=""` in
@@ -706,8 +596,9 @@ regenerate the example (and the Stream Deck wire types)
 with:
 
 ```bash
-make generate          # rewrites the .env.example and types.generated.ts
-make check-generated   # fails if those generated files are stale in git
+bazel run //core:write_env_example  # rewrites core/strimserver.env.example
+bazel run //tools/streamdeck-plugin/src/client:write_ts_types  # rewrites types.generated.ts
+bazel test //core:generate_test
 ```
 
 The deployment bundle's offline fallback segment
@@ -757,278 +648,119 @@ The pinned clip is baked into the v2 image at
 a new clip, regenerate and republish it via `tools/brb-screen/publish.sh`
 and update the `s3_http_file` pin in `MODULE.bazel`.
 
-No daemon or SSH tunnel is needed for any build: the
-experimental OpenSSH RPM is a pinned, checksummed artifact
-fetched through `@openssh_dist` (built out-of-band by
-`tools/openssh/publish.sh`), and the `iperf3` bandwidth-test
-image is assembled by rules_oci from the digest-pinned alpine
-base plus the pinned `@iperf3_apk` layer. The main
-`make package` / `bazel build //:package` path — including
-the `strimserver` image, which is assembled by rules_oci from the
-pinned binary and offline clip — needs no daemon and no
-`sudo`.
+No daemon or SSH tunnel is needed for any build: the `iperf3`
+bandwidth-test image is assembled by rules_oci from the digest-pinned alpine
+base plus the pinned `@iperf3_apk` layer. The main `bazel build //:package`
+path — including the `strimserver` image, which is assembled by rules_oci from
+the pinned binary and offline clip — needs no daemon and no `sudo`.
 
-## FFmpeg reproducibility and artifact pipeline
+Shell deploy tests are hermetic Go tests: they run the production shell deploy
+scripts through `//tools/deploytest` with a temporary sysroot and the pinned
+test-only static userland (`//third_party/shell-userland:bin`) instead of host
+tooling. Neither the shared test support nor the userland is included in a
+deployment bundle. Run `bazel test //deploy/aws:all //deploy/aws/lib:all`; the
+static audit `//tools/deploytest:deploy_audit_test` rejects absolute host
+executable paths and unreviewed host-tool assumptions in deploy scripts. The
+manual GPU acceptance gate is the standard-library-only Rust tool
+`//deploy/aws:gpu_acceptance_test` (`deploy/aws/gpu_acceptance_test.rs`), run
+with `bazel run //deploy/aws:gpu_acceptance_test` on GPU hardware; its hermetic
+unit coverage is `bazel test //deploy/aws:gpu_acceptance_unit_test`. Both
+targets are tagged `manual`, excluded from wildcards, and not included in
+deployment bundles.
 
-> v2 links the pinned libav sources (`@libav`) directly into
-> `strimserver`, so the single v2 image does not contain an
-> `ffmpeg` binary. The artifact pipeline below still builds and
-> pins the prebuilt FFmpeg 8.1 artifact used by the legacy v1
-> images retained for rollback.
-
-The legacy `ffmpeg` image's binary is a pinned, checksummed prebuilt
-artifact fetched by Bazel through `MODULE.bazel`'s
-`s3_http_archive(name = "ffmpeg_dist", ...)`. The FFmpeg compile
-does not run in the Bazel graph — it happens out-of-band, once
-per version bump, in `tools/ffmpeg-dist/`, and **the sha256 in
-`MODULE.bazel` is the integrity guarantee**.
-
-To rebuild and publish a new artifact:
+## Packaging and publishing
 
 ```bash
-cd tools/ffmpeg-dist
-S3_BUCKET="s3://your-bucket-name" AWS_REGION="<your-region>" ./publish.sh
-```
-
-`AWS_REGION` is your bucket's own region — set it to your
-value; there is no baked-in default (`SKIP_UPLOAD=1` rebuilds
-and checksums without either variable).
-
-`publish.sh` needs no docker daemon. It pulls
-the artifact pin's `debian:trixie-20261104-slim` base image via the
-Docker Hub **registry API** (plain `curl` + `jq`), extracts it
-into a rootfs, copies in the shared build script
-`tools/ffmpeg-dist/build.sh`, and runs it inside a chroot. On
-non-amd64 hosts the chroot invokes the tonistiigi
-buildkit-direct-execve **patched qemu-x86_64** explicitly — upstream
-qemu cannot intercept the guest's `execve` without binfmt_misc, and
-the qemu bundled in the tonistiigi/binfmt images segfaults on
-NVIDIA's `cicc`; amd64 hosts
-run the guest natively with no qemu. All build steps (apt snapshot
-pinning, CUDA redistributables, nv-codec-headers, FFmpeg) live in
-the shared `tools/ffmpeg-dist/build.sh`, which is the single source
-of truth (the sha256 in `MODULE.bazel` is the contract).
-
-On non-amd64 hosts, `publish.sh` builds the patched qemu-x86_64
-emulator from source when no valid one is available, via the shared
-`tools/qemu/build-qemu.sh`. Qemu is pinned **per consumer**, with an
-env-overridable default `QEMU_VERSION="${QEMU_VERSION:-8.2.2}"`; the
-builder verifies the source tarball's sha256 for the pinned version
-(8.2.2, 9.2.4, 11.0.2, and 11.0.4 are all mapped) and caches the built binary at a
-version-stamped path,
-`${XDG_CACHE_HOME:-$HOME/.cache}/qemu/qemu-x86_64-patched-${QEMU_VERSION}`,
-so the two consumers never share a qemu binary:
-`tools/ffmpeg-dist/publish.sh` pins **qemu 8.2.2** for byte-identical
-reproducibility (qemu 8.1.5 exposes a different guest CPUID — leaf
-0x07 EBX bit 29, AVX512_BF16 — which changes compiler/nvcc codegen
-and so yields a different ffmpeg binary), and
-`tools/openssh/publish.sh` pins **qemu 9.2.4** (the linux-user
-`open_self_maps` MAPERR SIGSEGV fix, needed because amazonlinux's
-glibc grep/awk/m4 crash under 8.2.2 when reading `/proc/self/maps`).
-`tools/qemu/build-qemu.sh` also maps **qemu 11.0.4**, and remains the
-out-of-band build script for these ffmpeg-dist/openssh pipelines only. The
-in-tree controller C codegen path uses the hermetic
-`//third_party/qemu:qemu-x86-64` target documented above (and the mediamtx
-strip path uses `@llvm` `llvm-strip`); neither invokes the script. The `buildkit-direct-execve` patch series
-is version-specific too:
-qemu 8.2.2 uses the hand-ported v8.1 series committed at
-`tools/qemu/qemu-patches-8.2.2/` (patches 0004 and 0005 were
-hand-ported to 8.2.2's `ImageSource` API because no upstream v8.2
-patch set exists — tonistiigi/binfmt jumps from v8.1 to v9.2), and
-qemu 9.2.4 uses the v9.2 series at `tools/qemu/qemu-patches/`, and
-qemu 11.0.2 and 11.0.4 use the upstream v11.0 series at
-`tools/qemu/qemu-patches-11.0/`. Host build dependencies — meson,
-ninja, python3, pkg-config, gcc, g++, and libglib2.0-dev — are
-required only on non-amd64 hosts;
-`tools/qemu/build-qemu.sh` fails loudly with the exact `apt-get
-install` command if any are missing. To build the non-default pin,
-run `QEMU_VERSION=9.2.4 tools/qemu/build-qemu.sh` (set `QEMU_VERSION`
-whenever a consumer's pin differs from the 8.2.2 default). `QEMU_BIN`
-may still be used to override with a pre-built patched qemu; it is
-validated (must contain the buildkit-direct-execve marker
-`safe_execve` and report the pinned version) and ignored with a
-warning if it is not a patched emulator at that version.
-The previous registry auto-fetch (`QEMU_IMAGE`, e.g.
-`tonistiigi/binfmt:qemu-v8.1.5`) was removed because every registry tag
-ships an **unpatched** emulator that cannot execute guest child
-processes (ENOEXEC — the exact bug this replaces); amd64 hosts need no
-qemu. An already-extracted rootfs can be reused by setting
-`FFMPEG_DIST_ROOTFS`. `publish.sh` then extracts the stripped
-`ffmpeg` binary plus its `BUILD-INFO.txt` provenance record, writes
-`ffmpeg-<ffver>-deb<date>-cuda<ver>-sm<N>-<shortsha>.tar.gz`
-(e.g. `ffmpeg-8.1-deb20261104-cuda13.5.0-sm75-1a748fe.tar.gz`),
-uploads it to the `s3://<bucket>/ffmpeg/` prefix with no ACL
-modification (objects get the bucket's default private ACL; the
-IP-scoped HTTPS-only bucket policy from `scripts/bucket-cidr-policy.sh` is
-the only access gate), and prints the `s3_http_archive` stanza to
-paste into `MODULE.bazel`. `BUILD-INFO.txt` records the FFmpeg commit,
-nv-codec-headers tag, Debian snapshot, CUDA component sha256s,
-`-gencode` target, the full `configure` line, and `readelf -d`
-output, so the blob always stays reproducible.
-
-The date embedded in the artifact name is derived from
-`DEBIAN_SNAPSHOT` (`20261104T000000Z`), so the name stays tied to the
-published, reproducible `@ffmpeg_dist` tarball. One snapshot governs
-both surfaces: the prebuilt artifact, through `DEBIAN_SNAPSHOT` in
-`tools/ffmpeg-dist/build.sh` and `tools/ffmpeg-dist/publish.sh`, and
-the runtime image debs, through the `@debian_donors` repo rule reading
-`third_party/debian/pin.json`. There is no split pin to reconcile: a
-snapshot bump moves the artifact name, both `DEBIAN_SNAPSHOT` defaults,
-the donor pin URLs/hashes, and this README together.
-
-The GitHub Release mirror assets for these artifacts are intentionally
-unpublished pending a redistribution/licensing review. Builds therefore
-fetch from the private, IP-scoped S3 bucket and require
-`STRIMSERVER_S3_BUCKET` and `STRIMSERVER_S3_REGION`; setting only one of
-the two is an error (see `tools/bazel/s3_download.bzl`). `mirror_urls`
-still records the future release URLs so the gap stays explicit rather
-than silent.
-
-The `//tools/deps-pins` guard (`TestFFmpegDistCoherence`) enforces one
-contract over five locations: the `ffmpeg_dist` artifact name in
-`MODULE.bazel`, the `DEBIAN_SNAPSHOT` defaults in
-`tools/ffmpeg-dist/build.sh` and `tools/ffmpeg-dist/publish.sh`, the
-donor snapshot in `third_party/debian/pin.json`, and this README. A snapshot bump
-therefore cannot land half-applied, and a divergence at any of the five
-fails the test.
-
-A weekly canary (`.github/workflows/ffmpeg-reproducibility.yml`)
-rebuilds the artifact on an ordinary GitHub runner and compares
-the rebuilt sha256 against the pin in `MODULE.bazel` — Tier 1,
-bit-identical. A mismatch opens an issue rather than only going
-red. The Tier 2 fallback compares a semantic fingerprint instead
-(`ffmpeg -buildconf`, the `readelf -d` NEEDED set, and the
-`-encoders` / `-filters` lists): weaker, but it still catches a
-pin drift that silently drops `libfdk_aac`.
-
-Build the deployment bundle. The build produces **eight** deployment tars:
-the six controller bundles under the `{go,c,rust}-{amd64,arm64}` names plus the
-two standalone CLI bundles `strimserver-deployment-cli-{amd64,arm64}.tar`, all
-from a single Bazel invocation (`bazel build //:package_all`), under
-fully-explicit filenames (each with a `.sha256`). Every v2 bundle carries the
-same `strimserver-container.tar` image. The arm64 bundles are the same tar
-graph rebuilt under `//tools/bazel:linux_arm64` via a platform transition. The
-CLI tars contain only the bare musl-static `strimserver-cli` executable (mode
-`0755`) for their architecture.
-There are three ways to produce and publish them, depending on how you want
-consumers to fetch them (each shown as the `make` facade and the underlying
-`bazel` command it runs):
-
-```bash
-# A) Build all eight redistributable deployment tars + SHA-256s locally (no upload).
-#    Output: bazel-bin/strimserver-deployment-go-amd64.tar(.sha256)
-#            bazel-bin/strimserver-deployment-go-arm64.tar(.sha256)
-#            bazel-bin/strimserver-deployment-c-amd64.tar(.sha256)
-#            bazel-bin/strimserver-deployment-c-arm64.tar(.sha256)
-#            bazel-bin/strimserver-deployment-rust-amd64.tar(.sha256)
-#            bazel-bin/strimserver-deployment-rust-arm64.tar(.sha256)
-#            bazel-bin/strimserver-deployment-cli-amd64.tar(.sha256)
-#            bazel-bin/strimserver-deployment-cli-arm64.tar(.sha256)
-make package-all
+# A) Build all four redistributable deployment tars + SHA-256s locally.
 bazel build //:package_all
 # amd64 alone: bazel build //:package   | arm64 alone: bazel build //:package_arm64
 # CLI amd64: bazel build //:package_cli | CLI arm64: bazel build //:package_cli_arm64
 
-# B) Build, then attach all eight deployment tars + checksums to an existing
-#    GitHub release. Requires the GitHub CLI (`gh auth login`) and a pushed annotated
-#    tag; make release runs --config=release for strict stamped provenance.
-make release GIT_TAG=v1.0.0
-bazel run --config=release //:release   # reads GIT_TAG from the environment
+# B) Build, then attach the deployment tars + checksums to an existing
+#    GitHub release. Requires the GitHub CLI (`gh auth login`) and a pushed
+#    annotated tag.
+bazel run --config=release //:release
 
-# C) Build and upload all eight single-tenant deployment tars + checksums to S3 (the
-#    default goal).
+# C) Build and upload the single-tenant deployment tars + checksums to S3.
 export S3_BUCKET="s3://your-bucket-name"
-make publish-strimserver
-bazel run //:publish_strimserver   # reads S3_BUCKET from the environment
+bazel run //:publish_strimserver
 ```
 
-The Stream Deck plugin ships as its own distributable,
-published **alongside** the deployment tars — never inside them:
+The Stream Deck plugin ships as its own distributable, published **alongside**
+the deployment tars — never inside them:
 
-- `make release` / `bazel run //:release` attach all eight deployment tars
-  (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar` and
-  `strimserver-deployment-cli-{amd64,arm64}.tar`), all eight `.sha256` files,
-  and the Stream Deck plugin bundles
-  (`com.chroniccmposer.strimserver.sdPlugin.zip` + `.tar.gz`) to the GitHub
-  release.
-- `make publish-strimserver` / `bazel run
-  //:publish_strimserver` also upload the plugin bundles to
-  `$S3_BUCKET/strimserver-streamdeck-plugin.zip` and
-  `$S3_BUCKET/strimserver-streamdeck-plugin.tar.gz`, alongside the sixteen
-  deployment keys (`strimserver-deployment-{go,c,rust,cli}-{amd64,arm64}.tar`
-  and each `.sha256`).
-- `make publish-all` / `bazel run //:publish_all` publishes
-  **everything** to S3 in a single bazel run (one
-  server/analysis pass): all eight strimserver deployment tars
-  (`strimserver-deployment-{go,c,rust}-{amd64,arm64}.tar` and
-  `strimserver-deployment-cli-{amd64,arm64}.tar`), all eight
-  `.sha256` checksums, the Stream Deck plugin bundles (both
-  `strimserver-streamdeck-plugin.zip` and `.tar.gz`), and the
-  iperf3 bundle (`iperf3-deployment.tar`). Requires AWS
-  credentials and `S3_BUCKET`.
-- `make publish-streamdeck` / `bazel run
-  //tools/streamdeck-plugin:publish_streamdeck` upload **only**
-  the plugin bundles (both .zip and .tar.gz), to the same
-  `strimserver-streamdeck-plugin.zip` / `.tar.gz` keys. This
-  mirrors `make publish-iperf3`.
-- `make package` / `bazel build //:package` builds only the
-  deployment tar (+ checksum; the Rust v2 amd64 bundle); the plugin bundles are a
-  separate artifact produced by `bazel build
-  //tools/streamdeck-plugin:streamdeck_plugin_bundle` and
+- `bazel run --config=release //:release` attaches the four deployment tars
+  (`strimserver-deployment-rust-{amd64,arm64}.tar` and
+  `strimserver-deployment-cli-{amd64,arm64}.tar`), their `.sha256` files, and
+  the Stream Deck plugin bundles (`com.chroniccmposer.strimserver.sdPlugin.zip`
+  + `.tar.gz`) to the GitHub release.
+- `bazel run //:publish_strimserver` uploads the same tars and the plugin
+  bundles to `$S3_BUCKET/strimserver-streamdeck-plugin.{zip,tar.gz}` and the
+  deployment keys.
+- `bazel run //:publish_all` publishes the deployment tars, plugin bundles, and
+  the `iperf3-deployment.tar` bundle to S3. Requires AWS credentials and
+  `S3_BUCKET`.
+- `bazel run //tools/streamdeck-plugin:publish_streamdeck` uploads only the
+  plugin bundles.
+- `bazel build //:package` builds the amd64 deployment tar (+ checksum); the
+  plugin bundles are produced separately by
+  `bazel build //tools/streamdeck-plugin:streamdeck_plugin_bundle` and
   `//tools/streamdeck-plugin:streamdeck_plugin_tar_gz`.
 
-Every deployment path builds the same single v2 image,
-`strimserver:latest`, from `//core/v2:strimserver_image_tar_file` (the
-`oci_load` raw tar, not the docker-load wrapper). It is assembled natively by
-Bazel (`rules_oci`) on the pinned `debian:trixie-slim` glibc base and packages
-the binary, the baked offline clip, and the `libstdc++6`/`libgcc-s1` donor
-libraries. The Rust v2 bundles are first-class (`strimserver-deployment-rust-
-{amd64,arm64}.tar`), and the legacy `{go,c}-{amd64,arm64}` bundle names are
-retained for migration; every variant carries this same image.
+Every deployment path builds the same single v2 image, `strimserver:latest`,
+from `//core/v2:strimserver_image_tar_file` (the `oci_load` raw tar, not the
+docker-load wrapper). It is assembled natively by Bazel (`rules_oci`) on the
+pinned `debian:trixie-slim` glibc base and packages the binary, the baked
+offline clip, and the `libstdc++6`/`libgcc-s1` donor libraries.
 
-`make package` and `make release` also produce `.sha256` checksums for the tars
-they build (consumers verify them via `DEPLOYMENT_SHA256`; see *AWS EC2
-deployment target*) and require `TWITCH_STREAM_KEY` to be empty and DDNS
-disabled (`ENABLE_DDNS="false"`, `DDNS_DOMAIN=""`) in `core/strimserver.env`;
-`make publish-strimserver` does not, and bakes whatever key and DDNS settings
-are present. The experimental OpenSSH RPM is baked into the AMI rather than
-shipped in the deployment bundles: the bundle targets do not include it. It is
-fetched from the pinned `@openssh_dist` (amd64) / `@openssh_dist_arm64`
-(aarch64) artifacts (built out-of-band by `tools/openssh/publish.sh`).
+`bazel build //:package` and `bazel run --config=release //:release` also
+produce `.sha256` checksums for the tars they build (consumers verify them via
+`DEPLOYMENT_SHA256`; see *AWS EC2 deployment target*) and require
+`TWITCH_STREAM_KEY` to be empty and DDNS disabled (`ENABLE_DDNS="false"`,
+`DDNS_DOMAIN=""`) in `core/strimserver.env`; `bazel run
+//:publish_strimserver` does not, and bakes whatever key and DDNS settings are
+present.
 
 The v2 image contains no base OS tooling, no bundled NVIDIA driver (the driver
 is injected at runtime via CDI), no `ffmpeg`, and no MediaMTX or controller
 process, so the bundle stays small and EC2 setup stays fast.
 
-The `{rust,go,c}-{amd64,arm64}` deployment bundle contains:
+A `strimserver-deployment-rust-{amd64,arm64}.tar` bundle contains:
 
 - `strimserver-container.tar`
-- `strimserver.service` — the generated systemd unit from `deploy/aws/strimserver.service.template`, running the `strimserver:latest` image with CDI and the env/passphrase mounts
-- `deploy.sh`, `setup-gpu.sh`, `stackctl-setup.sh`, `transcode.sh`, `notify`
-- `containerd-config.toml`, `containerd-nvme.conf`, `fish-deploy.sh`, `imdslib.sh`, `prompt_login.fish`, `strimserver.env`, `mediamtx.yaml.template`, `strim-ddns-verify.service.template`
-- `lib/nvidia.sh` (driver floor/upgrade mechanics), `lib/deploy.sh` (pure deploy helpers sourced by `deploy.sh`)
-- no `openssh-experimental.rpm` member (the RPM is baked into the AMI, not the bundle)
-- `strim-ddns-container.tar`, `strim-ddns.service`, and `strim-ddns.timer` (carried in every bundle; `deploy.sh` imports and enables them only when DDNS is enabled)
+- `strimserver.service` — the generated systemd unit from
+  `deploy/aws/strimserver.service.template`, running the `strimserver:latest`
+  image with CDI and the env/passphrase mounts
+- `deploy.sh`, `setup-gpu.sh`, `stackctl-setup.sh`
+- `containerd-config.toml`, `containerd-nvme.conf`, `fish-deploy.sh`,
+  `imdslib.sh`, `prompt_login.fish`, `strimserver.env`
+- `lib/nvidia.sh` (driver floor/upgrade mechanics), `lib/deploy.sh` (pure
+  deploy helpers sourced by `deploy.sh`)
+- `strim-ddns-container.tar`, `strim-ddns.service`, and `strim-ddns.timer`
+  (carried in every bundle; `deploy.sh` imports and enables them only when
+  DDNS is enabled)
 
-The standalone CLI deployment tar (`strimserver-deployment-cli-{amd64,arm64}.tar`)
-contains only the single bare `strimserver-cli` binary at the tar root, mode
-`0755`, statically linked against musl for its architecture.
+The standalone CLI deployment tar
+(`strimserver-deployment-cli-{amd64,arm64}.tar`) contains only the single bare
+`strimserver-cli` binary at the tar root, mode `0755`, statically linked
+against musl for its architecture.
 
 Other useful targets:
 
 ```bash
 bazel build //core/v2:strimserver   # the v2 binary
 bazel test //core/v2:all            # v2 unit and FFI tests
-make generate          # regenerate strimserver.env.example + Stream Deck wire types
-make check-generated   # fail if those generated files are stale in git
-make publish-iperf3    # bazel run //tools/bandwidth-test:publish_iperf3 -- build and publish the iperf3 bandwidth-test bundle to S3
+bazel run //core:write_env_example  # regenerate core/strimserver.env.example
+bazel run //tools/streamdeck-plugin/src/client:write_ts_types  # regenerate wire types
+bazel test //core:generate_test  # stale check
+bazel run //tools/bandwidth-test:publish_iperf3  # build and publish the iperf3 bundle
+bazel test //deploy/aws:all //deploy/aws/lib:all  # hermetic deploy tests
 ```
 
 ### Versioning and releases
 
 Git tags (`vX.Y.Z`) are the source of truth for the release
-version — there is no `VERSION` file. `make release` /
-`bazel run //:release` reads the current tag via `git describe
+version — there is no `VERSION` file. `bazel run --config=release //:release` reads the current tag via `git describe
 --tags --exact-match`, so a release is always attached to an
 existing, pushed tag.
 
@@ -1072,8 +804,7 @@ git push origin dev v1.0.0
 git push github dev v1.0.0
 ```
 
-Then `make release GIT_TAG=v1.0.0` (or
-`bazel run --config=release //:release`) attaches all eight deployment tars +
+Then `bazel run --config=release //:release` attaches the four deployment tars +
 checksums (and the Stream Deck plugin bundles) to the GitHub release.
 
 `bazel test //core/v2:all` runs the v2 unit and FFI tests,
@@ -1133,13 +864,12 @@ tag that is not exactly `vX.Y.Z` yields the dev fallback `0.0.0`. An empty
 Bazel obtains `STABLE_GIT_TAG` / `STABLE_GIT_COMMIT` from the workspace status
 command configured in `.bazelrc` (the pinned `workspace_status` binary from
 `third_party/workspace-tools`), not from action environment variables. Bootstrap
-it once after checkout or a pin bump with `make bootstrap-workspace-status`.
+it once after checkout or a pin bump with `bazel build
+--workspace_status_command=/bin/true //third_party/workspace-tools:workspace_status`.
 Ordinary dev/test/package targets run unstamped on the default status path
-(version `0.0.0`, 40-zero commit). `make release` and every `make publish-*`
-use `--config=release`, whose status command runs the strict stamped preflight
-(`--stamped --branch dev`): an annotated `vX.Y.Z` tag on `HEAD` on `dev`. The
-Makefile's `require-build-info` guards retain `GIT_TAG`/`GIT_COMMIT` only for
-non-Bazel release selection/asset naming and fail if either is empty.
+(version `0.0.0`, 40-zero commit). `--config=release` runs the strict stamped
+preflight (`--stamped --branch dev`): an annotated `vX.Y.Z` tag on `HEAD` on
+`dev`.
 
 `strimserver` stamps this provenance onto **all** HTTP
 responses, including `404`/`405` and the WebSocket `101` upgrade:
@@ -1178,11 +908,10 @@ determined (or an extraction unknown remains) unless
 `deps-ignore.json` records a reviewed exception; updates alone never
 fail a run.
 
-Run it locally (the `make` facade and the underlying `bazel`
-command are equivalent):
+Run it locally:
 
 ```bash
-make check-deps                                  # console report (default)
+bazel run //tools/check-deps:check-deps              # console report (default)
 bazel run //tools/check-deps:check-deps -- --json   # JSON report to stdout
 bazel run //tools/check-deps:check-deps -- --fresh  # bypass the cache, refetch
 bazel run //tools/check-deps:check-deps -- --ignore # apply deps-ignore.json
@@ -1247,27 +976,9 @@ an `--offline` run.
 
 ### CI
 
-Two workflows cover it:
-
-- **`.github/workflows/deps-strict.yml`** — the required PR check.
-  It runs `--strict --offline --native-tools=false`, so no network
-  resolver and no native toolchain shell-out runs and the check is
-  hermetic and reproducible on any runner. `--strict` fails the job
-  when a pin cannot be determined or an extraction unknown remains,
-  unless `deps-ignore.json` records a reviewed exception (an ignored
-  unknown satisfies strict), so a new unaccounted pin cannot land
-  silently.
-- **`.github/workflows/deps-check.yml`** — the advisory weekly job.
-  It runs every Monday at 03:00 UTC (and on demand via
-  `workflow_dispatch`) with `--strict=false --ignore`, so intentional
-  pins are collapsed and updates never fail the job; it uploads
-  `deps-report.json` and the console log as the `deps-check`
-  artifact.
-
-A local `make check-deps` inherits the strict default (it passes
-`--ignore` only), so it fails on an undeterminable pin too; pass
-`--strict=false` for an advisory run. The check-deps unit tests run
-on every PR via the `controller-ci` workflow.
+Continuous integration workflows are not currently configured in
+`.github/workflows/`; run the dependency check locally with `bazel test
+//tools/check-deps:all` and `bazel test //tools/deps-pins:all`.
 
 ### Exit codes
 
@@ -1369,9 +1080,9 @@ Expected target characteristics:
 - IAM permissions to read the deployment bundle from S3
   **only when** it is delivered via an `s3://` source; an
   HTTPS release asset or a locally uploaded file needs no
-  instance IAM for retrieval. The machine used for `make
-  publish-strimserver` needs S3 write permission; `make
-  package` / `make release` do not.
+  instance IAM for retrieval. The machine used for
+  `bazel run //:publish_strimserver` needs S3 write permission;
+  `bazel build //:package` / `bazel run --config=release //:release` do not.
 
 Durable infrastructure — a security group and an IAM
 instance profile, with an optional self-contained
@@ -1435,21 +1146,13 @@ set +a
 bundle from: an `https://` URL (e.g. a GitHub release asset
 — no AWS credentials needed), an `s3://` URI (the instance
 role needs S3 read), or a local path (uploaded over scp).
-Point it at the asset for the instance's architecture and
-retained bundle label — the Go-labelled bundle is the default
-(`strimserver-deployment-go-amd64.tar` for amd64,
-`strimserver-deployment-go-arm64.tar` for arm64); the C-labelled
-bundles use
-`strimserver-deployment-c-{amd64,arm64}.tar` (`launch` defaults
-the unset arm64 vars to the Go arm64 asset, so an arm64 launch
-never silently fetches the amd64 tar). The on-box filename is
-derived from the selected source's basename (so
-`.../strimserver-deployment-c-amd64.tar` lands as
-`/mnt/nvme/strimserver-deployment-c-amd64.tar`); `DEPLOYMENT` is
-the legacy `$S3_BUCKET/$DEPLOYMENT` basename and an explicit
-override of that on-box name. Set `DEPLOYMENT_SHA256`
-to verify the download against the checksum produced by
-`make package` / `make release` (each bundle publishes one).
+Point it at the asset for the instance's architecture:
+`strimserver-deployment-rust-amd64.tar` for amd64 or
+`strimserver-deployment-rust-arm64.tar` for arm64. The on-box filename is
+derived from the selected source's basename; `DEPLOYMENT` is an explicit
+override of that on-box name. Set `DEPLOYMENT_SHA256` to verify the download
+against the checksum produced by `bazel build //:package` /
+`bazel run --config=release //:release`.
 Your Twitch stream key is supplied here via `TWITCH_STREAM_KEY`
 (or `TWITCH_STREAM_KEY_FILE`) and transferred to the
 instance as a `0600` file at deploy time — it is never baked
@@ -1556,11 +1259,9 @@ and bind-mounts `strimserver.env` and the read-only SRT passphrase. It has no
 `CAP_SYS_ADMIN`, no containerd socket, no `/tmp`, and no `/dev` mount; the
 single process owns the media pipeline and control plane.
 
-**Upgrade note:** v2 replaces the three v1 stage images with one
-`strimserver:latest` image. A fresh bundle imports `strimserver-container.tar`
-and installs the v2 unit. The v2 deploy does not prune images; on a host
-upgraded from v1 the old controller/ffmpeg/mediamtx images remain in containerd
-for rollback (a fresh v2 host has none). See the rollback procedure in
+**Upgrade note:** v2 uses one `strimserver:latest` image. A fresh bundle
+imports `strimserver-container.tar` and installs the v2 unit. The v2 deploy
+does not prune unrelated images. See the rollback procedure in
 `deploy/aws/README.md`.
 
 ## Local encoder setup
@@ -1740,10 +1441,10 @@ Recommended workflow:
 3. Make the change with focused commits.
 4. Test the affected path. Examples include building the
    `strimserver` image, running `bazel test //core/v2:all`
-   and `make check-generated`, running shell scripts with a
-   safe test configuration, validating the SRT test image, or
-   testing EC2 deployment changes against a disposable
-   instance.
+   and `bazel test //core:generate_test`, running
+   `bazel test //deploy/aws:all //deploy/aws/lib:all` for the hermetic
+   deploy tests, validating the SRT test image, or testing EC2
+   deployment changes against a disposable instance.
 5. Update documentation when behavior, configuration,
    deployment steps, or defaults change.
 6. Open a pull request against `ChronicCmposer/strimserver`

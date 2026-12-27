@@ -141,7 +141,7 @@ build_info(
 
 # --- Distributable bundle ---------------------------------------------------
 # The Stream Deck plugin ships as its own zip, published ALONGSIDE
-# strimserver-deployment-go-amd64.tar (never inside it). Everything already lives under
+# deployment tar (never inside it). Everything already lives under
 # the com.chroniccmposer.strimserver.sdPlugin/ directory -- generated
 # manifest (the :manifest build_info rule above), source imgs/**, and the :build outs
 # (bin/plugin.js + .map). rules_pkg 1.4.0's default strip_prefix is files_only()

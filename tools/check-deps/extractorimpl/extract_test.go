@@ -641,15 +641,9 @@ func TestExtractModuleBazelRealRepo(t *testing.T) {
 		name     string
 		version  string
 	}{
-		{common.CategoryToolBinary, "libwebsockets", "5.1.0"},
-		{common.CategoryToolBinary, "libprotobuf_dev_arm64", "3.21.12-11+deb13u1"},
-		{common.CategoryToolBinary, "libprotoc_dev_arm64", "3.21.12-11+deb13u1"},
-		{common.CategoryToolBinary, "protobuf_compiler_arm64", "3.21.12-11+deb13u1"},
 		{common.CategoryToolchain, "amd64_sysroot:libc6", "2.41-11cross1"},
 		{common.CategoryToolchain, "amd64_sysroot:libgcc", "14.2.0-19cross1"},
 		{common.CategoryToolchain, "amd64_sysroot:linux_libc", "6.12.38-1cross1"},
-		{common.CategoryToolBinary, "protoc_linux_aarch64", "36.2"},
-		{common.CategoryToolBinary, "protoc_linux_x86_64", "36.2"},
 	}
 	for _, tc := range named {
 		if got := findDepVersion(t, deps, tc.category, tc.name, tc.version); got == nil {
@@ -662,11 +656,7 @@ func TestExtractModuleBazelRealRepo(t *testing.T) {
 		category string
 		name     string
 	}{
-		{common.CategoryToolBinary, "ffmpeg_dist"},
-		{common.CategoryToolBinary, "ffmpeg_dist_arm64"},
 		{common.CategoryRuntime, "offline_segment_dist"},
-		{common.CategoryRuntime, "openssh_dist"},
-		{common.CategoryRuntime, "openssh_dist_arm64"},
 	}
 	for _, tc := range s3Artifacts {
 		got := findDep(t, deps, tc.category, tc.name)

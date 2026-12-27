@@ -21,8 +21,7 @@
 # with an object-level PUBLIC-READ ACL still grant Everyone READ and OVERRIDE this
 # IP-scoped bucket policy -- the policy alone will NOT revoke that public access.
 # Rerun with MAKE_PRIVATE=1 to flip every object to a private ACL so the bucket
-# policy becomes the only gate. New uploads (tools/ffmpeg-dist/publish.sh and
-# scripts/upload-artifact.sh) set no object ACL.
+# policy becomes the only gate. Upload commands set no object ACL.
 set -euo pipefail
 
 # --- project-scoped operator profile (decision 11b) ---------------------------
@@ -38,7 +37,7 @@ done
 unset _ss_root
 # ------------------------------------------------------------------------------
 
-# --- env-override reads (required; mirror scripts/upload-artifact.sh style) ---
+# --- env-override reads (required) ---
 S3_BUCKET_NAME="${S3_BUCKET_NAME:?S3_BUCKET_NAME is required (e.g. your-bucket-name)}"
 ALLOWED_CIDR="${ALLOWED_CIDR:?ALLOWED_CIDR is required (your home IP CIDR)}"
 AWS_REGION="${AWS_REGION:?AWS_REGION is required}"
@@ -160,7 +159,7 @@ cat >&2 <<'WARN'
 !! IP-scoped bucket policy -- the policy alone will NOT revoke that public
 !! access. Rerun with MAKE_PRIVATE=1 to flip every object to a private ACL so
 !! the bucket policy becomes the only gate. New uploads (publish.sh and
-!! scripts/upload-artifact.sh) set no object ACL.
+!! publishing commands) set no object ACL.
 !!
 WARN
 

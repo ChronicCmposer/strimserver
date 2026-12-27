@@ -1,0 +1,86 @@
+load("@rules_go//go:def.bzl", "go_test")
+load(":shell_userland.bzl", "shell_userland_bin", "unsupported_platform")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "NOTICE",
+    "README.md",
+    "pin.json",
+    "shell_userland.bzl",
+])
+
+unsupported_platform(
+    name = "unsupported_platform",
+    tags = ["manual"],
+)
+
+shell_userland_bin(
+    name = "bin",
+    applets = [
+        "awk",
+        "basename",
+        "cat",
+        "chmod",
+        "chown",
+        "cmp",
+        "cp",
+        "cut",
+        "date",
+        "dirname",
+        "env",
+        "find",
+        "grep",
+        "head",
+        "hostname",
+        "id",
+        "install",
+        "ln",
+        "ls",
+        "mkdir",
+        "mktemp",
+        "mv",
+        "od",
+        "realpath",
+        "rm",
+        "rmdir",
+        "sed",
+        "seq",
+        "sha256sum",
+        "sleep",
+        "sort",
+        "stat",
+        "tail",
+        "tar",
+        "tee",
+        "test",
+        "timeout",
+        "touch",
+        "tr",
+        "uname",
+        "wc",
+        "which",
+        "xz",
+    ],
+    bash = select({
+        "//tools/bazel:is_amd64_target": "@shell_userland//bash-static/amd64:bin",
+        "//tools/bazel:is_arm64_target": "@shell_userland//bash-static/arm64:bin",
+        "//conditions:default": ":unsupported_platform",
+    }),
+    busybox = select({
+        "//tools/bazel:is_amd64_target": "@shell_userland//busybox-static/amd64:bin",
+        "//tools/bazel:is_arm64_target": "@shell_userland//busybox-static/arm64:bin",
+        "//conditions:default": ":unsupported_platform",
+    }),
+)
+
+go_test(
+    name = "shell_userland_smoke_test",
+    srcs = ["shell_userland_smoke_test.go"],
+    data = [
+        ":bin",
+        "pin.json",
+    ],
+    pure = "on",
+    size = "small",
+)

@@ -29,19 +29,10 @@ type debianPinDoc struct {
 }
 
 var debianExpectedPackages = []string{
-	"binutils-x86-64-linux-gnu",
-	"busybox-static",
-	"coreutils",
-	"dash",
 	"libatomic1",
-	"libbinutils",
 	"libc6",
-	"libfdk-aac2t64",
 	"libgcc-s1",
-	"libsframe1",
 	"libstdc++6",
-	"libzstd1",
-	"zlib1g",
 }
 
 func TestDebianDonorPins(t *testing.T) {
@@ -115,8 +106,6 @@ func TestDebianDonorPins(t *testing.T) {
 
 	for _, rel := range []string{
 		"core/BUILD.bazel",
-		"core/controller/BUILD.bazel",
-		"core/controller/c/BUILD.bazel",
 		"core/v2/BUILD.bazel",
 		"tools/bazel/deb_file.bzl",
 	} {
@@ -132,10 +121,8 @@ func TestDebianDonorPins(t *testing.T) {
 
 	for _, rel := range []string{
 		"third_party/debian/debian_donors.bzl",
-		"tools/bazel/deb_extract.bzl",
 		"tools/bazel/deb_file.bzl",
 		"tools/bazel/amd64_sysroot.bzl",
-		"tools/bazel/tarball_strip_symlinks.bzl",
 	} {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {

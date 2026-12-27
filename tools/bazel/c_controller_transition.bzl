@@ -1,12 +1,10 @@
-"""Transitions for building the C controller deployment bundles.
+"""Transitions for building static-musl deployment targets.
 
-The C controller (//core/controller/c:strimserver-controller) is a
-musl-static binary produced by the hermetic zig toolchain under
-`--config=amd64` / `--config=arm64` (.bazelrc). Those configs exist only as
-command-line flags, but the release/publish targets must build BOTH the Go
-and the C bundles in ONE invocation (one `bazel run`), so the C bundle's tar
-subgraph is rebuilt under a transition that injects exactly the flags the
-configs set:
+Static-musl binaries (such as the DDNS helper and CLI) are produced by the
+hermetic zig toolchain under `--config=amd64` / `--config=arm64` (.bazelrc).
+Those configs exist only as command-line flags, so release/publish targets
+that need both architectures in one invocation use this transition to inject
+the same flags:
 
   --platforms=//tools/bazel:linux_<arch>_musl
   --copt=-fno-sanitize=undefined
@@ -110,7 +108,7 @@ c_controller_transition = rule(
         ),
         "out": attr.string(
             mandatory = True,
-            doc = "The output basename (e.g. strimserver-deployment-c-amd64.unchecked.tar); must differ from the target's own basename to avoid runfiles collisions.",
+            doc = "The output basename (e.g. <target>-amd64.unchecked.tar); must differ from the target's own basename to avoid runfiles collisions.",
         ),
         # Kept for compatibility; the function-transition allowlist is a no-op
         # in modern Bazel but the implicit attr is still recognized.

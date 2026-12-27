@@ -1,6 +1,7 @@
 load("@aspect_bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
 load("@aspect_bazel_lib//lib:write_source_files.bzl", "write_source_files")
 load("//rules:build_info.bzl", "build_info")
+load("//tools/bazel:hermetic_actions.bzl", "capture_output")
 
 exports_files([
     "timer.ts",
@@ -39,11 +40,17 @@ copy_to_bin(
     visibility = ["//tools/streamdeck-plugin:__subpackages__"],
 )
 
-# Regenerated from the controller's wire types; see //core/controller:generate.
+capture_output(
+    name = "ts_types_gen",
+    tool = "//core/v2:config_gen",
+    args = ["ts-types"],
+    out = "types.generated.ts.gen",
+)
+
 write_source_files(
     name = "write_ts_types",
-    visibility = ["//core/controller:__pkg__"],
+    visibility = ["//visibility:public"],
     files = {
-        "types.generated.ts": "//core/controller:ts_types_gen",
+        "types.generated.ts": ":ts_types_gen",
     },
 )

@@ -296,25 +296,17 @@ The v2 image is platform-selected by the registered GNU Rust toolchains: both
 amd64 and arm64 build the single `strimserver` binary (glibc, with static
 libav/libsrt) landing at `/usr/local/bin/strimserver`. There is no Go/C
 controller split at runtime: every bundle carries the same
-`strimserver:latest` image, and the `{go,c}-{amd64,arm64}` bundle names are
-retained only for migration.
+`strimserver:latest` image.
 
-The bundle build path is per-architecture. The Go bundles force their target
-architecture with `arch_transition` (`//tools/bazel:linux_amd64` /
-`//tools/bazel:linux_arm64`), the C bundles use the hermetic zig-musl
-`c_controller_transition`, and the Rust v2 bundles use the zig-glibc
-`glibc_arch_transition`; the deployment bundle C/C++ targets use the
-registered hermetic zig toolchains, while the static aarch64 QEMU/GLib path
-uses the separate hermetic LLVM toolchain documented in `README.md`.
+The bundle build path is per-architecture and uses the zig-glibc
+`glibc_arch_transition` (with the registered hermetic zig toolchains) for the
+v2 bundles.
 
-The deployment matrix publishes **six bundles under fully-explicit names —
-`strimserver-deployment-{rust,go,c}-{amd64,arm64}.tar`** (all with `.sha256`) —
-the explicit basenames avoid runfiles collisions and keep every bundle separate
-on one GitHub release / S3. Each bundle contains `strimserver-container.tar`
-regardless of its `CONTROLLER_VARIANT` label. No bundle carries
-`openssh-experimental.rpm`; the RPM is baked into the AMI. `//:package` (and its
-alias `//:package_rust`) is the Rust v2 amd64 bundle; `//:package_arm64` is the
-Rust v2 arm64 bundle.
+The deployment matrix publishes **two bundles under fully-explicit names —
+`strimserver-deployment-rust-{amd64,arm64}.tar`** (each with `.sha256`) — plus
+the standalone CLI tars `strimserver-deployment-cli-{amd64,arm64}.tar`. Each
+bundle contains `strimserver-container.tar`. `//:package` (and its alias
+`//:package_rust`) is the amd64 bundle; `//:package_arm64` is the arm64 bundle.
 
 ## 2. Building the bundle
 
@@ -322,14 +314,12 @@ Rust v2 arm64 bundle.
 # Build the v2 binary directly:
 bazel build //core/v2:strimserver
 
-# Builds ALL SIX bundles (+ checksums) in ONE invocation:
+# Builds all four bundles (+ checksums) in ONE invocation:
 bazel build //:package_all
 #   bazel-bin/strimserver-deployment-rust-amd64.tar(.sha256)
 #   bazel-bin/strimserver-deployment-rust-arm64.tar(.sha256)
-#   bazel-bin/strimserver-deployment-go-amd64.tar(.sha256)
-#   bazel-bin/strimserver-deployment-go-arm64.tar(.sha256)
-#   bazel-bin/strimserver-deployment-c-amd64.tar(.sha256)
-#   bazel-bin/strimserver-deployment-c-arm64.tar(.sha256)
+#   bazel-bin/strimserver-deployment-cli-amd64.tar(.sha256)
+#   bazel-bin/strimserver-deployment-cli-arm64.tar(.sha256)
 
 # Build the Rust v2 amd64 bundle (+ checksum) alone:
 bazel build //:package   # equivalent: //:package_rust
@@ -338,30 +328,48 @@ bazel build //:package   # equivalent: //:package_rust
 
 `bazel build //:package` (amd64) / `//:package_arm64` (arm64) build one bundle.
 No host compiler, `pkg-config`, `meson`, `ninja`, `curl`, `tar`, or `patch` is
-required: the in-repo QEMU/GLib inputs are pinned under `third_party/qemu` and
-`third_party/glib` and built with the hermetic LLVM toolchain
-(`--config=hermetic_llvm`), and the mediamtx binary is stripped with the pinned
-`@llvm` `llvm-strip`.
-The amd64 bundle goes through the hermetic zig-musl `--config=amd64` transition
-(`tools/bazel/c_controller_transition.bzl`); the arm64 bundle runs the same
-unchecked tar under `//tools/bazel:linux_arm64` via the native glibc platform
-transition (`tools/bazel/platform_transition.bzl`). An aarch64 host builds all
-six bundles in one `bazel build //:package_all`; an amd64 host is not verified
-to build the arm64 bundles because no arm64 glibc C/C++ cross toolchain is
-registered. Bundle builds
+required: C/C++ targets use the registered hermetic zig toolchains.
+The amd64 and arm64 bundles use the zig-glibc `glibc_arch_transition`. An
+aarch64 host builds all four bundles in one `bazel build //:package_all`; an
+amd64 host is not verified to build the arm64 bundles because no arm64 glibc
+C/C++ cross toolchain is registered. Bundle builds
 refuse to run while `TWITCH_STREAM_KEY` is set, `ENABLE_DDNS` is `true`, or
 `DDNS_DOMAIN` is non-empty in `core/strimserver.env` — the key and the Dynamic
 DNS settings are injected at deploy time, never baked into the bundle (the
 redistributable bundle ships DDNS disabled).
 
-Publish to GitHub (requires `gh auth login` and a pushed annotated tag); the
-Makefile `release` target bootstraps the pinned `workspace_status` binary and
-runs Bazel with `--config=release`, so provenance is stamped from the tagged
-`HEAD`. `//:release` uploads all six tars and all six `.sha256` assets:
+### Hermetic deploy tests
+
+All automated shell deploy tests are Go tests run through `//tools/deploytest`:
+they execute the production shell scripts with an isolated environment, a
+temporary sysroot, and the pinned test-only static userland
+(`//third_party/shell-userland:bin`) instead of host tooling. The former
+`deploy/aws/testutil_fake_gpu.sh` shell harness and shell test scripts are
+removed. Run the tests with:
 
 ```sh
-make bootstrap-workspace-status   # once after checkout / pin bump
-GIT_TAG=v1.0.0 bazel run --config=release //:release
+bazel test //deploy/aws:all //deploy/aws/lib:all //core:security_hygiene_test
+```
+
+The static audit `//tools/deploytest:deploy_audit_test` rejects absolute host
+executable paths and unreviewed host-tool assumptions in the production deploy
+scripts. The shared test support and pinned userland are test-only and never
+included in deployment bundles.
+
+The manual real-hardware GPU acceptance gate is the standard-library-only Rust
+tool `//deploy/aws:gpu_acceptance_test` (`deploy/aws/gpu_acceptance_test.rs`);
+run `bazel run //deploy/aws:gpu_acceptance_test` on a GPU host. Its hermetic
+unit coverage is `bazel test //deploy/aws:gpu_acceptance_unit_test`. Both
+targets are tagged `manual`, excluded from wildcards, and not included in
+deployment bundles.
+
+Publish to GitHub (requires `gh auth login` and a pushed annotated tag); run
+with `--config=release`, so provenance is stamped from the tagged `HEAD`.
+`//:release` uploads the four deployment tars and their `.sha256` assets:
+
+```sh
+bazel build --workspace_status_command=/bin/true //third_party/workspace-tools:workspace_status  # once after checkout / pin bump
+bazel run --config=release //:release
 ```
 
 ### Release provenance workflow (stackctl v0.4.0)
@@ -390,7 +398,7 @@ A fresh stamped deploy/release build requires the strict provenance contract:
   only to rollback (`--tag`) and `--skip-build`, and never relaxes the
   all-remotes tag check.
 - Bootstrap `workspace_status` once after checkout or a pin bump
-  (`make bootstrap-workspace-status`); stackctl's Bazel calls rely on the same
+  (`bazel build --workspace_status_command=/bin/true //third_party/workspace-tools:workspace_status`); stackctl's Bazel calls rely on the same
   `.bazelrc` status command.
 - Invoke mutating wrapper verbs as
   `bazel run --config=release //deploy/aws:stackctl -- <verb>`; the wrapper
@@ -685,17 +693,15 @@ flow is documented in `deploy/aws/STACKCTL_MIGRATION.md`.
 `DEPLOYMENT_SRC` is the primary source selector (`s3://`, `http(s)://`, or a
 local path). When `DEPLOYMENT` is unset, `setup_strimserver` derives the on-box
 artifact filename from the **basename** of `DEPLOYMENT_SRC`, so
-`.../strimserver-deployment-c-amd64.tar` lands as
-`/mnt/nvme/strimserver-deployment-c-amd64.tar` — never as a Go-named file.
-`DEPLOYMENT` is an explicit override of that on-box filename; it is required
-only for the legacy `$S3_BUCKET/$DEPLOYMENT` path, which defaults to the
-go-amd64 basename (`strimserver-deployment-go-amd64.tar`).
+`.../strimserver-deployment-rust-amd64.tar` lands as
+`/mnt/nvme/strimserver-deployment-rust-amd64.tar`.
+`DEPLOYMENT` is an explicit override of that on-box filename.
 
 `launch` defaults the **unset** deployment vars on arm64 (amd64 is untouched):
 when neither `DEPLOYMENT_SRC` nor `S3_BUCKET` is provided, it sets
-`DEPLOYMENT=strimserver-deployment-go-arm64.tar` (the arm64 bundle),
+`DEPLOYMENT=strimserver-deployment-rust-arm64.tar` (the arm64 bundle),
 `DEPLOYMENT_SRC` to the latest arm64 GitHub release asset
-(`.../releases/latest/download/strimserver-deployment-go-arm64.tar`), and
+(`.../releases/latest/download/strimserver-deployment-rust-arm64.tar`), and
 `DEPLOYMENT_SHA256` from the arm64 `.sha256` asset. When `DEPLOYMENT_SRC` is
 provided, `launch` leaves `DEPLOYMENT` unset so `setup_strimserver` derives it
 from the source's basename. An explicit `DEPLOYMENT` selects the matching
@@ -785,7 +791,8 @@ written into the on-box `strimserver.env`, exactly like the Twitch key.
 the GPU-runtime step. The script sources pure helpers from `lib/deploy.sh`
 (bundled beside it) for the passphrase, containerd root/state rewrite, and
 logs-directory preparation; those helpers take the privilege prefix from the
-call site and are unit-tested by `deploy_helpers_test.sh`.
+call site and are unit-tested hermetically by `deploy_helpers_test.go`
+through `//tools/deploytest`.
 
 Before sourcing the on-box config, `deploy.sh` merges the transferred
 `ENABLE_DDNS` / `DDNS_HOST` / `DDNS_DOMAIN` (from `/mnt/nvme/ddns-config`) into
@@ -942,11 +949,9 @@ Deck plugin all use the hostname. The one-time Namecheap `strim` host +
 dedicated password setup is in `deploy/aws/ddns-setup.md`; supply the password
 at deploy time via `DDNS_PASSWORD` / `DDNS_PASSWORD_FILE`.
 
-**Upgrade note:** v2 replaces the three v1 stage images with one
-`strimserver:latest` image. Running `deploy.sh` with a fresh bundle imports
-`strimserver-container.tar` and installs the v2 unit. On a host upgraded from v1
-the old controller/ffmpeg/mediamtx images remain in containerd for rollback (a
-fresh v2 host has none); see §6.
+**Upgrade note:** v2 uses one `strimserver:latest` image. Running `deploy.sh`
+with a fresh bundle imports `strimserver-container.tar` and installs the v2
+unit. The deploy does not prune unrelated images; see §6.
 
 ## 5. Post-deploy verification (arm64)
 
@@ -1201,19 +1206,16 @@ fails closed before any drain/uninstall/install, so a rollback is never needed
 for that case; do not pre-install `kernel-devel`/`kernel-headers` by name (see
 §1.1, *Kernel build prerequisites*).
 
-**Rollback:** the v2 deploy does not prune images. On a host upgraded from v1,
-the old `controller`/`ffmpeg`/`mediamtx` images remain in containerd from the
-previous deploy; a fresh v2 host has none, and the deploy deletes each image tar
-after importing it, so the tar files are not retained. To revert to the previous
-release:
+**Rollback:** the v2 deploy does not prune images. The deploy deletes each image
+tar after importing it, so the tar files are not retained. To revert to the
+previous release:
 
-1. `systemctl stop strimserver`; `ctr -n strimserver tasks kill <old-containers>`
-   and `ctr -n strimserver containers delete <old-containers>`.
+1. `systemctl stop strimserver`; `ctr -n strimserver tasks kill strimserver`
+   and `ctr -n strimserver containers delete strimserver`.
 2. Restore the previous `strimserver.service` unit and
    `/mnt/nvme/config/strimserver.env` (the env file is backward compatible).
-3. Re-import the old `controller-container.tar`, `ffmpeg-container.tar`, and
-   `mediamtx-container.tar` from the previously published v1 bundle (they are not
-   left on the host by the v2 deploy).
+3. Re-import the previous `strimserver-container.tar` from the previously
+   published bundle (it is not left on the host by the deploy).
 4. Reinstall the old unit, then `systemctl daemon-reload` and
    `systemctl start strimserver`.
 
@@ -1246,9 +1248,8 @@ requirement*) remains in force before any destructive swap.
 ## 7. Known blockers / TODOs — CRITICAL
 
 The former arm64 **artifact** blockers are resolved and no longer gate the
-cutover: the arm64 libav/FFmpeg inputs are available and the arm64 OpenSSH RPM
-is published (`openssh-experimental-aarch64.rpm`), so the arm64 image no longer
-embeds amd64 binaries and experimental sshd no longer warns "not published".
+cutover: the arm64 libav/FFmpeg inputs are available, so the arm64 image no
+longer embeds amd64 binaries.
 
 | # | Blocker | Impact | Resolution track |
 |---|---|---|---|
@@ -1256,7 +1257,8 @@ embeds amd64 binaries and experimental sshd no longer warns "not published".
 | 2 | arm64 RPM epoch unverified | Installability of `nvidia-open-620.70.06-1.amzn2023.noarch` on a T4G DLAMI is unproven | Capture `rpm -qp --qf '%{EPOCH}'` during acceptance, then pin the exact NEVRA |
 
 Do not run a full arm64 production rollout until the T4G acceptance run
-(Phase 8, `deploy/aws/gpu_acceptance_test.sh`) passes.
+(`bazel run //deploy/aws:gpu_acceptance_test`; standard-library-only Rust source
+`deploy/aws/gpu_acceptance_test.rs`) passes.
 
 ## 8. Architecture / migration rationale
 

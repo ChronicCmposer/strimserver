@@ -45,8 +45,6 @@ func (lib thisThirdPartyArchiveLib) ruleName() string {
 
 var thisThirdPartyArchiveLibs = []thisThirdPartyArchiveLib{
 	{name: "yyjson"},
-	{name: "libmicrohttpd", header: "MHD_config.h"},
-	{name: "wslay", header: "config.h"},
 	{name: "libsrt", header: "version.h"},
 	{name: "libfdk_aac"},
 	{name: "libav", rule: "libav_archive"},
@@ -130,60 +128,6 @@ func TestThirdPartyArchivePins(t *testing.T) {
 				t.Errorf("http_archive(%q) files[%q] = %q, want %q", lib.name, lib.header, got, wantLabel)
 			}
 		})
-	}
-}
-
-// TestLibwebsocketsTarballPin is the drift guard for the one vendored library
-// fetched by tarball_strip_symlinks rather than http_archive. Its pin is an
-// immutable commit archive whose strip_prefix has no x.y.z, so the version is
-// read from the explicit `version` attribute instead of derived from
-// strip_prefix. url, sha256, and version must all agree with pin.json.
-func TestLibwebsocketsTarballPin(t *testing.T) {
-	root, err := repoRoot()
-	if err != nil {
-		t.Fatalf("resolve repository root: %v", err)
-	}
-
-	module, err := os.ReadFile(filepath.Join(root, "MODULE.bazel"))
-	if err != nil {
-		t.Fatalf("read MODULE.bazel: %v", err)
-	}
-
-	block, err := thisFindRuleBlock(string(module), "tarball_strip_symlinks", "libwebsockets")
-	if err != nil {
-		t.Fatalf("%v", err)
-	}
-
-	pin, err := thisReadArchivePin(filepath.Join(root, "third_party", "libwebsockets", "pin.json"))
-	if err != nil {
-		t.Fatalf("%v", err)
-	}
-	if pin.Name != "libwebsockets" {
-		t.Errorf("third_party/libwebsockets/pin.json name = %q, want %q", pin.Name, "libwebsockets")
-	}
-
-	url, ok := thisArchiveAttr(block, "url")
-	if !ok {
-		t.Fatalf("tarball_strip_symlinks(%q): missing url attribute", "libwebsockets")
-	}
-	if url != pin.Upstream {
-		t.Errorf("tarball_strip_symlinks(%q) url = %q, pin.json upstream = %q", "libwebsockets", url, pin.Upstream)
-	}
-
-	sha, ok := thisArchiveAttr(block, "sha256")
-	if !ok {
-		t.Fatalf("tarball_strip_symlinks(%q): missing sha256 attribute", "libwebsockets")
-	}
-	if sha != pin.Sha256 {
-		t.Errorf("tarball_strip_symlinks(%q) sha256 = %q, pin.json sha256 = %q", "libwebsockets", sha, pin.Sha256)
-	}
-
-	version, ok := thisArchiveAttr(block, "version")
-	if !ok {
-		t.Fatalf("tarball_strip_symlinks(%q): missing version attribute", "libwebsockets")
-	}
-	if version != pin.Version {
-		t.Errorf("tarball_strip_symlinks(%q) version = %q, pin.json version = %q", "libwebsockets", version, pin.Version)
 	}
 }
 

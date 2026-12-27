@@ -166,7 +166,6 @@ func TestVerificationBuildFilesAvoidShellGenrules(t *testing.T) {
 		"BUILD.bazel",
 		"core/BUILD.bazel",
 		"core/v2/BUILD.bazel",
-		"core/controller/BUILD.bazel",
 		"tools/bandwidth-test/BUILD.bazel",
 		"tools/streamdeck-plugin/BUILD.bazel",
 		"tools/bazel/hermetic_actions.bzl",

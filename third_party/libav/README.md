@@ -2,9 +2,9 @@
 
 Static `cc_library` targets for the FFmpeg `libav` family built from a pinned
 source archive: `libavutil`, `libavcodec`, `libavformat`, `libavfilter`,
-`libswresample`, `libswscale`. `libavdevice` is **not** built. There is no
-`core/` consumer; this package is a buildable artifact with stable labels,
-like `//third_party/libsrt` and `//third_party/libfdk_aac`.
+`libswresample`, `libswscale`. `libavdevice` is **not** built. The libraries
+are linked by `//core/v2:strimserver`, like `//third_party/libsrt` and
+`//third_party/libfdk_aac`.
 
 ## Pin
 
@@ -17,12 +17,10 @@ like `//third_party/libsrt` and `//third_party/libfdk_aac`.
 | Repo / package | `@libav` / `third_party/libav` |
 | `strip_prefix` | `FFmpeg-1a748fe2cd43e3ead22fafb1b5b7d77f153898a8` |
 
-The pin is the **commit archive** at `1a748fe`, which is the `FFMPEG_COMMIT`
-`tools/ffmpeg-dist/build.sh` builds the shipped `ffmpeg` binary from. It is
-not the `n8.1` release tarball (whose peeled commit is `9047fa1b`): the
-vendored libraries and the shipped binary now come from the same tree. Because
-the archive contains the NVENC SDK 13.1 compatibility change, no nvcc/nvenc
-source patch is needed.
+The pin is the **commit archive** at `1a748fe`. It is not the `n8.1` release
+tarball (whose peeled commit is `9047fa1b`): the vendored libraries used by
+`//core/v2:strimserver` come from this tree. Because the archive contains the
+NVENC SDK 13.1 compatibility change, no nvcc/nvenc source patch is needed.
 
 `pin.json` `name` is `FFmpeg` and `version` is the commit SHA, so the drift
 guard's `strip_prefix == "<name>-<version>"` invariant holds
@@ -31,16 +29,15 @@ guard's `strip_prefix == "<name>-<version>"` invariant holds
 One small source patch is applied (see `third_party/libav/patches/`):
 
 * `fdk_aac_include.patch` — the vendored `@libfdk_aac` exposes headers as
-  `aacenc_lib.h` / `aacdecoder_lib.h` at the include root, whereas the Debian
-  `libfdk-aac-dev` package used by `build.sh` installs them under `fdk-aac/`.
-  The patch drops that prefix in the two FFmpeg AAC wrapper sources; the
-  headers still come from `@libfdk_aac//:fdk_aac`.
+  `aacenc_lib.h` / `aacdecoder_lib.h` at the include root. The patch drops the
+  `fdk-aac/` prefix in the two FFmpeg AAC wrapper sources; the headers still
+  come from `@libfdk_aac//:fdk_aac`.
 
 ## License / nonfree posture
 
 The libav* sources are LGPL-2.1-or-later; upstream `COPYING.LGPLv2.1` and
 `COPYING.LGPLv3` are committed here. This build reproduces
-`tools/ffmpeg-dist/build.sh`: it enables `--enable-nonfree` and
+the pinned configuration: it enables `--enable-nonfree` and
 `--enable-libfdk_aac`, so FFmpeg classifies the combined work as **nonfree and
 unredistributable**. See `NOTICE`. No GPL components are enabled.
 
@@ -58,7 +55,7 @@ static C libraries (`linkstatic = True`, `features =
 `third_party/libav/libav.bzl`, with explicit per-library source lists derived
 from FFmpeg's own build:
 
-1. Configure the pinned tree with the exact `build.sh` enable list plus
+1. Configure the pinned tree with the pinned enable list plus
    `--disable-asm` (see below).
 2. Run `make -n`; every `... -c -o <obj> <src>` line is the authoritative
    object set for this configuration.

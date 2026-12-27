@@ -9,9 +9,9 @@ It never modifies a pin. `--strict` is **on by default**: a run exits non-zero
 when a pin's status cannot be determined (or an extraction unknown remains),
 unless `deps-ignore.json` records a reviewed exception. Stale or available
 updates alone never fail a run. The weekly
-`.github/workflows/deps-check.yml` job is advisory (`--strict=false`) and
+Dependency checks run locally; CI workflows are not currently configured.
 attaches the report as an artifact; the required PR check
-`.github/workflows/deps-strict.yml` runs the hermetic strict variant. See
+Run the strict hermetic variant locally with `--offline`. See
 *Enforcement & CI* below.
 
 Run it through the `make` facade or the underlying Bazel target (they are
@@ -37,8 +37,7 @@ unknown** in the report (and fails a `--strict` run).
 | Every `go.sum` | Go modules recorded **only transitively** (their `module@version` pair is absent from the sibling `go.mod`'s require directives) → **inventory**. | `go` |
 | Every `pnpm-lock.yaml` | npm packages recorded **only transitively** (present in the lockfile's package sections but not declared as an importer dependency) → **inventory**. | `npm` |
 | `.bazelversion`, per-sub-repo `.nvmrc` and `package.json` | Bazel from `.bazelversion`; Node from each discovered `.nvmrc`; pnpm from each `package.json` `packageManager` field. | `toolchain` |
-| `.github/workflows/*.yml` | Every `uses:` action reference and the toolchain `with:` inputs (`go-version`, `node-version`, …). | `ci-action`, `toolchain` |
-| Shell scripts under `tools/`, `scripts/`, `deploy/` | Version / `*_SHA256` / `*_COMMIT` pins in the pinned build scripts (qemu, OpenSSH, FFmpeg, CUDA, GNU m4, fish, distlib, the DLAMI id, the S3 upload checksum, …). Hashes, epochs, and commits are **integrity** pins. A discovered script that carries a pin but has no extractor spec **fails closed** as an extraction unknown. | `script-pin`, `ami`, `tool-binary`, `runtime` |
+| Shell scripts under `tools/`, `scripts/`, `deploy/` | Version / `*_SHA256` / `*_COMMIT` pins in the pinned build and deploy scripts (CUDA, GNU m4, fish, distlib, the DLAMI id, the S3 upload checksum, …). Hashes, epochs, and commits are **integrity** pins. A discovered script that carries a pin but has no extractor spec **fails closed** as an extraction unknown. | `script-pin`, `ami`, `tool-binary`, `runtime` |
 | `third_party/<lib>/pin.json` | One vendored-library pin per `third_party` subdirectory (including the `third_party/debian/pin.json` donor snapshot pin). A missing or malformed pin is an extraction unknown. | `tool-binary` |
 | Stream Deck manifest `tools/streamdeck-plugin/…/manifest.json.template` | The plugin's `SDKVersion`, `Software.MinimumVersion`, `Nodejs.Version`, and per-OS `MinimumVersion` requirements. | `toolchain` |
 | Repo `.env` | `PROJECT_GO_VERSION_TAG` (normalized `go1.27.3` → `1.27.3`) and `GOROOT_BOOTSTRAP`. | `toolchain` |
@@ -179,7 +178,7 @@ Resting-tier rules (from `main.go`):
 | `base-image`, `runtime`, `ami` | T1 |
 | `bazel-module`, `toolchain`, `ci-action` | T2 |
 | `tool-binary` | T2 — except `mediamtx_dist` (T1) |
-| `script-pin` | T1 for `openssh-portable`, `ffmpeg`, `CUDA`, `nv-codec-headers`; T2 for `qemu`; otherwise T3 |
+| `script-pin` | T1 for `CUDA`, `nv-codec-headers`; otherwise T3 |
 | anything else | T3 |
 
 An update's final tier: a resting T1 **stays T1**; any other pin **promotes to
@@ -289,12 +288,12 @@ T3.
   cannot be determined or an extraction unknown remains. The full report is
   written before the failure, so the reviewer always sees it. Pass
   `--strict=false` for a purely advisory run.
-- **The PR check is hermetic.** `.github/workflows/deps-strict.yml` runs on
+- **The strict check is hermetic.** Run locally with
   every pull request with `--strict --offline --native-tools=false`: no
   network-backed resolver and no native toolchain shell-out runs, so the check
   is reproducible on any runner, and a new unaccounted pin cannot land
   silently.
-- **The weekly job is advisory.** `.github/workflows/deps-check.yml` runs every
+- **The advisory check is non-strict.** Run locally without strict mode every
   Monday at 03:00 UTC (and on demand via `workflow_dispatch`) with
   `--strict=false --ignore`; it exits `0` even when updates exist and uploads
   the JSON report and console log as the `deps-check` artifact.

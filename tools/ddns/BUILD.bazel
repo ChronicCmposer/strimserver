@@ -31,11 +31,11 @@ load("//tools/bazel:c_controller_transition.bzl", "c_controller_transition")
 
 # Static musl build for both target arches (via the c_controller_transition
 # below, which injects the zig musl platforms/toolchains): the repo's
-# -supports_dynamic_linker + linkstatic=True convention (core/controller/c).
+# -supports_dynamic_linker + linkstatic=True convention.
 _MUSL_FEATURES = ["-supports_dynamic_linker"]
 
 # Both target arches build (amd64 target has no constraint, arm64 requires
-# aarch64, any third platform is arm64-only); mirrors core/controller/c.
+# aarch64, any third platform is arm64-only).
 _TARGET_COMPAT = select({
     "//tools/bazel:is_amd64_target": [],
     "//tools/bazel:is_arm64_target": ["@platforms//cpu:aarch64"],

@@ -9,7 +9,7 @@
 # archive holds only bin/ and include/; bin/nvcc.profile expects TOP/nvvm and
 # TOP/lib next to bin/, but nvvm/ lives in @libnvvm_linux_* and lib/ in
 # @cuda_cudart_linux_*, and this package does not build a merged CUDA_HOME.
-# Running these binaries is done out of band by tools/ffmpeg-dist/build.sh,
+# These binaries are consumed by the pinned build configuration,
 # which reads the manifest itself and references no Bazel label. So they are
 # exported as filegroups/raw files, never fed to the C++ toolchain or run from
 # a Bazel target.

@@ -438,6 +438,21 @@
         }
       }
     },
+    "//third_party/shell-userland:shell_userland.bzl%shell_userland": {
+      "general": {
+        "bzlTransitiveDigest": "RpKn1PRwOQstTloHCZFyfpBJzLofrkZ5DCh1IElHxM4=",
+        "usagesDigest": "vwHo7tE14vKUZcCsqCWFyGfgC3WtfsbJTurN0E1KVyA=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "shell_userland": {
+            "repoRuleId": "@@//third_party/shell-userland:shell_userland.bzl%_shell_userland_repo",
+            "attributes": {
+              "pin": "@@//third_party/shell-userland:pin.json"
+            }
+          }
+        }
+      }
+    },
     "//third_party/workspace-tools:workspace-tools-module-extension.bzl%workspace_tools": {
       "general": {
         "bzlTransitiveDigest": "oqpzN1awZXpZLw838WwVreefYyf0G9k5D0naDQBbPss=",

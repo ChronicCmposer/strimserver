@@ -4,7 +4,7 @@ NVIDIA CUDA Toolkit redistributables
 These are prebuilt NVIDIA CUDA Toolkit redistributable components. In this
 repository they are a pinned provenance/audit surface: inert archive contents,
 not a runnable CUDA toolchain or a merged CUDA_HOME. The actual merge into one
-tree is done out of band by tools/ffmpeg-dist/build.sh, which reads the
+tree is done by the pinned build configuration, which reads the
 manifest itself and references no Bazel label.
 
   cuda_nvcc    nvcc, ptxas, nvlink, cudafe++, fatbinary, bin2c

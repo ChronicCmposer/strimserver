@@ -1,5 +1,6 @@
 load("@rules_go//go:def.bzl", "go_binary", "go_test")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("//rules:build_info.bzl", "build_info")
 load("//tools/bazel:musl_tool_transition.bzl", "musl_tool_transition")
 
@@ -16,10 +17,8 @@ exports_files(
         "stackctl-setup.sh",
         "strim-ddns.service.template",
         "strimserver-v2.service.template",
-        "strimserver.service.template",
         "strim-ddns-verify.service.template",
         "strim-ddns.timer",
-        "testutil_fake_gpu.sh",
     ],
     # deploy.sh is consumed by //core:security_hygiene_test; stackctl-setup.sh
     # is a member of the deployment tar assembled by the root package.
@@ -91,48 +90,7 @@ go_test(
     ],
 )
 
-# --- Generated systemd units (Go / C controller variants + Rust v2) ---------
-# The legacy Go/C variants share ONE unit template (strimserver.service.template)
-# with two build-time placeholders:
-#   __IMAGE__     -> the OCI image reference
-#   __CONTAINER__ -> the container name used by the ctr run/kill/delete calls
-#
-# OUTPUT DISAMBIGUATION (IMPORTANT): two expand_template targets in the same
-# package cannot both emit "strimserver.service" (duplicate output file), and
-# that basename also collides with the still-present static source file
-# deploy/aws/strimserver.service (until it is removed). Each target therefore
-# emits a DISTINCT basename:
-#   //deploy/aws:strimserver_unit_go -> strimserver-go.service
-#   //deploy/aws:strimserver_unit_c  -> strimserver-c.service
-# Bundle consumers (the root BUILD.bazel pkg_files) must RENAME the member to
-# "strimserver.service" at packaging time via `renames`.
-#
-# The C unit is a pure text expansion (no C toolchain in the graph), so it is
-# intentionally NOT tagged manual: it builds in the default config and is
-# config-independent.
 load("@bazel_skylib//rules:expand_template.bzl", "expand_template")
-
-expand_template(
-    name = "strimserver_unit_go",
-    template = "strimserver.service.template",
-    out = "strimserver-go.service",
-    substitutions = {
-        "__IMAGE__": "docker.io/library/strimserver-controller-go:latest",
-        "__CONTAINER__": "strimserver-controller-go",
-    },
-    visibility = ["//visibility:public"],
-)
-
-expand_template(
-    name = "strimserver_unit_c",
-    template = "strimserver.service.template",
-    out = "strimserver-c.service",
-    substitutions = {
-        "__IMAGE__": "docker.io/library/strimserver-controller-c:latest",
-        "__CONTAINER__": "strimserver-controller-c",
-    },
-    visibility = ["//visibility:public"],
-)
 
 # The Rust v2 unit uses its own template: one fixed `strimserver:latest` image
 # (imported from strimserver-container.tar), a CDI GPU device instead of the
@@ -171,141 +129,180 @@ expand_template(
     visibility = ["//visibility:public"],
 )
 
-# --- Deploy helper unit tests ------------------------------------------------
-# deploy_helpers_test.sh drives the pure helpers in lib/deploy.sh (passphrase
-# generation/containerd root+state/logs-dir) through a recording fake sudo, so
-# the suite needs no root. `deploy.sh` is a data input for the static
-# intentional-passphrase-print assertion.
-sh_test(
+go_test(
     name = "deploy_helpers_test",
-    srcs = ["deploy_helpers_test.sh"],
+    size = "small",
+    srcs = ["deploy_helpers_test.go"],
     data = [
         "//deploy/aws/lib:deploy.sh",
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
         "containerd-config.toml",
         "deploy.sh",
     ],
+    deps = ["//tools/deploytest"],
+    pure = "on",
 )
 
 # Baked-AMI deploy fast path. These execute deploy/aws/deploy.sh end-to-end
-# against testutil_fake_gpu.sh's deploy sandbox (fake sudo/sysroot + ctr/
-# nvidia-ctk/systemctl), so no root or /mnt/nvme is required:
+# hermetically (no root or /mnt/nvme) through //tools/deploytest and the
+# test-only //third_party/shell-userland:bin; neither is packaged in release
+# bundles:
 #   * deploy_floor_check_test -- below-floor driver fails fast with remediation;
-#     floor met generates the amd64 CDI spec at deploy time; setup-gpu.sh is
-#     never invoked.
+#     floor met generates the amd64/arm64 CDI spec at deploy time, installs and
+#     compares the containerd drop-in; setup-gpu.sh is never invoked.
 #   * deploy_ddns_blocking_test -- the two-milestone blocking contract: M1 is
 #     the last line before the DDNS block, the block contains ONLY the two
 #     bounded unit starts, and M2 is the last output line.
 #   * deploy_budget_test      -- full fast path: no sleep/dnf/setup-gpu,
 #     compare-before-restart containerd, parallel image imports with a barrier.
-sh_test(
+go_test(
     name = "deploy_floor_check_test",
-    srcs = ["deploy_floor_check_test.sh"],
+    size = "small",
+    srcs = ["deploy_floor_check_test.go"],
     data = [
         "//deploy/aws/lib:deploy.sh",
         "//deploy/aws/lib:nvidia.sh",
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
         "containerd-config.toml",
         "containerd-nvme.conf",
         "deploy.sh",
-        "testutil_fake_gpu.sh",
     ],
+    deps = ["//tools/deploytest"],
+    pure = "on",
 )
 
-sh_test(
+go_test(
     name = "deploy_ddns_blocking_test",
-    srcs = ["deploy_ddns_blocking_test.sh"],
-    # The signal/interrupt cases wait on a fake blocking start; keep the test
-    # from tripping the default 60s small-test timeout on slow sandboxes.
     size = "medium",
+    srcs = ["deploy_ddns_blocking_test.go"],
     data = [
         "//deploy/aws/lib:deploy.sh",
         "//deploy/aws/lib:nvidia.sh",
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
         "containerd-config.toml",
+        "containerd-nvme.conf",
         "deploy.sh",
         "imdslib.sh",
         "strim-ddns.service.template",
         "strim-ddns.timer",
         "strim-ddns-verify.service.template",
-        "strimserver.service.template",
-        "testutil_fake_gpu.sh",
+        "strimserver-v2.service.template",
     ],
+    deps = ["//tools/deploytest"],
+    pure = "on",
 )
 
-sh_test(
+go_test(
     name = "deploy_budget_test",
-    srcs = ["deploy_budget_test.sh"],
+    size = "small",
+    srcs = ["deploy_budget_test.go"],
     data = [
         "//deploy/aws/lib:deploy.sh",
         "//deploy/aws/lib:nvidia.sh",
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
         "containerd-config.toml",
         "deploy.sh",
         "strim-ddns.service.template",
         "strim-ddns-verify.service.template",
-        "testutil_fake_gpu.sh",
     ],
+    deps = ["//tools/deploytest"],
+    pure = "on",
 )
 
-# fish_deploy_test.sh sources fish-deploy.sh (FISH_DEPLOY_LIB_ONLY=1) and drives
-# fish_write_system_config through a recording fake sudo. Regression for the
-# umask 077 / 0700-parent bug that truncated config.fish to the prompt body.
-sh_test(
+go_test(
     name = "fish_deploy_test",
-    srcs = ["fish_deploy_test.sh"],
-    data = ["fish-deploy.sh"],
+    size = "small",
+    srcs = ["fish_deploy_test.go"],
+    data = [
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
+        "fish-deploy.sh",
+    ],
+    deps = ["//tools/deploytest"],
+    pure = "on",
 )
 
 # --- NVIDIA driver floor (620.70.06) -----------------------------------------
 # lib/nvidia.sh owns the version compare, detection precedence and the
-# stage-then-swap upgrade. These tests drive it (and setup-gpu.sh) through
-# testutil_fake_gpu.sh, which installs PATH shims for nvidia-smi, dnf, rpm,
-# modinfo, systemctl, rmmod/modprobe/depmod, fuser and a recording fake-sudo.
-sh_test(
+# stage-then-swap upgrade. setup_driver_test, nvidia_version_test and
+# setup_gpu_test drive that matrix through //tools/deploytest.
+go_test(
     name = "nvidia_version_test",
-    srcs = ["nvidia_version_test.sh"],
+    size = "medium",
+    srcs = ["nvidia_version_test.go"],
     data = [
         "//deploy/aws/lib:nvidia.sh",
-        "testutil_fake_gpu.sh",
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
     ],
+    deps = ["//tools/deploytest"],
+    pure = "on",
 )
 
-sh_test(
+go_test(
     name = "setup_driver_test",
-    srcs = ["setup_driver_test.sh"],
+    size = "medium",
+    srcs = ["setup_driver_test.go"],
     data = [
         "//deploy/aws/lib:nvidia.sh",
-        "testutil_fake_gpu.sh",
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
     ],
+    deps = ["//tools/deploytest"],
+    pure = "on",
 )
 
-# setup-gpu.sh is owned by the deploy-wiring lane; this target still runs in the
-# default test set and fails loudly until that script calls
-# nvidia_ensure_driver_floor before the nvidia-smi guard.
-sh_test(
+go_test(
     name = "setup_gpu_test",
-    srcs = ["setup_gpu_test.sh"],
+    size = "medium",
+    srcs = ["setup_gpu_test.go"],
     data = [
+        "//deploy/aws:setup-gpu.sh",
         "//deploy/aws/lib:nvidia.sh",
-        "setup-gpu.sh",
-        "testutil_fake_gpu.sh",
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
     ],
+    deps = ["//tools/deploytest"],
+    pure = "on",
 )
 
-# stackctl_render_env_test.sh sources stackctl-setup.sh (BASH_SOURCE dir) and
-# asserts render_env's merge/overlay behavior: the packaged strimserver.env is the
-# render source, with the SSM-fetched Twitch key overlaid onto its
-# TWITCH_STREAM_KEY= line. Keep this in the `//deploy/aws:all` regression gate or
-# a future render_env break would ship example env values unnoticed.
-sh_test(
+go_test(
     name = "stackctl_render_env_test",
-    srcs = ["stackctl_render_env_test.sh"],
-    data = ["stackctl-setup.sh"],
+    size = "small",
+    srcs = ["stackctl_render_env_test.go"],
+    data = [
+        "//core:strimserver.env",
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
+        "stackctl-setup.sh",
+    ],
+    deps = ["//tools/deploytest"],
+    pure = "on",
 )
 
-# Real-hardware acceptance only (T4/T4G, GSP, NVENC, CDI, containerd). Excluded
-# from wildcards; run directly on a GPU host:
-#   bash deploy/aws/gpu_acceptance_test.sh
-sh_test(
+# Real-hardware acceptance only (T4/T4G, GSP, NVENC/CUVID userspace libraries,
+# CDI, containerd). Excluded from wildcards; run directly on a GPU host:
+#   bazel run //deploy/aws:gpu_acceptance_test
+# Hermetic unit coverage:
+#   bazel test //deploy/aws:gpu_acceptance_unit_test
+rust_binary(
     name = "gpu_acceptance_test",
-    srcs = ["gpu_acceptance_test.sh"],
-    data = ["//deploy/aws/lib:nvidia.sh"],
+    srcs = ["gpu_acceptance_test.rs"],
+    crate_name = "gpu_acceptance_test",
+    edition = "2024",
+    rustc_flags = ["-Cstrip=symbols"],
+    tags = ["manual"],
+)
+
+rust_test(
+    name = "gpu_acceptance_unit_test",
+    size = "small",
+    srcs = ["gpu_acceptance_test.rs"],
+    crate_name = "gpu_acceptance_test",
+    edition = "2024",
     tags = ["manual"],
 )

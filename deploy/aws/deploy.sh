@@ -37,11 +37,10 @@ deploy_run_or_refuse() {
 
 # Create and verify the literal short tag a container looks up.
 # The importer stores a tar's RepoTag in fully-qualified registry form
-# (docker.io/library/...), while the legacy controllers pass the env's short ref
-# straight to GetImage, so every imported image needs its short alias.
+# (docker.io/library/...), so every imported image needs its short alias.
 # `stored_pattern` selects the import's stored ref; when `short_ref` is empty the
-# matched ref's own short form is the target (the controller's go/c variant). A
-# missing stored ref, a failed tag, or an absent verification refuses the deploy.
+# matched ref's own short form is the target. A missing stored ref, a failed
+# tag, or an absent verification refuses the deploy.
 tag_short_image() {
    local label="$1" stored_pattern="$2" short_ref="${3:-}"
    local stored_list_rc=0 stored_list stored_ref
@@ -58,8 +57,7 @@ tag_short_image() {
       deploy_refuse "$label image name probe" 1 1 \
          "ctr -n $CONTAINERD_NAMESPACE images ls -q showed no $label image matching $stored_pattern"$'\n'"stored images:"$'\n'"$stored_list"
    fi
-   # A controller import is go or c; its stored ref already ends in the exact
-   # short name, so derive the alias instead of duplicating the variant choice.
+   # Derive the alias from the stored ref's own short form when none was given.
    if [ -z "$short_ref" ]; then
       short_ref="${stored_ref##*/}"
    fi
@@ -168,23 +166,7 @@ else
    DEPLOY_ARCH="amd64"
 fi
 
-# Which bundle shape is being deployed: v2 ships one strimserver image + a CDI
-# unit; the legacy Go/C bundles ship controller/ffmpeg/mediamtx + their unit.
-# Decided here, before any host mutation, so the config/import/CDI branches
-# below all agree.
-if [ -f "strimserver-container.tar" ]; then
-   V2_BUNDLE=1
-else
-   V2_BUNDLE=0
-fi
-
-# The v2 unit injects the GPU through a CDI device on BOTH architectures, so
-# the CDI generator is required everywhere (D24). The legacy shape only needs
-# it on amd64 (its controller reads the JSON CDI spec); HEAD did not require it
-# on arm64.
-if [ "$V2_BUNDLE" = "1" ] || [ "$DEPLOY_ARCH" = "amd64" ]; then
-   require_host_tool nvidia-ctk
-fi
+require_host_tool nvidia-ctk
 
 # Both milestones (M1/M2) are timed from this single origin: deploy.sh start.
 DEPLOY_START_SECONDS=$SECONDS
@@ -366,39 +348,10 @@ if [ "${#old_logs[@]}" -gt 0 ]; then
    sudo rm -f -- "${old_logs[@]}"
 fi
 
-# --- install the bundled config + tools (idempotent on re-run) ---------------
-# Only install the bundled env when no config is already present: a re-run (or
-# a cutover) must never overwrite an operator-injected config. The legacy Go/C
-# bundles also ship transcode.sh / notify / mediamtx.yaml.template, which HEAD
-# installed under /mnt/nvme; the v2 image consumes none of them, so it leaves
-# any existing copies in place for rollback.
 deploy_run_or_refuse "bundle config directory" mkdir -p "$DEPLOY_ROOT/config"
-if [ "$V2_BUNDLE" = "0" ]; then
-   deploy_run_or_refuse "bundle tools directory" mkdir -p "$DEPLOY_ROOT/bin"
-fi
 if [ ! -f "$DEPLOY_ROOT/config/strimserver.env" ] && [ -f "$DEPLOY_ROOT/strimserver.env" ]; then
    deploy_run_or_refuse "bundle config install" \
       mv "$DEPLOY_ROOT/strimserver.env" "$DEPLOY_ROOT/config/strimserver.env"
-fi
-if [ "$V2_BUNDLE" = "0" ]; then
-   if [ -f "$DEPLOY_ROOT/mediamtx.yaml.template" ] && [ ! -f "$DEPLOY_ROOT/config/mediamtx.yaml.template" ]; then
-      deploy_run_or_refuse "mediamtx config install" \
-         mv "$DEPLOY_ROOT/mediamtx.yaml.template" "$DEPLOY_ROOT/config/mediamtx.yaml.template"
-   fi
-   if [ -f "$DEPLOY_ROOT/transcode.sh" ]; then
-      deploy_run_or_refuse "transcode install" \
-         mv "$DEPLOY_ROOT/transcode.sh" "$DEPLOY_ROOT/bin/transcode.sh"
-   fi
-   if [ -f "$DEPLOY_ROOT/notify" ]; then
-      deploy_run_or_refuse "notify install" \
-         mv "$DEPLOY_ROOT/notify" "$DEPLOY_ROOT/bin/notify"
-   fi
-   if [ -f "$DEPLOY_ROOT/bin/transcode.sh" ]; then
-      deploy_run_or_refuse "transcode mode" chmod +x "$DEPLOY_ROOT/bin/transcode.sh"
-   fi
-   if [ -f "$DEPLOY_ROOT/bin/notify" ]; then
-      deploy_run_or_refuse "notify mode" chmod +x "$DEPLOY_ROOT/bin/notify"
-   fi
 fi
 
 # --- inject Dynamic DNS settings (ENABLE_DDNS / DDNS_HOST / DDNS_DOMAIN) ------
@@ -475,15 +428,8 @@ fi
 # Enforce the env-file mode unconditionally, including the key-absent path.
 deploy_run_or_refuse "operator env file mode" chmod 600 "$ENV_FILE"
 
-# Which controller image is inside controller-container.tar. Every release
-# ships FOUR bundles (Go + C controllers x amd64 + arm64); the bundle the
-# operator selected is recorded here (set CONTROLLER_VARIANT when deploying a
-# C bundle: c-amd64 / c-arm64). Purely informational -- the import step below
-# is variant-agnostic (the image tar keeps the same name in every bundle).
 : "${S3_BUCKET:=<S3_BUCKET>}"
 : "${TARGET_HOSTNAME:=strimserver}"
-: "${CONTROLLER_VARIANT:=go-amd64}"
-printf "controller variant: %s\n" "$CONTROLLER_VARIANT"
 
 # --- preamble step 5: resolve and validate PUBLIC_IP from IMDS ---------------
 if [ ! -f "$DEPLOY_ROOT/imdslib.sh" ]; then
@@ -564,29 +510,20 @@ printf "NVIDIA driver floor satisfied (%s)\n" "$NVIDIA_DRIVER_FLOOR"
 
 ARCH="$DEPLOY_ARCH"
 
-# The v2 unit runs `ctr run --device nvidia.com/gpu=0` on every architecture,
-# so the CDI spec is generated on amd64 AND arm64 (D24). The JSON spec is what
-# the container runtime reads from the bind-mounted /var/run/cdi; keep the
-# /etc/cdi copy for host-side tooling. JSON only -- a stale YAML beside the
-# JSON is a same-directory duplicate conflict for the CDI cache.
-# v2 requests the CDI device on every architecture; the legacy controller only
-# reads the JSON spec on amd64 (HEAD behavior). Generate in exactly those cases.
-if [ "$V2_BUNDLE" = "1" ] || [ "$ARCH" = "amd64" ]; then
-   printf "generating the CDI device spec (%s)...\n" "$ARCH"
-   deploy_run_or_refuse "CDI directory" sudo mkdir -p /var/run/cdi /etc/cdi
-   deploy_run_or_refuse "stale CDI spec cleanup" \
-      sudo rm -f /var/run/cdi/nvidia.yaml /var/run/cdi/nvidia.yml /var/run/cdi/nvidia.json
-   cdi_rc=0
-   cdi_output="$(sudo timeout -k 5 60 nvidia-ctk cdi generate --format=json \
-      --output=/var/run/cdi/nvidia.json 2>&1)" || cdi_rc=$?
-   if [ "$cdi_rc" -ne 0 ]; then
-      deploy_refuse "CDI spec generation" "$cdi_rc" 1 "$cdi_output"
-   fi
-   deploy_run_or_refuse "stale /etc CDI spec cleanup" \
-      sudo rm -f /etc/cdi/nvidia.yaml /etc/cdi/nvidia.yml
-   deploy_run_or_refuse "CDI spec install" \
-      sudo cp /var/run/cdi/nvidia.json /etc/cdi/nvidia.json
+printf "generating the CDI device spec (%s)...\n" "$ARCH"
+deploy_run_or_refuse "CDI directory" sudo mkdir -p /var/run/cdi /etc/cdi
+deploy_run_or_refuse "stale CDI spec cleanup" \
+   sudo rm -f /var/run/cdi/nvidia.yaml /var/run/cdi/nvidia.yml /var/run/cdi/nvidia.json
+cdi_rc=0
+cdi_output="$(sudo timeout -k 5 60 nvidia-ctk cdi generate --format=json \
+   --output=/var/run/cdi/nvidia.json 2>&1)" || cdi_rc=$?
+if [ "$cdi_rc" -ne 0 ]; then
+   deploy_refuse "CDI spec generation" "$cdi_rc" 1 "$cdi_output"
 fi
+deploy_run_or_refuse "stale /etc CDI spec cleanup" \
+   sudo rm -f /etc/cdi/nvidia.yaml /etc/cdi/nvidia.yml
+deploy_run_or_refuse "CDI spec install" \
+   sudo cp /var/run/cdi/nvidia.json /etc/cdi/nvidia.json
 # Persistenced is part of the baked GPU wiring; enabling it is idempotent and
 # keeps the driver initialized between container starts.
 persistenced_rc=0
@@ -643,16 +580,9 @@ printf "containerd configured!\n"
 # post-M1 DDNS block performs no imports. A failure is collected per job with
 # the failing image's rc and captured output; nothing downstream runs on a
 # partial import.
-printf "importing images (%s)...\n" "$CONTROLLER_VARIANT"
+printf "importing images...\n"
 CONTAINERD_NAMESPACE="strimserver"
-# v2 ships a single strimserver image; the v1 bundle still carries the three
-# legacy tars during migration. V2_BUNDLE was decided from the payload up
-# front so the import matches the config/CDI branches above.
-if [ "$V2_BUNDLE" = "1" ]; then
-   import_names=(strimserver)
-else
-   import_names=(controller ffmpeg mediamtx)
-fi
+import_names=(strimserver)
 if [ "$ENABLE_DDNS" = "true" ]; then
    import_names+=(strim-ddns)
 fi
@@ -692,21 +622,13 @@ done
 printf "images imported!\n"
 
 # D50/D59: the transfer importer stores each tar's RepoTag under its
-# fully-qualified registry form, while the units and the legacy controllers look
-# up the raw short string they were configured with. Create and verify the
-# literal short tag for every imported image before installing the units, so
-# both the v2 `strimserver:latest` unit and the legacy ffmpeg/mediamtx stage
-# containers resolve on real containerd.
+# fully-qualified registry form, while the units look up the raw short string
+# they were configured with. Create and verify the literal short tag for every
+# imported image before installing the units.
 for import_name in "${import_names[@]}"; do
    case "$import_name" in
       strimserver)
          tag_short_image strimserver '(^|/)strimserver:latest$' 'strimserver:latest' ;;
-      controller)
-         tag_short_image controller '(^|/)strimserver-controller-(go|c):latest$' ;;
-      ffmpeg)
-         tag_short_image ffmpeg '(^|/)ffmpeg:latest$' 'ffmpeg:latest' ;;
-      mediamtx)
-         tag_short_image mediamtx '(^|/)mediamtx:latest$' 'mediamtx:latest' ;;
       strim-ddns)
          tag_short_image strim-ddns '(^|/)strim-ddns:latest$' 'strim-ddns:latest' ;;
       *)

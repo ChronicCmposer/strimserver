@@ -65,7 +65,7 @@ def _s3_http_file_impl(ctx):
     #    and a root BUILD.bazel declares it. A bare file (no archive suffix,
     #    e.g. an .rpm) is placed directly in the repo root and addressed as
     #    @<repo>//:<downloaded_file_name> via exports_files. This is the
-    #    pattern used by @ffmpeg_dist/@mediamtx_dist and @openssh_dist.
+    #    pattern used by pinned S3 artifacts.
     #
     # 2. build_file_content unset: the artifact is downloaded under file/ and
     #    `@<repo>//file` is a package (no colon), so a BUILD file inside the
@@ -100,7 +100,7 @@ s3_http_file = repository_rule(
         # When set, downloads the artifact to the repo ROOT (output =
         # downloaded_file_name) and writes it as a root BUILD.bazel, enabling
         # root-addressable exports_files targets like
-        # @openssh_dist//:openssh-experimental.rpm. When unset, the artifact
+        # a pinned artifact. When unset, the artifact
         # is placed under file/ and wrapped by a synthesized filegroup "file".
         "build_file_content": attr.string(),
     },

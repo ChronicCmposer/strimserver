@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `bazel run //:publish_strimserver` -- replaces `make publish-strimserver`.
-# Uploads the EIGHT deployment bundles (Go + C + Rust + CLI, amd64 + arm64)
+# Uploads the four deployment bundles (Rust + CLI, amd64 + arm64)
 # with their checksums and the Stream Deck plugin bundles to S3. Does NOT gate on
 # check-no-twitch-key: this is the private, single-tenant S3 build path that
 # intentionally bakes the operator's own key. The tars come from the UNCHECKED
@@ -20,35 +20,19 @@ done
 unset _ss_root
 # ------------------------------------------------------------------------------
 
-go_tar_amd64="$1"
-go_tar_arm64="$2"
-c_tar_amd64="$3"
-c_tar_arm64="$4"
-go_sha256_amd64="$5"
-go_sha256_arm64="$6"
-c_sha256_amd64="$7"
-c_sha256_arm64="$8"
-rust_tar_amd64="$9"
-rust_tar_arm64="${10}"
-rust_sha256_amd64="${11}"
-rust_sha256_arm64="${12}"
-cli_tar_amd64="${13}"
-cli_tar_arm64="${14}"
-cli_sha256_amd64="${15}"
-cli_sha256_arm64="${16}"
-streamdeck="${17}"
-streamdeck_gz="${18}"
+rust_tar_amd64="$1"
+rust_tar_arm64="$2"
+rust_sha256_amd64="$3"
+rust_sha256_arm64="$4"
+cli_tar_amd64="$5"
+cli_tar_arm64="$6"
+cli_sha256_amd64="$7"
+cli_sha256_arm64="$8"
+streamdeck="$9"
+streamdeck_gz="${10}"
 bucket="${S3_BUCKET:?Set S3_BUCKET, e.g. S3_BUCKET=s3://your-bucket-name bazel run //:publish_strimserver}"
 
 require_strimserver_identity || exit 1
-aws_strim s3 cp "$go_tar_amd64" "$bucket/strimserver-deployment-go-amd64.tar"
-aws_strim s3 cp "$go_tar_arm64" "$bucket/strimserver-deployment-go-arm64.tar"
-aws_strim s3 cp "$c_tar_amd64" "$bucket/strimserver-deployment-c-amd64.tar"
-aws_strim s3 cp "$c_tar_arm64" "$bucket/strimserver-deployment-c-arm64.tar"
-aws_strim s3 cp "$go_sha256_amd64" "$bucket/strimserver-deployment-go-amd64.tar.sha256"
-aws_strim s3 cp "$go_sha256_arm64" "$bucket/strimserver-deployment-go-arm64.tar.sha256"
-aws_strim s3 cp "$c_sha256_amd64" "$bucket/strimserver-deployment-c-amd64.tar.sha256"
-aws_strim s3 cp "$c_sha256_arm64" "$bucket/strimserver-deployment-c-arm64.tar.sha256"
 aws_strim s3 cp "$rust_tar_amd64" "$bucket/strimserver-deployment-rust-amd64.tar"
 aws_strim s3 cp "$rust_tar_arm64" "$bucket/strimserver-deployment-rust-arm64.tar"
 aws_strim s3 cp "$rust_sha256_amd64" "$bucket/strimserver-deployment-rust-amd64.tar.sha256"

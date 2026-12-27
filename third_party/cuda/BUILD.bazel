@@ -10,7 +10,7 @@
 # four separate repos: bin/nvcc.profile expects TOP/nvvm and TOP/lib next to
 # bin/, but nvvm/ lives in @libnvvm_linux_* and lib/ in @cuda_cudart_linux_*,
 # so no Bazel target here exposes a single working TOP directory. The actual
-# merge into one tree is done out of band by tools/ffmpeg-dist/build.sh, which
+# merge into one tree is done out of band by the pinned build configuration, which
 # reads the manifest itself and references none of these labels. Nothing here
 # is compiled into or linked against the shipped controller, and no target is
 # added to //third_party:phase3a_gate or //third_party:phase3a_tests.

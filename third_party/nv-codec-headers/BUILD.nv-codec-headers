@@ -7,7 +7,7 @@
 # target only exposes the headers and their include root.
 #
 # Deliberately arch-neutral: no target_compatible_with here. The out-of-band
-# FFmpeg pipeline (tools/ffmpeg-dist/build.sh) consumes these headers on both
+# The `@libav` build consumes these headers on both
 # amd64 and arm64. This is the documented exception to the "everything in
 # third_party is arm64-only" Phase-3a framing.
 

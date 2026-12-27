@@ -25,30 +25,17 @@ authoritative URL and SHA-256 for each package/arch pair.
 
 | Package | Version | Arches | Consumers |
 | --- | --- | --- | --- |
-| `binutils-x86-64-linux-gnu` | `2.44-3` | amd64, arm64 | `//core:amd64_strip_bin` (amd64 variant used by the cross-strip genrule) |
-| `busybox-static` | `1.37.0-6+b9` | amd64, arm64 | `//core:busybox_bin` |
-| `coreutils` | `9.7-3` | amd64, arm64 | `//core:nice_bin` |
-| `dash` | `0.5.12-12` | amd64, arm64 | `//core/controller:dash_as_sh` |
 | `libatomic1` | `14.2.0-19` | amd64, arm64 | `//tools/streamdeck-node:*` (Stream Deck plugin Node/Rollup closure) |
-| `libbinutils` | `2.44-3` | amd64, arm64 | `//core:amd64_strip_libbfd` (amd64 variant) |
-| `libc6` | `2.41-12+deb13u4` | amd64, arm64 | `//core:*_so`, `//core/controller:*`, `//core/controller/c:codegen_*`, `//core/v2:v2_*`, `//tools/streamdeck-node:*` |
-| `libfdk-aac2t64` | `2.0.3-1` | amd64, arm64 | `//core:libfdk_aac_real` |
-| `libgcc-s1` | `14.2.0-19` | amd64, arm64 | `//core:amd64_strip_libgcc_s` (amd64 variant), `//tools/streamdeck-node:*` |
-| `libsframe1` | `2.44-3` | amd64, arm64 | `//core:amd64_strip_libsframe` (amd64 variant) |
+| `libc6` | `2.41-12+deb13u4` | amd64, arm64 | `//core/v2:*`, `//tools/streamdeck-node:*` |
+| `libgcc-s1` | `14.2.0-19` | amd64, arm64 | `//tools/streamdeck-node:*` |
 | `libstdc++6` | `14.2.0-19` | amd64, arm64 | `//tools/streamdeck-node:*` (Stream Deck plugin Node/Rollup closure) |
-| `libzstd1` | `1.5.7+dfsg-1` | amd64, arm64 | `//core:amd64_strip_libzstd` (amd64 variant) |
-| `zlib1g` | `1:1.3.dfsg+really1.3.1-1+b1` | amd64, arm64 | `//core:amd64_strip_libz`, `//core/controller/c:codegen_libz_amd64` (amd64 variant) |
 
-### Packages intentionally dropped from the former apt set
+### Packages not included
 
-- `gettext-base` — no image consumes `envsubst`; the C controller (`envfile.c`)
-  implements template expansion directly. The legacy v1 scratch image that
-  once shipped it no longer accesses the package.
-- `ca-certificates` — the v2 images ship the PEM bundle built from the pinned
-  `third_party/ca-certificates` certdata pin, not the Debian package's files.
-
-Everything else that was directly listed in the former `apt.install` set is
-retained.
+Only the four runtime packages above are pinned. Build-time tools and other
+runtime libraries come from Bazel toolchains, vendored sources, or the v2
+image's own dependencies; the donor set does not include the former legacy
+controller or ffmpeg image packages.
 
 ## Exposed targets
 

@@ -1,165 +1,9 @@
 [
   {
-    "id": "script-pin/qemu",
-    "file": "tools/ffmpeg-dist/publish.sh",
-    "reason": "qemu 8.2.2 is the byte-identity pin for the ffmpeg-dist artifact and is required to build ffmpeg with nvcc and cicc; qemu 9.2.4+ fails to build successfully per prior investigation. The upstream 11.1.1 would be a major jump that breaks the committed buildkit-direct-execve patch series and the guest-CPUID/codegen identity contract. Re-evaluate only when the ffmpeg pin advances.",
-    "until": "2027-12-31"
-  },
-  {
     "id": "npm/typescript",
     "file": "tools/streamdeck-plugin/package.json",
     "reason": "typescript upgrade to 7.x has breaking changes per previous investigation; wait until at least 7.1 before investigating again.",
     "until": "2027-01-31"
-  },
-  {
-    "id": "go/github.com/containerd/typeurl/v2",
-    "file": "core/controller/go.mod",
-    "reason": "typeurl v2.3.0 removes gogo support but is not yet coordinated by a containerd release; containerd/v2 v2.3.5 still pins v2.2.3. Wait for a containerd release that coordinates these satellite modules.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/github.com/containerd/ttrpc",
-    "file": "core/controller/go.mod",
-    "reason": "ttrpc v1.2.9 forces grpc 1.80->1.81.1 and is not yet coordinated by a containerd release; containerd/v2 v2.3.5 still pins v1.2.8. Wait for a containerd release.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/github.com/containerd/containerd/v2",
-    "file": "core/controller/go.mod",
-    "reason": "pinned to LTS v2.3.6 for CVE-2026-53493; v2.4.1 forces grpc \u2265 v1.82.1 (open deadlock regression grpc/grpc-go #9330).",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/github.com/containerd/containerd/api",
-    "file": "core/controller/go.mod",
-    "reason": "arrives with containerd v2.4.1 (blocked by the grpc gate).",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/github.com/containerd/log",
-    "file": "core/controller/go.mod",
-    "reason": "containerd/log is an indirect logging shim pinned by containerd/v2's go.mod requirements; it has no direct call sites in the repo and is resolved via MVS, not independently editable. Wait for a containerd release that coordinates it.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/github.com/Microsoft/hcsshim",
-    "file": "core/controller/go.mod",
-    "reason": "hcsshim is an indirect Windows-container runtime dep pinned by containerd/v2 v2.3.5's go.mod requirements; v0.15.0-rc.4 is not yet coordinated by a containerd release. Resolved via MVS, not independently editable. Wait for a containerd release.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/github.com/felixge/httpsnoop",
-    "file": "core/controller/go.mod",
-    "reason": "httpsnoop is an indirect dep required by the otelhttp instrumentation and grpc's HTTP layer; it is resolved via MVS from those direct deps' go.mod requirements and not independently editable. Wait for grpc/otel coordination.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/github.com/fsnotify/fsnotify",
-    "file": "core/controller/go.mod",
-    "reason": "fsnotify is an indirect dep used by containerd's watch-based event handling; it is pinned by containerd/v2 v2.3.5's go.mod requirements and not independently editable. Wait for a containerd release.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/github.com/moby/sys/sequential",
-    "file": "core/controller/go.mod",
-    "reason": "moby/sys/sequential is a Windows file-sequencing helper pinned by containerd/v2 v2.3.5's go.mod requirements; it is resolved via MVS and not independently editable. Wait for a containerd release.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/github.com/moby/sys/user",
-    "file": "core/controller/go.mod",
-    "reason": "moby/sys/user is a user-namespace helper pinned by containerd/v2 v2.3.5's go.mod requirements; it is resolved via MVS and not independently editable. Wait for a containerd release.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/github.com/moby/sys/userns",
-    "file": "core/controller/go.mod",
-    "reason": "moby/sys/userns is a user-namespace helper pinned by containerd/v2 v2.3.5's go.mod requirements; it is resolved via MVS and not independently editable. Wait for a containerd release.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/github.com/sirupsen/logrus",
-    "file": "core/controller/go.mod",
-    "reason": "logrus is containerd's logging library, pinned by containerd/v2 v2.3.5's go.mod requirements; v1.10.2 is not yet coordinated. Resolved via MVS, not independently editable. Wait for a containerd release.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
-    "file": "core/controller/go.mod",
-    "reason": "otelhttp is part of the otel instrumentation family pinned transitively via grpc's go.mod; the otel modules must move together as one version set. Wait for grpc/otel coordination.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/go.yaml.in/yaml/v2",
-    "file": "core/controller/go.mod",
-    "reason": "yaml/v2 is an indirect dep pinned by containerd/v2 v2.3.5 (cri/plugin config parsing); it is resolved via MVS and not independently editable. Wait for a containerd release.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/golang.org/x/mod",
-    "file": "core/controller/go.mod",
-    "reason": "x/mod is pinned transitively via grpc's and containerd's go.mod requirements (module tooling); it is resolved via MVS and not independently editable. Wait for grpc/containerd coordination.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/golang.org/x/net",
-    "file": "core/controller/go.mod",
-    "reason": "x/net is pinned transitively via grpc's HTTP/2 transport and containerd's go.mod requirements; it is resolved via MVS and not independently editable. Wait for grpc/containerd coordination.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/golang.org/x/sync",
-    "file": "core/controller/go.mod",
-    "reason": "x/sync (errgroup/semaphore) is pinned transitively via grpc's and containerd's go.mod requirements; it is resolved via MVS and not independently editable. Wait for grpc/containerd coordination.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/golang.org/x/sys",
-    "file": "core/controller/go.mod",
-    "reason": "x/sys is pinned transitively via grpc's and containerd's go.mod requirements (platform syscalls); it is resolved via MVS and not independently editable. Wait for grpc/containerd coordination.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/golang.org/x/text",
-    "file": "core/controller/go.mod",
-    "reason": "x/text is pinned transitively via grpc's and containerd's go.mod requirements (unicode tables); it is resolved via MVS and not independently editable. Wait for grpc/containerd coordination.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/google.golang.org/genproto/googleapis/rpc",
-    "file": "core/controller/go.mod",
-    "reason": "genproto/rpc is the generated stub set pinned by grpc's go.mod requirements; it must move with grpc and is not independently editable. Wait for a grpc release.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/google.golang.org/grpc",
-    "file": "core/controller/go.mod",
-    "reason": "v1.82.1+ has an open deadlock regression (#9330); hold until 1.85.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/google.golang.org/protobuf",
-    "file": "core/controller/go.mod",
-    "reason": "protobuf is the message runtime pinned transitively via grpc's go.mod requirements; the current pseudo-version tracks grpc's own pin and is not independently editable. Wait for a grpc release.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/tags.cncf.io/container-device-interface",
-    "file": "core/controller/go.mod",
-    "reason": "CDI is an indirect dep pinned by containerd/v2 v2.3.5's pkg/cdi wrapper (the controller only calls cdi.WithCDIDevices); v1.1.1 is not yet required by the module graph so MVS keeps v1.1.0. Re-evaluate when a containerd release coordinates it.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "go/tags.cncf.io/container-device-interface/specs-go",
-    "file": "core/controller/go.mod",
-    "reason": "specs-go is the CDI spec types module pinned alongside container-device-interface by containerd/v2 v2.3.5's pkg/cdi wrapper; v1.1.1 is not yet required by the module graph so MVS keeps v1.1.0. Re-evaluate when a containerd release coordinates it.",
-    "until": "2027-03-31"
-  },
-  {
-    "id": "bazel-module/gazelle",
-    "file": "MODULE.bazel",
-    "reason": "2.0.0-beta.2 is a pre-release overriding rules_go's tested pin; wait for GA.",
-    "until": "2027-03-31"
   },
   {
     "id": "npm/@types/node",
@@ -228,18 +72,6 @@
     "until": "2027-06-30"
   },
   {
-    "id": "tool-binary/libmicrohttpd",
-    "file": "third_party/libmicrohttpd/pin.json",
-    "reason": "Vendored C library pinned by third_party/libmicrohttpd/pin.json (GNU FTP tarball); no automated upstream resolver is wired for this project. Re-evaluate when a GNU FTP scraper is added.",
-    "until": "2027-06-30"
-  },
-  {
-    "id": "tool-binary/wslay",
-    "file": "third_party/wslay/pin.json",
-    "reason": "Vendored C library pinned by third_party/wslay/pin.json (tatsuhiro-t/wslay, release-N.N.N tags); no automated upstream resolver is wired for this project. Re-evaluate when a wslay resolver is added.",
-    "until": "2027-06-30"
-  },
-  {
     "id": "tool-binary/srt",
     "file": "third_party/libsrt/pin.json",
     "reason": "Vendored C++ library pinned by third_party/libsrt/pin.json (Haivision/srt, vN.N.N tags); no automated upstream resolver is wired for this project. Re-evaluate when an SRT resolver is added.",
@@ -264,63 +96,9 @@
     "until": "2027-06-30"
   },
   {
-    "id": "tool-binary/libprotobuf_dev_arm64",
-    "file": "MODULE.bazel",
-    "reason": "ARM64 protobuf toolchain deb fetched by http_archive from the pinned Debian snapshot; its version is fixed by the snapshot and is not independently resolvable. Re-evaluate when the ARM64 toolchain moves to a versioned upstream.",
-    "until": "2027-06-30"
-  },
-  {
-    "id": "tool-binary/libprotoc_dev_arm64",
-    "file": "MODULE.bazel",
-    "reason": "ARM64 protobuf toolchain deb fetched by http_archive from the pinned Debian snapshot; its version is fixed by the snapshot and is not independently resolvable. Re-evaluate when the ARM64 toolchain moves to a versioned upstream.",
-    "until": "2027-06-30"
-  },
-  {
-    "id": "tool-binary/protobuf_compiler_arm64",
-    "file": "MODULE.bazel",
-    "reason": "ARM64 protobuf compiler deb fetched by http_archive from the pinned Debian snapshot; its version is fixed by the snapshot and is not independently resolvable. Re-evaluate when the ARM64 toolchain moves to a versioned upstream.",
-    "until": "2027-06-30"
-  },
-  {
-    "id": "tool-binary/protoc_linux_aarch64",
-    "file": "MODULE.bazel",
-    "reason": "protoc compiler binary pinned by http_archive; no automated upstream resolver is wired for this project. Re-evaluate when a protobuf-release resolver is added.",
-    "until": "2027-06-30"
-  },
-  {
-    "id": "tool-binary/protoc_linux_x86_64",
-    "file": "MODULE.bazel",
-    "reason": "protoc compiler binary pinned by http_archive; no automated upstream resolver is wired for this project. Re-evaluate when a protobuf-release resolver is added.",
-    "until": "2027-06-30"
-  },
-  {
-    "id": "go/github.com/Microsoft/go-winio",
-    "file": "core/controller/go.mod",
-    "reason": "Windows-only dependency (all containerd usage is //go:build windows); no Linux build or runtime impact. v0.6.4 requires golang.org/x/sys v0.49.0, which is held pending containerd/grpc coordination. Wait for a containerd release that coordinates it.",
-    "until": "2027-06-30"
-  },
-  {
-    "id": "go/github.com/moby/sys/capability",
-    "file": "core/controller/go.mod",
-    "reason": "Pre-1.0 module (v0.4.0 -> v0.5.0 may break API); not imported by containerd v2.3.6 or by this controller's compiled graph, so controller tests cannot validate compatibility, and no containerd release coordinates it. Re-evaluate on a containerd release that ships capability v0.5.x.",
-    "until": "2027-06-30"
-  },
-  {
     "id": "tool-binary/yyjson",
     "file": "MODULE.bazel",
     "reason": "yyjson source archive fetched by MODULE.bazel's http_archive; the same pin is audited through third_party/yyjson/pin.json, and no automated upstream resolver is wired. Re-evaluate when a yyjson resolver is added.",
-    "until": "2027-06-30"
-  },
-  {
-    "id": "tool-binary/libmicrohttpd",
-    "file": "MODULE.bazel",
-    "reason": "libmicrohttpd source archive fetched by MODULE.bazel's http_archive; the same pin is audited through third_party/libmicrohttpd/pin.json, and no automated upstream resolver is wired. Re-evaluate when a GNU FTP scraper is added.",
-    "until": "2027-06-30"
-  },
-  {
-    "id": "tool-binary/wslay",
-    "file": "MODULE.bazel",
-    "reason": "wslay source archive fetched by MODULE.bazel's http_archive; the same pin is audited through third_party/wslay/pin.json, and no automated upstream resolver is wired. Re-evaluate when a wslay resolver is added.",
     "until": "2027-06-30"
   },
   {
@@ -400,18 +178,6 @@
     "file": "third_party/cuda/pin.json",
     "reason": "CUDA redistributable bundle pinned by third_party/cuda/pin.json to the CUDA redistrib manifest (release_label 13.5.0); no automated upstream resolver is wired for the CUDA redistrib components. Re-evaluate when a CUDA redistrib-manifest resolver is added.",
     "until": "2027-06-30"
-  },
-  {
-    "id": "tool-binary/glib",
-    "file": "third_party/glib/pin.json",
-    "reason": "Pinned Debian trixie static GLib closure (libgio-2.0-dev, libpcre2-dev, libsysprof-capture-4-dev) from snapshot 20261104T000000Z; every package URL and SHA-256 is fixed by the snapshot and has no independent upstream to compare.",
-    "until": "2027-06-30"
-  },
-  {
-    "id": "tool-binary/qemu",
-    "file": "third_party/qemu/pin.json",
-    "reason": "Pinned QEMU 11.0.4 source archive and committed buildkit-direct-execve patch/overlay set; 11.1.x has no verified buildkit-direct-execve series, so the pin stays on 11.0.4.",
-    "until": "2027-12-31"
   },
   {
     "id": "toolchain/Rust",

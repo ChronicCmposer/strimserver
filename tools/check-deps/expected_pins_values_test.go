@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -33,14 +32,13 @@ type valuesPin struct {
 const (
 	valuesPinsPath = "testdata/expected-pins.json"
 
-	valuesGoModFile       = "core/controller/go.mod"
-	valuesGoSumFile       = "core/controller/go.sum"
+	valuesGoModFile       = "tools/check-deps/go.mod"
 	valuesModuleFile      = "MODULE.bazel"
 	valuesPackageJSONFile = "tools/streamdeck-plugin/package.json"
 
 	// valuesTrackedTotal is the fixture's tracked_now total; a non-vacuous run
 	// must verify exactly this many rows.
-	valuesTrackedTotal = 112
+	valuesTrackedTotal = 63
 )
 
 // TestExtractionValuesMatchFixture is the GREEN value oracle: it runs the live
@@ -120,20 +118,6 @@ func TestExtractionValuesMatchFixture(t *testing.T) {
 		t.Errorf("verified %d tracked pins, want %d", verified, valuesTrackedTotal)
 	}
 
-	// Independent of tracked_now: the go.sum transitive inventory is judged by
-	// count against the fixture's recorded pair total.
-	goSumDeps, _ := extractorimpl.ExtractGoSum(root)
-	goSumPin, ok := findValuesPin(doc, valuesGoSumFile, "go.sum:transitive-module-pairs")
-	if !ok {
-		t.Fatalf("fixture is missing the %s go.sum:transitive-module-pairs row", valuesGoSumFile)
-	}
-	wantPairs, err := strconv.Atoi(goSumPin.Version)
-	if err != nil {
-		t.Fatalf("fixture go.sum pair total %q is not an integer: %v", goSumPin.Version, err)
-	}
-	if gotPairs := len(goSumDeps); gotPairs != wantPairs {
-		t.Errorf("ExtractGoSum returned %d transitive module pairs, want %d", gotPairs, wantPairs)
-	}
 }
 
 // injectHTTPFiles parses each MODULE.bazel http_file block itself (the shipped

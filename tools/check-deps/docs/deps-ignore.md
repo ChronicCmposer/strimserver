@@ -13,8 +13,7 @@ file lives at the **repository root**. It is read when the tool runs with
 strict consults the ignore set:
 
 ```bash
-make check-deps                                       # applies --ignore
-bazel run //tools/check-deps:check-deps -- --ignore    # equivalent
+bazel run //tools/check-deps:check-deps -- --ignore
 ```
 
 Without `--ignore`, matched pins are not reported as ignored, but the file is
@@ -39,7 +38,7 @@ The file is a JSON array of rule objects:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `id` | yes | The dependency identity, `category/name` (for example `npm/typescript`, `go/github.com/containerd/ttrpc`, `script-pin/CUDA`, `script-pin/qemu`). |
+| `id` | yes | The dependency identity, `category/name` (for example `npm/typescript`, `go/github.com/containerd/ttrpc`, `script-pin/CUDA`, `bazel-module/gazelle`). |
 | `file` | no | Scopes the rule to one repo-relative source file. Omitted or empty matches **any** file. |
 | `reason` | yes | The human justification for holding the pin. An empty or whitespace-only reason is not honored (the rule fails closed). |
 | `until` | no | Expiry as a calendar date `YYYY-MM-DD`. Omitted means the rule never expires. |
@@ -57,10 +56,9 @@ name.
 ### `file`
 
 Because the same logical pin can be declared in more than one file, a rule is
-usually scoped to the file it applies to. For example, the CUDA pin is declared
-in both `tools/ffmpeg-dist/build.sh` and `tools/ffmpeg-dist/publish.sh`, so it
-takes **two** rules — one per file. A rule with no `file` matches that
-dependency in every file.
+usually scoped to the file it applies to. For example, a script pin declared in
+both a build script and a publish script takes **two** rules — one per file. A
+rule with no `file` matches that dependency in every file.
 
 ### `reason`
 

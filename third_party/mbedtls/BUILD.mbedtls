@@ -14,7 +14,7 @@
 # Compiled statically against musl by the zig toolchain under
 # //tools/bazel:c_controller_transition: features = ["-supports_dynamic_linker"]
 # + linkstatic = True are the repo's musl-static cc_library convention
-# (core/controller/c).
+# for strim-ddns and the v2 image.
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 

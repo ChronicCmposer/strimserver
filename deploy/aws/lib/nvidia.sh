@@ -2,7 +2,7 @@
 # lib/nvidia.sh -- the NVIDIA driver-floor contract for the strimserver host.
 #
 # Sourced by deploy/aws/setup-gpu.sh (and exercised directly by
-# deploy/aws/setup_driver_test.sh). It answers three questions:
+# deploy/aws/setup_driver_test.go). It answers three questions:
 #
 #   1. what driver is installed?  (proc -> modinfo -> rpm -> nvidia-smi)
 #   2. is it at least the floor? (numeric component compare)

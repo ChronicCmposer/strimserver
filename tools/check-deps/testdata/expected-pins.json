@@ -7,256 +7,909 @@
   "kind_definition": "kind=version when `version` holds a version/tag/commit/date/AMI-id/epoch; kind=integrity when `version` holds a sha256/sha digest",
   "tracked_now_definition": "tracked_now=true when the CURRENT (committed-baseline) check-deps pipeline already surfaces this (source,file,name) pin: the extractorimpl extractors plus the native go list -u / pnpm outdated batch resolver registered in main.go. false = a new extractor (this wave: custom-rule parsing, extra script pins, .env, manifest, CI with: inputs, lockfile-transitive inventory, third_party pin.json) must surface it.",
   "by_source": {
-    "MODULE.bazel:http_archive": 35,
+    "MODULE.bazel:http_archive": 15,
     "MODULE.bazel:http_file": 4,
-    "MODULE.bazel:bazel_dep": 14,
+    "MODULE.bazel:bazel_dep": 13,
     "MODULE.bazel:single_version_override": 3,
     "MODULE.bazel:oci.pull": 1,
-    "MODULE.bazel:tarball_strip_symlinks": 2,
-    "MODULE.bazel:deb_extract": 6,
     "MODULE.bazel:amd64_sysroot": 6,
-    "MODULE.bazel:s3_http_archive": 4,
-    "MODULE.bazel:s3_http_file": 6,
-    "tools/qemu/build-qemu.sh": 7,
-    "tools/openssh/build.sh": 5,
-    "tools/openssh/publish.sh": 4,
-    "tools/ffmpeg-dist/build.sh": 7,
-    "tools/ffmpeg-dist/publish.sh": 8,
-    "scripts/upload-artifact.sh": 1,
+    "MODULE.bazel:s3_http_file": 2,
     "deploy/aws/fish-deploy.sh": 2,
     "deploy/aws/.env.example": 1,
     "third_party/cuda/manifest.json": 16,
-    "third_party/pin.json": 31,
-    ".env": 14,
+    "third_party/pin.json": 19,
+    ".env": 9,
     "streamdeck manifest": 4,
     "package.json": 10,
-    "CI with inputs": 6,
-    "CI uses": 8,
-    "toolchain": 3,
-    "core/controller/go.mod require": 8,
-    "lockfile transitive inventory": 4
+    "toolchain": 2,
+    "lockfile transitive inventory": 3
   },
-  "totals": {"total": 220, "tracked_now": 112, "to_add": 108, "sources": 28},
+  "totals": {
+    "total": 110,
+    "tracked_now": 63,
+    "to_add": 47,
+    "sources": 16
+  },
   "entries": [
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "golangci_lint_linux_amd64", "version": "2.16.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "golangci_lint_linux_amd64:sha256", "version": "9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "golangci_lint_linux_arm64", "version": "2.16.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "golangci_lint_linux_arm64:sha256", "version": "528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "protobuf_c", "version": "1.5.2", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "protobuf_c:sha256", "version": "e2c86271873a79c92b58fef7ebf8de1aa0df4738347a8bd5d4e65a80a16d0d24", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "protoc_linux_aarch64", "version": "36.2", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "protoc_linux_aarch64:sha256", "version": "8b8f18bd2b30346efbc698dd5a73dd7c805f3ef8380f6dfc95c768f3f1852f6a", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "protoc_linux_x86_64", "version": "36.2", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "protoc_linux_x86_64:sha256", "version": "121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "containerd_api", "version": "1.12.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "containerd_api:sha256", "version": "6978892e8ab09b36f5c09311f856ae07411cd9efd76a5213d125a733f08753fa", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "curl", "version": "8.24.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "curl:sha256", "version": "879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "mbedtls", "version": "3.6.7", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "mbedtls:sha256", "version": "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "cares", "version": "1.34.9", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "cares:sha256", "version": "9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "mediamtx_dist", "version": "1.21.4", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "mediamtx_dist:sha256", "version": "be0c05d9c8af8338116977e7f1c3fcb409fbf882075e5ab075cf8baad76a59d2", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "mediamtx_dist_arm64", "version": "1.21.4", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "mediamtx_dist_arm64:sha256", "version": "47784081da54c0608ea4dc359f5cfb19880209434769c532b3ed3a67ea99c29d", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "yyjson", "version": "0.13.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "yyjson:sha256", "version": "34e0f62a2bc11ab20d601e8ca1cc2b2079503aa45119a19133d89d19b94a0fae", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "libmicrohttpd", "version": "1.0.10", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "libmicrohttpd:sha256", "version": "04bfe8ef75db7d629a33de767599765cecadc56274a39822d5d081030d577685", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "wslay", "version": "1.1.1", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "wslay:sha256", "version": "90ce68c6dfd614722d44fbb14563a3f6dacc68b548b20ae382ac4f4952c55268", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "libsrt", "version": "1.5.7", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "libsrt:sha256", "version": "017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "libfdk_aac", "version": "3.0.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "libfdk_aac:sha256", "version": "8538ea8f0f9915e460c106a13e1866a9e13c7ee48c1b67d0b2cf7b4e8159bd1a", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "libav", "version": "519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "nv_codec_headers", "version": "13.1.15", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_archive", "file": "MODULE.bazel", "name": "nv_codec_headers:sha256", "version": "2255bc74d038b95aa4be30f5f66322c2176acbdb90ada1851db6993536fbeaf7", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_file", "file": "MODULE.bazel", "name": "iperf3_apk", "version": "3.19.1-r1", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_file", "file": "MODULE.bazel", "name": "iperf3_apk:sha256", "version": "c8fa78ac30761d2dc47d5db7b9056a3b5cfdd565af173a4be1e4449a6b7fd664", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:http_file", "file": "MODULE.bazel", "name": "iperf3_apk_arm64", "version": "3.19.1-r1", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:http_file", "file": "MODULE.bazel", "name": "iperf3_apk_arm64:sha256", "version": "da2a7b7eaaa0fc1427897999578cef7deb9b283fe220ac0ae38f80e1fc584199", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "platforms", "version": "1.1.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "bazel_skylib", "version": "1.9.2", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_shell", "version": "0.10.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_cc", "version": "0.2.31", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "hermetic_cc_toolchain", "version": "4.3.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_go", "version": "0.66.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "gazelle", "version": "0.54.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "aspect_bazel_lib", "version": "2.22.5", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_oci", "version": "2.3.5", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_pkg", "version": "1.4.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "aspect_rules_js", "version": "3.6.1", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "aspect_rules_ts", "version": "3.10.1", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "rules_nodejs", "version": "6.7.7", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:bazel_dep", "file": "MODULE.bazel", "name": "stackctl", "version": "0.4.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:single_version_override", "file": "MODULE.bazel", "name": "aspect_bazel_lib", "version": "2.22.5", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:single_version_override", "file": "MODULE.bazel", "name": "bazel_lib", "version": "3.9.0", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:single_version_override", "file": "MODULE.bazel", "name": "rules_cc", "version": "0.2.31", "kind": "version", "tracked_now": true},
-    {"source": "MODULE.bazel:oci.pull", "file": "MODULE.bazel", "name": "alpine", "version": "sha256:25109184c71bdad752c8312a8623239686a9a2071e8825f20acb8f2198c3f659", "kind": "integrity", "tracked_now": true},
-    {"source": "MODULE.bazel:tarball_strip_symlinks", "file": "MODULE.bazel", "name": "libwebsockets", "version": "5.1.0", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:tarball_strip_symlinks", "file": "MODULE.bazel", "name": "libwebsockets:sha256", "version": "22d44a6440c424388e8a52aaf433cb519c631802d8f146e53eb346520c07376d", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "libprotobuf_dev_arm64", "version": "3.21.12-11+deb13u1", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "libprotobuf_dev_arm64:sha256", "version": "26e311a867ef831d2378a33e772b1f21924261eedcefe08f7ce852c6176c2836", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "libprotoc_dev_arm64", "version": "3.21.12-11+deb13u1", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "libprotoc_dev_arm64:sha256", "version": "405ec6e7b5dd99b73a84f4671af03b0b0d94b4a372c36a49c0f94457f40b36a9", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "protobuf_compiler_arm64", "version": "3.21.12-11+deb13u1", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:deb_extract", "file": "MODULE.bazel", "name": "protobuf_compiler_arm64:sha256", "version": "a873f75cbdf8054a23687e7c9b39ca1a93545edd22a581f4caa560756678f658", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:libc6", "version": "2.41-11cross1", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:libc6:sha256", "version": "54ef8425cbc7c45888981e6ef23529df4d056688a6c71a415fcc95a404522b9f", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:libgcc", "version": "14.2.0-19cross1", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:libgcc:sha256", "version": "c6642e5d83ad232573c2a45efb5b407b06eb61af2220eb1c922d0380dd446286", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:linux_libc", "version": "6.12.38-1cross1", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:amd64_sysroot", "file": "MODULE.bazel", "name": "amd64_sysroot:linux_libc:sha256", "version": "da463ddd3ee96b37c33f16da99c47b03b4e514888d3d853e73253ee73bd0d7d8", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:s3_http_archive", "file": "MODULE.bazel", "name": "ffmpeg_dist", "version": "8.1", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:s3_http_archive", "file": "MODULE.bazel", "name": "ffmpeg_dist:sha256", "version": "3531de59f1964dd849780d3d247993a1f2028e950873b47ccc05df154eda7e21", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:s3_http_archive", "file": "MODULE.bazel", "name": "ffmpeg_dist_arm64", "version": "8.1", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:s3_http_archive", "file": "MODULE.bazel", "name": "ffmpeg_dist_arm64:sha256", "version": "0884a4c8958677bd423f902b4617adc00d82c0bb2cbbede877583b9f245e1cc7", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "offline_segment_dist", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "offline_segment_dist:sha256", "version": "05ff15e41a61e9478b005135699a130e21a7efab21b6a1bcae1aa30bd3182f7d", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "openssh_dist", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "openssh_dist:sha256", "version": "74d02eeb7e4eb60c5218fcd7e6c62da5470a6a01264534ea51277ec4eee8946d", "kind": "integrity", "tracked_now": false},
-    {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "openssh_dist_arm64", "version": "", "kind": "version", "tracked_now": false},
-    {"source": "MODULE.bazel:s3_http_file", "file": "MODULE.bazel", "name": "openssh_dist_arm64:sha256", "version": "c306f6388f3f5fbd37bca9421c9c89b08d6201da980a778f4589618779311f34", "kind": "integrity", "tracked_now": false},
-    {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "distlib", "version": "0.4.5", "kind": "version", "tracked_now": true},
-    {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "distlib-0.4.5-py2.py3-none-any.whl:sha256", "version": "5ecb9de421959c555a9c322614685c4584c5875030047663ae54042ffca80a61", "kind": "integrity", "tracked_now": false},
-    {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "qemu", "version": "8.2.2", "kind": "version", "tracked_now": false},
-    {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "qemu-8.2.2.tar.xz:sha256", "version": "847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3", "kind": "integrity", "tracked_now": false},
-    {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "qemu-9.2.4.tar.xz:sha256", "version": "f3cc1c4eabfdb288218ac3e33763dbe9e276d8bc890b867a2335d58de2ddd39a", "kind": "integrity", "tracked_now": false},
-    {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "qemu-11.0.2.tar.xz:sha256", "version": "3745f6ea88e2e87fe0dc838b2b1d4e0a770bf48e01a1d5a186842a1fff76ccf5", "kind": "integrity", "tracked_now": false},
-    {"source": "tools/qemu/build-qemu.sh", "file": "tools/qemu/build-qemu.sh", "name": "qemu-11.0.4.tar.xz:sha256", "version": "b099a10abe4a98ac1a53a4f52cb2367651ad9fcd1c0531beb14921f1524ca9ae", "kind": "integrity", "tracked_now": false},
-    {"source": "tools/openssh/build.sh", "file": "tools/openssh/build.sh", "name": "openssh-portable", "version": "10.6p2", "kind": "version", "tracked_now": true},
-    {"source": "tools/openssh/build.sh", "file": "tools/openssh/build.sh", "name": "OPENSSH_TAG", "version": "V_10_6_P2", "kind": "version", "tracked_now": false},
-    {"source": "tools/openssh/build.sh", "file": "tools/openssh/build.sh", "name": "GNU m4", "version": "1.4.21", "kind": "version", "tracked_now": true},
-    {"source": "tools/openssh/build.sh", "file": "tools/openssh/build.sh", "name": "m4-1.4.21.tar.gz:sha256", "version": "38ae59f7a30bf9c108193cc5c25fbb06014f21e230c7ede2eff614f7b7c37ed8", "kind": "integrity", "tracked_now": false},
-    {"source": "tools/openssh/build.sh", "file": "tools/openssh/build.sh", "name": "SOURCE_DATE_EPOCH", "version": "1786924800", "kind": "version", "tracked_now": false},
-    {"source": "tools/openssh/publish.sh", "file": "tools/openssh/publish.sh", "name": "openssh-portable", "version": "10.6p2", "kind": "version", "tracked_now": true},
-    {"source": "tools/openssh/publish.sh", "file": "tools/openssh/publish.sh", "name": "OPENSSH_TAG", "version": "V_10_6_P2", "kind": "version", "tracked_now": false},
-    {"source": "tools/openssh/publish.sh", "file": "tools/openssh/publish.sh", "name": "amazonlinux", "version": "2023.12.20260817.0", "kind": "version", "tracked_now": true},
-    {"source": "tools/openssh/publish.sh", "file": "tools/openssh/publish.sh", "name": "qemu", "version": "9.2.4", "kind": "version", "tracked_now": true},
-    {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "ffmpeg", "version": "8.1", "kind": "version", "tracked_now": true},
-    {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "FFMPEG_COMMIT", "version": "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8", "kind": "version", "tracked_now": false},
-    {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "nv-codec-headers", "version": "n13.1.15.0", "kind": "version", "tracked_now": true},
-    {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "NV_CODEC_HEADERS_COMMIT", "version": "0a6fba9a2820628b8103464f4c8753ee05838baa", "kind": "version", "tracked_now": false},
-    {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "CUDA", "version": "13.5.0", "kind": "version", "tracked_now": true},
-    {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "debian", "version": "20261104T000000Z", "kind": "version", "tracked_now": true},
-    {"source": "tools/ffmpeg-dist/build.sh", "file": "tools/ffmpeg-dist/build.sh", "name": "GENCODE", "version": "arch=compute_75,code=sm_75", "kind": "version", "tracked_now": false},
-    {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "ffmpeg", "version": "8.1", "kind": "version", "tracked_now": true},
-    {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "FFMPEG_COMMIT", "version": "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8", "kind": "version", "tracked_now": false},
-    {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "nv-codec-headers", "version": "n13.1.15.0", "kind": "version", "tracked_now": true},
-    {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "NV_CODEC_HEADERS_COMMIT", "version": "0a6fba9a2820628b8103464f4c8753ee05838baa", "kind": "version", "tracked_now": false},
-    {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "CUDA", "version": "13.5.0", "kind": "version", "tracked_now": true},
-    {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "debian", "version": "20261104T000000Z", "kind": "version", "tracked_now": true},
-    {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "GENCODE", "version": "arch=compute_75,code=sm_75", "kind": "version", "tracked_now": false},
-    {"source": "tools/ffmpeg-dist/publish.sh", "file": "tools/ffmpeg-dist/publish.sh", "name": "qemu", "version": "8.2.2", "kind": "version", "tracked_now": true},
-    {"source": "scripts/upload-artifact.sh", "file": "scripts/upload-artifact.sh", "name": "EXPECTED_SHA256", "version": "3531de59f1964dd849780d3d247993a1f2028e950873b47ccc05df154eda7e21", "kind": "integrity", "tracked_now": false},
-    {"source": "deploy/aws/fish-deploy.sh", "file": "deploy/aws/fish-deploy.sh", "name": "fish", "version": "4.10.0", "kind": "version", "tracked_now": false},
-    {"source": "deploy/aws/fish-deploy.sh", "file": "deploy/aws/fish-deploy.sh", "name": "fish-4.10.0-linux-x86_64.tar.xz:sha256", "version": "94536e26ee0edfc849ca6fa51dd43250365d3f26f17340a1d54af1749c8ffae6", "kind": "integrity", "tracked_now": false},
-    {"source": "deploy/aws/.env.example", "file": "deploy/aws/.env.example", "name": "dlami", "version": "ami-0eb917ce8b21a5a71", "kind": "version", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_nvcc_linux_x86_64", "version": "13.5.37", "kind": "version", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_nvcc_linux_x86_64:sha256", "version": "ac41262734f3c62cd75a502081cfae093b03b846d7f9274d8b1eb41f83209b96", "kind": "integrity", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_nvcc_linux_sbsa", "version": "13.5.37", "kind": "version", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_nvcc_linux_sbsa:sha256", "version": "0c6756fdda5a4c5159dc5181788bd68c9d261e71d6f299ebb241185e113254a3", "kind": "integrity", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_cudart_linux_x86_64", "version": "13.5.37", "kind": "version", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_cudart_linux_x86_64:sha256", "version": "26ca1b8963ce1b73e0e77113c711730545cacaaee7233c0526477d96d4c621fe", "kind": "integrity", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_cudart_linux_sbsa", "version": "13.5.37", "kind": "version", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_cudart_linux_sbsa:sha256", "version": "9da80d6aa87f5bc46971c1343024f30a850aca9aac03da95219880aaf854154f", "kind": "integrity", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_crt_linux_x86_64", "version": "13.5.37", "kind": "version", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_crt_linux_x86_64:sha256", "version": "0df5c0ca27392152f370751c82b27ff1ab67661e4810cfc7248e2e03479c9ae0", "kind": "integrity", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_crt_linux_sbsa", "version": "13.5.37", "kind": "version", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "cuda_crt_linux_sbsa:sha256", "version": "65d373eead42f1544363027c9ee3e6e6eb223c27743749e84ce1e9595bc71b33", "kind": "integrity", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "libnvvm_linux_x86_64", "version": "13.5.37", "kind": "version", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "libnvvm_linux_x86_64:sha256", "version": "8dd4866e387f0ce2259e8dcc91bebdbb59f84c6d4505b3bba46ae91b9a11dd16", "kind": "integrity", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "libnvvm_linux_sbsa", "version": "13.5.37", "kind": "version", "tracked_now": true},
-    {"source": "third_party/cuda/manifest.json", "file": "third_party/cuda/manifest.json", "name": "libnvvm_linux_sbsa:sha256", "version": "6c79308860d5eb47c6dd3693652a4d7cd430050438d31d5f036aa0b19583f2ea", "kind": "integrity", "tracked_now": true},
-    {"source": "third_party/pin.json", "file": "third_party/libmicrohttpd/pin.json", "name": "libmicrohttpd", "version": "1.0.10", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/libmicrohttpd/pin.json", "name": "libmicrohttpd:sha256", "version": "04bfe8ef75db7d629a33de767599765cecadc56274a39822d5d081030d577685", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/wslay/pin.json", "name": "wslay", "version": "1.1.1", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/wslay/pin.json", "name": "wslay:sha256", "version": "90ce68c6dfd614722d44fbb14563a3f6dacc68b548b20ae382ac4f4952c55268", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/yyjson/pin.json", "name": "yyjson", "version": "0.13.0", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/yyjson/pin.json", "name": "yyjson:sha256", "version": "34e0f62a2bc11ab20d601e8ca1cc2b2079503aa45119a19133d89d19b94a0fae", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/cares/pin.json", "name": "c-ares", "version": "1.34.9", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/cares/pin.json", "name": "c-ares:sha256", "version": "c222b6d681096f9444d2c4863d2c1174019e27cacca0a4a5c114d36dd7d7bf78", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/containerd-api/pin.json", "name": "containerd-api", "version": "1.12.0", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/containerd-api/pin.json", "name": "containerd-api:sha256", "version": "6978892e8ab09b36f5c09311f856ae07411cd9efd76a5213d125a733f08753fa", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/curl/pin.json", "name": "curl", "version": "8.24.0", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/curl/pin.json", "name": "curl:sha256", "version": "879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/libwebsockets/pin.json", "name": "libwebsockets", "version": "5.1.0", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/libwebsockets/pin.json", "name": "libwebsockets:sha256", "version": "22d44a6440c424388e8a52aaf433cb519c631802d8f146e53eb346520c07376d", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/mbedtls/pin.json", "name": "mbedtls", "version": "3.6.7", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/mbedtls/pin.json", "name": "mbedtls:sha256", "version": "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/protobuf-c/pin.json", "name": "protobuf-c", "version": "1.5.2", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/protobuf-c/pin.json", "name": "protobuf-c:sha256", "version": "e2c86271873a79c92b58fef7ebf8de1aa0df4738347a8bd5d4e65a80a16d0d24", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/libsrt/pin.json", "name": "srt", "version": "1.5.7", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/libsrt/pin.json", "name": "srt:sha256", "version": "017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/libfdk_aac/pin.json", "name": "fdk-aac", "version": "3.0.0", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/libfdk_aac/pin.json", "name": "fdk-aac:sha256", "version": "8538ea8f0f9915e460c106a13e1866a9e13c7ee48c1b67d0b2cf7b4e8159bd1a", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/nv-codec-headers/pin.json", "name": "nv-codec-headers", "version": "n13.1.15.0", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/nv-codec-headers/pin.json", "name": "nv-codec-headers:sha256", "version": "2255bc74d038b95aa4be30f5f66322c2176acbdb90ada1851db6993536fbeaf7", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/cuda/pin.json", "name": "cuda", "version": "13.5.0", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/cuda/pin.json", "name": "cuda:sha256", "version": "401529e951b845788177f999c0756c520c4d0db1cd4cd05c0a295e331884b596", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/libav/pin.json", "name": "FFmpeg", "version": "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/libav/pin.json", "name": "FFmpeg:sha256", "version": "519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477", "kind": "integrity", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/debian/pin.json", "name": "debian-donors", "version": "20261104T000000Z", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/qemu/pin.json", "name": "qemu", "version": "11.0.4", "kind": "version", "tracked_now": false},
-    {"source": "third_party/pin.json", "file": "third_party/qemu/pin.json", "name": "qemu:sha256", "version": "b099a10abe4a98ac1a53a4f52cb2367651ad9fcd1c0531beb14921f1524ca9ae", "kind": "integrity", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "PROJECT_GO_VERSION_TAG", "version": "go1.27.5", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "S3_BUCKET_NAME", "version": "strimserver.cvbn.cc", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "DEPLOYMENT_SRC", "version": "s3://strimserver.cvbn.cc/${STRIMSERVER_C_X86_64_DEPLOYMENT_FILE_NAME}", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "STRIMSERVER_GO_X86_64_DEPLOYMENT_FILE_NAME", "version": "strimserver-deployment-go-amd64.tar", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "STRIMSERVER_GO_ARM64_DEPLOYMENT_FILE_NAME", "version": "strimserver-deployment-go-arm64.tar", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "STRIMSERVER_C_X86_64_DEPLOYMENT_FILE_NAME", "version": "strimserver-deployment-c-amd64.tar", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "STRIMSERVER_C_ARM64_DEPLOYMENT_FILE_NAME", "version": "strimserver-deployment-c-arm64.tar", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "IPERF3_DEPLOYMENT_FILE_NAME", "version": "iperf3-deployment.tar", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "VPC_ID", "version": "vpc-0ac0b7b5d05c5d55c", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "OPERATOR_CIDR", "version": "104.218.148.0/24", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "INSTANCE_TYPE", "version": "g4dn.xlarge", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "CFN_STACK_NAME", "version": "strimserver", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "KEY_NAME", "version": "sd-experiment-key", "kind": "version", "tracked_now": false},
-    {"source": ".env", "file": ".env", "name": "ENABLE_DDNS", "version": "true", "kind": "version", "tracked_now": false},
-    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "SDKVersion", "version": "2", "kind": "version", "tracked_now": false},
-    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "Software.MinimumVersion", "version": "6.6", "kind": "version", "tracked_now": false},
-    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "Nodejs.Version", "version": "24", "kind": "version", "tracked_now": false},
-    {"source": "streamdeck manifest", "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template", "name": "OS.mac.MinimumVersion", "version": "13", "kind": "version", "tracked_now": false},
-    {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "packageManager", "version": "pnpm@12.31.0", "kind": "version", "tracked_now": true},
-    {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "engines.node", "version": ">=26", "kind": "version", "tracked_now": false},
-    {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "dependencies:@elgato/streamdeck", "version": "^2", "kind": "version", "tracked_now": true},
-    {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "devDependencies:@rollup/plugin-commonjs", "version": "29.0.3", "kind": "version", "tracked_now": true},
-    {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "devDependencies:@rollup/plugin-node-resolve", "version": "^16", "kind": "version", "tracked_now": true},
-    {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "devDependencies:@rollup/plugin-typescript", "version": "^12", "kind": "version", "tracked_now": true},
-    {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "devDependencies:@types/node", "version": "26.6.6", "kind": "version", "tracked_now": true},
-    {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "devDependencies:rollup", "version": "4.64.5", "kind": "version", "tracked_now": true},
-    {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "devDependencies:tslib", "version": "^2", "kind": "version", "tracked_now": true},
-    {"source": "package.json", "file": "tools/streamdeck-plugin/package.json", "name": "devDependencies:typescript", "version": "6.0.3", "kind": "version", "tracked_now": true},
-    {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/setup-go:go-version", "version": "1.27.5", "kind": "version", "tracked_now": false},
-    {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/setup-node:node-version-file", "version": "tools/streamdeck-plugin/.nvmrc", "kind": "version", "tracked_now": false},
-    {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/setup-node:cache", "version": "pnpm", "kind": "version", "tracked_now": false},
-    {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/setup-node:cache-dependency-path", "version": "tools/streamdeck-plugin/pnpm-lock.yaml", "kind": "version", "tracked_now": false},
-    {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/upload-artifact:name", "version": "deps-check", "kind": "version", "tracked_now": false},
-    {"source": "CI with inputs", "file": ".github/workflows/deps-check.yml", "name": "actions/upload-artifact:if-no-files-found", "version": "error", "kind": "version", "tracked_now": false},
-    {"source": "CI uses", "file": ".github/workflows/controller-ci.yml", "name": "actions/checkout", "version": "v7.0.1", "kind": "version", "tracked_now": true},
-    {"source": "CI uses", "file": ".github/workflows/no-infra-identifiers.yml", "name": "actions/checkout", "version": "v7.0.1", "kind": "version", "tracked_now": true},
-    {"source": "CI uses", "file": ".github/workflows/ffmpeg-reproducibility.yml", "name": "actions/checkout", "version": "v7.0.1", "kind": "version", "tracked_now": true},
-    {"source": "CI uses", "file": ".github/workflows/deps-check.yml", "name": "actions/checkout", "version": "v7.0.1", "kind": "version", "tracked_now": true},
-    {"source": "CI uses", "file": ".github/workflows/deps-check.yml", "name": "actions/setup-go", "version": "v7.0.0", "kind": "version", "tracked_now": true},
-    {"source": "CI uses", "file": ".github/workflows/deps-check.yml", "name": "actions/setup-node", "version": "v7.0.0", "kind": "version", "tracked_now": true},
-    {"source": "CI uses", "file": ".github/workflows/deps-check.yml", "name": "bazelbuild/setup-bazelisk", "version": "v3", "kind": "version", "tracked_now": true},
-    {"source": "CI uses", "file": ".github/workflows/controller-ci.yml", "name": "bazelbuild/setup-bazelisk", "version": "v3", "kind": "version", "tracked_now": true},
-    {"source": "toolchain", "file": ".bazelversion", "name": "Bazel", "version": "9.4.0", "kind": "version", "tracked_now": true},
-    {"source": "toolchain", "file": "tools/streamdeck-plugin/.nvmrc", "name": "Node", "version": "26.15.1", "kind": "version", "tracked_now": true},
-    {"source": "toolchain", "file": "core/controller/go.mod", "name": "Go", "version": "1.27.5", "kind": "version", "tracked_now": true},
-    {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/coder/websocket", "version": "v1.8.15", "kind": "version", "tracked_now": true},
-    {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/containerd/containerd/api", "version": "v1.11.1", "kind": "version", "tracked_now": true},
-    {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/containerd/containerd/v2", "version": "v2.3.6", "kind": "version", "tracked_now": true},
-    {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/containerd/errdefs", "version": "v1.0.0", "kind": "version", "tracked_now": true},
-    {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/containerd/typeurl/v2", "version": "v2.2.3", "kind": "version", "tracked_now": true},
-    {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/opencontainers/image-spec", "version": "v1.1.1", "kind": "version", "tracked_now": true},
-    {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "github.com/opencontainers/runtime-spec", "version": "v1.3.0", "kind": "version", "tracked_now": true},
-    {"source": "core/controller/go.mod require", "file": "core/controller/go.mod", "name": "google.golang.org/protobuf", "version": "v1.36.12-0.20260120151049-f2248ac996af", "kind": "version", "tracked_now": true},
-    {"source": "lockfile transitive inventory", "file": "core/controller/go.sum", "name": "go.sum:transitive-module-pairs", "version": "128", "kind": "version", "tracked_now": false},
-    {"source": "lockfile transitive inventory", "file": "tools/streamdeck-plugin/pnpm-lock.yaml", "name": "pnpm-lock:transitive-packages", "version": "53", "kind": "version", "tracked_now": false},
-    {"source": "lockfile transitive inventory", "file": "MODULE.bazel.lock", "name": "MODULE.bazel.lock:bcr-registry-modules", "version": "49", "kind": "version", "tracked_now": false},
-    {"source": "lockfile transitive inventory", "file": "MODULE.bazel.lock", "name": "MODULE.bazel.lock:bcr-registry-file-hashes", "version": "281", "kind": "version", "tracked_now": false}
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "curl",
+      "version": "8.24.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "curl:sha256",
+      "version": "879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "mbedtls",
+      "version": "3.6.7",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "mbedtls:sha256",
+      "version": "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "cares",
+      "version": "1.34.9",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "cares:sha256",
+      "version": "9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "yyjson",
+      "version": "0.13.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "yyjson:sha256",
+      "version": "34e0f62a2bc11ab20d601e8ca1cc2b2079503aa45119a19133d89d19b94a0fae",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "libsrt",
+      "version": "1.5.7",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "libsrt:sha256",
+      "version": "017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "libfdk_aac",
+      "version": "3.0.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "libfdk_aac:sha256",
+      "version": "8538ea8f0f9915e460c106a13e1866a9e13c7ee48c1b67d0b2cf7b4e8159bd1a",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "libav",
+      "version": "519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "nv_codec_headers",
+      "version": "13.1.15",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_archive",
+      "file": "MODULE.bazel",
+      "name": "nv_codec_headers:sha256",
+      "version": "2255bc74d038b95aa4be30f5f66322c2176acbdb90ada1851db6993536fbeaf7",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_file",
+      "file": "MODULE.bazel",
+      "name": "iperf3_apk",
+      "version": "3.19.1-r1",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_file",
+      "file": "MODULE.bazel",
+      "name": "iperf3_apk:sha256",
+      "version": "c8fa78ac30761d2dc47d5db7b9056a3b5cfdd565af173a4be1e4449a6b7fd664",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_file",
+      "file": "MODULE.bazel",
+      "name": "iperf3_apk_arm64",
+      "version": "3.19.1-r1",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:http_file",
+      "file": "MODULE.bazel",
+      "name": "iperf3_apk_arm64:sha256",
+      "version": "da2a7b7eaaa0fc1427897999578cef7deb9b283fe220ac0ae38f80e1fc584199",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "platforms",
+      "version": "1.1.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "bazel_skylib",
+      "version": "1.9.2",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "rules_shell",
+      "version": "0.10.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "rules_cc",
+      "version": "0.2.31",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "hermetic_cc_toolchain",
+      "version": "4.3.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "rules_go",
+      "version": "0.66.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "aspect_bazel_lib",
+      "version": "2.22.5",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "rules_oci",
+      "version": "2.3.5",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "rules_pkg",
+      "version": "1.4.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "aspect_rules_js",
+      "version": "3.6.1",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "aspect_rules_ts",
+      "version": "3.10.1",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "rules_nodejs",
+      "version": "6.7.7",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:bazel_dep",
+      "file": "MODULE.bazel",
+      "name": "stackctl",
+      "version": "0.4.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:single_version_override",
+      "file": "MODULE.bazel",
+      "name": "aspect_bazel_lib",
+      "version": "2.22.5",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:single_version_override",
+      "file": "MODULE.bazel",
+      "name": "bazel_lib",
+      "version": "3.9.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:single_version_override",
+      "file": "MODULE.bazel",
+      "name": "rules_cc",
+      "version": "0.2.31",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:oci.pull",
+      "file": "MODULE.bazel",
+      "name": "alpine",
+      "version": "sha256:25109184c71bdad752c8312a8623239686a9a2071e8825f20acb8f2198c3f659",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "MODULE.bazel:amd64_sysroot",
+      "file": "MODULE.bazel",
+      "name": "amd64_sysroot:libc6",
+      "version": "2.41-11cross1",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "MODULE.bazel:amd64_sysroot",
+      "file": "MODULE.bazel",
+      "name": "amd64_sysroot:libc6:sha256",
+      "version": "54ef8425cbc7c45888981e6ef23529df4d056688a6c71a415fcc95a404522b9f",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "MODULE.bazel:amd64_sysroot",
+      "file": "MODULE.bazel",
+      "name": "amd64_sysroot:libgcc",
+      "version": "14.2.0-19cross1",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "MODULE.bazel:amd64_sysroot",
+      "file": "MODULE.bazel",
+      "name": "amd64_sysroot:libgcc:sha256",
+      "version": "c6642e5d83ad232573c2a45efb5b407b06eb61af2220eb1c922d0380dd446286",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "MODULE.bazel:amd64_sysroot",
+      "file": "MODULE.bazel",
+      "name": "amd64_sysroot:linux_libc",
+      "version": "6.12.38-1cross1",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "MODULE.bazel:amd64_sysroot",
+      "file": "MODULE.bazel",
+      "name": "amd64_sysroot:linux_libc:sha256",
+      "version": "da463ddd3ee96b37c33f16da99c47b03b4e514888d3d853e73253ee73bd0d7d8",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "MODULE.bazel:s3_http_file",
+      "file": "MODULE.bazel",
+      "name": "offline_segment_dist",
+      "version": "",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "MODULE.bazel:s3_http_file",
+      "file": "MODULE.bazel",
+      "name": "offline_segment_dist:sha256",
+      "version": "05ff15e41a61e9478b005135699a130e21a7efab21b6a1bcae1aa30bd3182f7d",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "deploy/aws/fish-deploy.sh",
+      "file": "deploy/aws/fish-deploy.sh",
+      "name": "fish",
+      "version": "4.10.0",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "deploy/aws/fish-deploy.sh",
+      "file": "deploy/aws/fish-deploy.sh",
+      "name": "fish-4.10.0-linux-x86_64.tar.xz:sha256",
+      "version": "94536e26ee0edfc849ca6fa51dd43250365d3f26f17340a1d54af1749c8ffae6",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "deploy/aws/.env.example",
+      "file": "deploy/aws/.env.example",
+      "name": "dlami",
+      "version": "ami-0eb917ce8b21a5a71",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_nvcc_linux_x86_64",
+      "version": "13.5.37",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_nvcc_linux_x86_64:sha256",
+      "version": "ac41262734f3c62cd75a502081cfae093b03b846d7f9274d8b1eb41f83209b96",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_nvcc_linux_sbsa",
+      "version": "13.5.37",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_nvcc_linux_sbsa:sha256",
+      "version": "0c6756fdda5a4c5159dc5181788bd68c9d261e71d6f299ebb241185e113254a3",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_cudart_linux_x86_64",
+      "version": "13.5.37",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_cudart_linux_x86_64:sha256",
+      "version": "26ca1b8963ce1b73e0e77113c711730545cacaaee7233c0526477d96d4c621fe",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_cudart_linux_sbsa",
+      "version": "13.5.37",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_cudart_linux_sbsa:sha256",
+      "version": "9da80d6aa87f5bc46971c1343024f30a850aca9aac03da95219880aaf854154f",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_crt_linux_x86_64",
+      "version": "13.5.37",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_crt_linux_x86_64:sha256",
+      "version": "0df5c0ca27392152f370751c82b27ff1ab67661e4810cfc7248e2e03479c9ae0",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_crt_linux_sbsa",
+      "version": "13.5.37",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "cuda_crt_linux_sbsa:sha256",
+      "version": "65d373eead42f1544363027c9ee3e6e6eb223c27743749e84ce1e9595bc71b33",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "libnvvm_linux_x86_64",
+      "version": "13.5.37",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "libnvvm_linux_x86_64:sha256",
+      "version": "8dd4866e387f0ce2259e8dcc91bebdbb59f84c6d4505b3bba46ae91b9a11dd16",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "libnvvm_linux_sbsa",
+      "version": "13.5.37",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/cuda/manifest.json",
+      "file": "third_party/cuda/manifest.json",
+      "name": "libnvvm_linux_sbsa:sha256",
+      "version": "6c79308860d5eb47c6dd3693652a4d7cd430050438d31d5f036aa0b19583f2ea",
+      "kind": "integrity",
+      "tracked_now": true
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/yyjson/pin.json",
+      "name": "yyjson",
+      "version": "0.13.0",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/yyjson/pin.json",
+      "name": "yyjson:sha256",
+      "version": "34e0f62a2bc11ab20d601e8ca1cc2b2079503aa45119a19133d89d19b94a0fae",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/cares/pin.json",
+      "name": "c-ares",
+      "version": "1.34.9",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/cares/pin.json",
+      "name": "c-ares:sha256",
+      "version": "c222b6d681096f9444d2c4863d2c1174019e27cacca0a4a5c114d36dd7d7bf78",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/curl/pin.json",
+      "name": "curl",
+      "version": "8.24.0",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/curl/pin.json",
+      "name": "curl:sha256",
+      "version": "879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/mbedtls/pin.json",
+      "name": "mbedtls",
+      "version": "3.6.7",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/mbedtls/pin.json",
+      "name": "mbedtls:sha256",
+      "version": "a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/libsrt/pin.json",
+      "name": "srt",
+      "version": "1.5.7",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/libsrt/pin.json",
+      "name": "srt:sha256",
+      "version": "017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/libfdk_aac/pin.json",
+      "name": "fdk-aac",
+      "version": "3.0.0",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/libfdk_aac/pin.json",
+      "name": "fdk-aac:sha256",
+      "version": "8538ea8f0f9915e460c106a13e1866a9e13c7ee48c1b67d0b2cf7b4e8159bd1a",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/nv-codec-headers/pin.json",
+      "name": "nv-codec-headers",
+      "version": "n13.1.15.0",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/nv-codec-headers/pin.json",
+      "name": "nv-codec-headers:sha256",
+      "version": "2255bc74d038b95aa4be30f5f66322c2176acbdb90ada1851db6993536fbeaf7",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/cuda/pin.json",
+      "name": "cuda",
+      "version": "13.5.0",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/cuda/pin.json",
+      "name": "cuda:sha256",
+      "version": "401529e951b845788177f999c0756c520c4d0db1cd4cd05c0a295e331884b596",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/libav/pin.json",
+      "name": "FFmpeg",
+      "version": "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/libav/pin.json",
+      "name": "FFmpeg:sha256",
+      "version": "519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477",
+      "kind": "integrity",
+      "tracked_now": false
+    },
+    {
+      "source": "third_party/pin.json",
+      "file": "third_party/debian/pin.json",
+      "name": "debian-donors",
+      "version": "20261104T000000Z",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": ".env",
+      "file": ".env",
+      "name": "PROJECT_GO_VERSION_TAG",
+      "version": "go1.27.5",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": ".env",
+      "file": ".env",
+      "name": "S3_BUCKET_NAME",
+      "version": "strimserver.cvbn.cc",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": ".env",
+      "file": ".env",
+      "name": "IPERF3_DEPLOYMENT_FILE_NAME",
+      "version": "iperf3-deployment.tar",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": ".env",
+      "file": ".env",
+      "name": "VPC_ID",
+      "version": "vpc-0ac0b7b5d05c5d55c",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": ".env",
+      "file": ".env",
+      "name": "OPERATOR_CIDR",
+      "version": "104.218.148.0/24",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": ".env",
+      "file": ".env",
+      "name": "INSTANCE_TYPE",
+      "version": "g4dn.xlarge",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": ".env",
+      "file": ".env",
+      "name": "CFN_STACK_NAME",
+      "version": "strimserver",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": ".env",
+      "file": ".env",
+      "name": "KEY_NAME",
+      "version": "sd-experiment-key",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": ".env",
+      "file": ".env",
+      "name": "ENABLE_DDNS",
+      "version": "true",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "streamdeck manifest",
+      "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template",
+      "name": "SDKVersion",
+      "version": "2",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "streamdeck manifest",
+      "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template",
+      "name": "Software.MinimumVersion",
+      "version": "6.6",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "streamdeck manifest",
+      "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template",
+      "name": "Nodejs.Version",
+      "version": "24",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "streamdeck manifest",
+      "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template",
+      "name": "OS.mac.MinimumVersion",
+      "version": "13",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "package.json",
+      "file": "tools/streamdeck-plugin/package.json",
+      "name": "packageManager",
+      "version": "pnpm@12.31.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "package.json",
+      "file": "tools/streamdeck-plugin/package.json",
+      "name": "engines.node",
+      "version": ">=26",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "package.json",
+      "file": "tools/streamdeck-plugin/package.json",
+      "name": "dependencies:@elgato/streamdeck",
+      "version": "^2",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "package.json",
+      "file": "tools/streamdeck-plugin/package.json",
+      "name": "devDependencies:@rollup/plugin-commonjs",
+      "version": "29.0.3",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "package.json",
+      "file": "tools/streamdeck-plugin/package.json",
+      "name": "devDependencies:@rollup/plugin-node-resolve",
+      "version": "^16",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "package.json",
+      "file": "tools/streamdeck-plugin/package.json",
+      "name": "devDependencies:@rollup/plugin-typescript",
+      "version": "^12",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "package.json",
+      "file": "tools/streamdeck-plugin/package.json",
+      "name": "devDependencies:@types/node",
+      "version": "26.6.6",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "package.json",
+      "file": "tools/streamdeck-plugin/package.json",
+      "name": "devDependencies:rollup",
+      "version": "4.64.5",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "package.json",
+      "file": "tools/streamdeck-plugin/package.json",
+      "name": "devDependencies:tslib",
+      "version": "^2",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "package.json",
+      "file": "tools/streamdeck-plugin/package.json",
+      "name": "devDependencies:typescript",
+      "version": "6.0.3",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "toolchain",
+      "file": ".bazelversion",
+      "name": "Bazel",
+      "version": "9.4.0",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "toolchain",
+      "file": "tools/streamdeck-plugin/.nvmrc",
+      "name": "Node",
+      "version": "26.15.1",
+      "kind": "version",
+      "tracked_now": true
+    },
+    {
+      "source": "lockfile transitive inventory",
+      "file": "tools/streamdeck-plugin/pnpm-lock.yaml",
+      "name": "pnpm-lock:transitive-packages",
+      "version": "53",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "lockfile transitive inventory",
+      "file": "MODULE.bazel.lock",
+      "name": "MODULE.bazel.lock:bcr-registry-modules",
+      "version": "49",
+      "kind": "version",
+      "tracked_now": false
+    },
+    {
+      "source": "lockfile transitive inventory",
+      "file": "MODULE.bazel.lock",
+      "name": "MODULE.bazel.lock:bcr-registry-file-hashes",
+      "version": "281",
+      "kind": "version",
+      "tracked_now": false
+    }
   ]
 }

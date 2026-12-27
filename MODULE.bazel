@@ -1,4 +1,4 @@
-"""strimserver: four OCI images + a Stream Deck plugin, built with Bazel."""
+"""strimserver: Rust v2 server, DDNS image, CLI and Stream Deck plugin."""
 
 module(
     name = "strimserver",
@@ -73,13 +73,9 @@ use_repo(rules_rust, "rules_rust")
 # matching zig C/C++ and Rust musl toolchains are selected. See the bottom of
 # this file for the actual register_toolchains(...) calls.
 
-# Third-party C libs, no BCR deps needed: yyjson (@yyjson), libmicrohttpd
-# (@libmicrohttpd) and wslay (@wslay) now come from the pinned http_archive
-# rules below, not from third_party/. curl/mbedtls/cares keep their existing
-# rules, and nanopb (core/controller/c/nanopb) is vendored in-tree, so the
-# previously-added BCR bazel_deps were removed.
+# Third-party C libs come from the pinned http_archive rules below.
 
-# --- Go controller -----------------------------------------------------------
+# --- Core rules and extensions ----------------------------------------------
 bazel_dep(name = "rules_go", version = "0.66.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
@@ -124,32 +120,8 @@ single_version_override(
 )
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
-go_sdk.from_file(go_mod = "//core/controller:go.mod")
+go_sdk.from_file(go_mod = "//tools/check-deps:go.mod")
 
-go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
-go_deps.from_file(go_mod = "//core/controller:go.mod")
-use_repo(
-    go_deps,
-    "com_github_coder_websocket",
-    "com_github_containerd_containerd_api",
-    "com_github_containerd_containerd_v2",
-    "com_github_containerd_errdefs",
-    "com_github_containerd_typeurl_v2",
-    "com_github_opencontainers_image_spec",
-    "com_github_opencontainers_runtime_spec",
-    "org_golang_google_protobuf",
-)
-
-# golangci-lint pinned as a downloaded release tarball (checksummed) instead
-# of `go install`ed over the network on every lint-enabled build.
-#
-# v2.16.0 (module path github.com/golangci/golangci-lint/v2) is required: the
-# old v1 line stopped at v1.64.8 and refuses to analyze a go.mod declaring a
-# newer Go version than it was built with, so it cannot lint this module's
-# `go 1.26.4`. See the "version: 2" line added to .golangci.yml alongside
-# this pin. The amd64/arm64 tarballs are both pinned; core/controller's lint
-# sh_test selects the one matching the target platform (the test runs on the
-# target platform via --use_target_platform_for_tests).
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 # The FFmpeg libav* family is fetched by a thin wrapper in overlays.bzl so the
@@ -247,22 +219,6 @@ s3_http_archive = use_repo_rule("//tools/bazel:s3_download.bzl", "s3_http_archiv
 
 s3_http_file = use_repo_rule("//tools/bazel:s3_download.bzl", "s3_http_file")
 
-http_archive(
-    name = "golangci_lint_linux_amd64",
-    build_file_content = "exports_files([\"golangci-lint\"])",
-    sha256 = "9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758",
-    strip_prefix = "golangci-lint-2.16.0-linux-amd64",
-    url = "https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golangci-lint-2.16.0-linux-amd64.tar.gz",
-)
-
-http_archive(
-    name = "golangci_lint_linux_arm64",
-    build_file_content = "exports_files([\"golangci-lint\"])",
-    sha256 = "528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066",
-    strip_prefix = "golangci-lint-2.16.0-linux-arm64",
-    url = "https://github.com/golangci/golangci-lint/releases/download/v2.16.0/golangci-lint-2.16.0-linux-arm64.tar.gz",
-)
-
 # --- Debian donor packages for the FROM-scratch images ----------------------
 # The runtime debs come from the pinned snapshot.debian.org timestamp in
 # //third_party/debian:pin.json (URL + sha256 per package/arch). The repo rule
@@ -273,110 +229,8 @@ debian_donors = use_repo_rule("//third_party/debian:debian_donors.bzl", "debian_
 
 debian_donors(name = "debian_donors")
 
-# --- Vendored C layer (Phase 3a: ARM controller C infrastructure) ----------
-# The ARM64 assembly controller drives a vendored C layer for protocol work:
-# protobuf-c (protobuf wire format), generated containerd codecs, and
-# libwebsockets (HTTP/1.1 + WebSocket server). All four sources are pinned
-# http_archive downloads (sha256-verified), matching the repo's existing
-# artifact-pinning conventions (golangci-lint, mediamtx, ffmpeg). The codegen
-# dev debs (libprotobuf-dev / libprotoc-dev / protobuf-compiler) are extracted
-# from the SAME snapshot.debian.org timestamp the third_party/debian donor pin
-# above uses, via the deb_extract repo rule below.
-#
-# Everything here is arm64-target-only: the assembly controller is ARM-only,
-# so the vendored C targets carry target_compatible_with = aarch64. amd64
-# wildcard builds skip them (kept buildable; the existing amd64 Go controller
-# never links the C layer), and arm64 builds genuinely compile them. See
-# third_party/*/BUILD.bazel.
-
-# protobuf-c v1.5.2 (BSD-2), patched twice:
-#   1. protobuf_c_protobuf34_compat.patch — upstream commit d39f001b
-#      ("Fix compilation against protobuf v34"): replaces the 8
-#      FieldDescriptor::label() call sites (removed in libprotobuf >= 34)
-#      with a FieldLabel() helper. Mandatory when building protoc-gen-c
-#      against libprotobuf >= 34; harmless (and still applied) for the
-#      3.21.12 libprotobuf the trixie snapshot ships.
-#   2. protobuf_c_proto3_optional_feature.patch — declares
-#      FEATURE_PROTO3_OPTIONAL in GetSupportedFeatures() so protoc permits
-#      containerd protos using the proto3 `optional` keyword (images.proto,
-#      fieldpath.proto). protobuf-c encodes those fields with LABEL_NONE
-#      semantics, which is wire-compatible with proto3 optional presence.
-http_archive(
-    name = "protobuf_c",
-    build_file = "//third_party/protobuf-c:BUILD.protobuf-c",
-    patch_strip = 1,
-    patches = [
-        "//tools/bazel/patches:protobuf_c_protobuf34_compat.patch",
-        "//tools/bazel/patches:protobuf_c_proto3_optional_feature.patch",
-    ],
-    sha256 = "e2c86271873a79c92b58fef7ebf8de1aa0df4738347a8bd5d4e65a80a16d0d24",
-    strip_prefix = "protobuf-c-1.5.2",
-    url = "https://github.com/protobuf-c/protobuf-c/releases/download/v1.5.2/protobuf-c-1.5.2.tar.gz",
-)
-
-# protoc v36.2 binaries, one per exec-arch. Codegen runs on the exec
-# platform (the host), so a host's protoc must match its architecture; both
-# zips are pinned and the codegen genrule selects by exec platform.
-# (protoc 36.2 is the pinned codegen protoc; the pinned protobuf-compiler deb
-# above is used separately to generate the plugin's own protobuf-c.pb.cc at
-# the 3.21.12 libprotobuf version the plugin links.)
-http_archive(
-    name = "protoc_linux_aarch64",
-    build_file = "//third_party/protobuf-c:BUILD.protoc",
-    sha256 = "8b8f18bd2b30346efbc698dd5a73dd7c805f3ef8380f6dfc95c768f3f1852f6a",
-    url = "https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-linux-aarch_64.zip",
-)
-
-http_archive(
-    name = "protoc_linux_x86_64",
-    build_file = "//third_party/protobuf-c:BUILD.protoc",
-    sha256 = "121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278",
-    url = "https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-linux-x86_64.zip",
-)
-
-# containerd API protos v1.12.0 (Apache-2.0), the api/ subtree of the
-# containerd repo (its own Go module github.com/containerd/containerd/api).
-# All protos are gogoproto-free and import only google/protobuf + types/*;
-# codegen uses this tree plus protoc's bundled well-known-type protos.
-http_archive(
-    name = "containerd_api",
-    build_file = "//third_party/containerd-api:BUILD.containerd-api",
-    sha256 = "6978892e8ab09b36f5c09311f856ae07411cd9efd76a5213d125a733f08753fa",
-    strip_prefix = "containerd-api-v1.12.0",
-    url = "https://github.com/containerd/containerd/archive/refs/tags/api/v1.12.0.tar.gz",
-)
-
-# libwebsockets v5.1.0 (MIT), branch v5.1-stable HEAD pinned by immutable
-# commit ded49e2feb7e159b0aecfd983172614516935b5f, static server-only build.
-# The vendored C sources are compiled by Bazel's C++ toolchain for the TARGET
-# platform (the registered hermetic zig toolchain for both arches) — see
-# third_party/libwebsockets/BUILD.bazel; the image ships glibc (libc6 FROM
-# scratch), so the static lib links -lm -ldl -lpthread. The upstream archive
-# ships 12 self-referential `libwebsockets` symlinks under
-# minimal-examples/embedded/ that loop back to the repo root; the
-# tarball_strip_symlinks repo rule deletes them at fetch time (Bazel's
-# patches mechanism cannot delete symlinks).
-#
-# The pin is a commit archive because the requested v5.1-stable branch HEAD has
-# no tag; a commit strip_prefix/url carries no x.y.z, so `version = "5.1.0"` is
-# passed explicitly and read first by tools/check-deps (the branch reports
-# CPACK version 5.1.0). To refresh when the branch advances, resolve the new
-# v5.1-stable HEAD commit and bump the commit in `url`, the archive `sha256`,
-# the `strip_prefix` (libwebsockets-<commit>), the `version` attribute, and the
-# matching fields in third_party/libwebsockets/pin.json.
-tarball_strip_symlinks = use_repo_rule(
-    "//tools/bazel:tarball_strip_symlinks.bzl",
-    "tarball_strip_symlinks",
-)
-
-tarball_strip_symlinks(
-    name = "libwebsockets",
-    build_file = "//third_party/libwebsockets:BUILD.libwebsockets",
-    sha256 = "22d44a6440c424388e8a52aaf433cb519c631802d8f146e53eb346520c07376d",
-    strip_prefix = "libwebsockets-ded49e2feb7e159b0aecfd983172614516935b5f",
-    url = "https://github.com/warmcat/libwebsockets/archive/ded49e2feb7e159b0aecfd983172614516935b5f.tar.gz",
-    version = "5.1.0",
-)
+shell_userland = use_extension("//third_party/shell-userland:shell_userland.bzl", "shell_userland")
+use_repo(shell_userland, "shell_userland")
 
 # --- strim-ddns: libcurl + mbedTLS (TLS backend) + c-ares (DNS) -------------
 # The strim-ddns binary (//tools/ddns) performs the Namecheap dynamic-DNS
@@ -439,32 +293,6 @@ http_archive(
     url = "https://github.com/ibireme/yyjson/archive/refs/tags/0.13.0.tar.gz",
 )
 
-# libmicrohttpd 1.0.10 (LGPL-2.1-or-later). No TLS/auth/postprocessor;
-# HTTP/1.1 Upgrade + epoll feature set, same as the vendored build.
-# MHD_config.h is configure-generated, so it is overlaid at the repo root.
-http_archive(
-    name = "libmicrohttpd",
-    build_file = "//third_party/libmicrohttpd:BUILD.libmicrohttpd",
-    files = {
-        "MHD_config.h": "//third_party/libmicrohttpd:MHD_config.h",
-    },
-    sha256 = "04bfe8ef75db7d629a33de767599765cecadc56274a39822d5d081030d577685",
-    strip_prefix = "libmicrohttpd-1.0.10",
-    url = "https://ftp.gnu.org/gnu/libmicrohttpd/libmicrohttpd-1.0.10.tar.gz",
-)
-
-# wslay 1.1.1 (MIT). config.h is configure-generated and overlaid at the root.
-http_archive(
-    name = "wslay",
-    build_file = "//third_party/wslay:BUILD.wslay",
-    files = {
-        "config.h": "//third_party/wslay:config.h",
-    },
-    sha256 = "90ce68c6dfd614722d44fbb14563a3f6dacc68b548b20ae382ac4f4952c55268",
-    strip_prefix = "wslay-1.1.1",
-    url = "https://github.com/tatsuhiro-t/wslay/releases/download/release-1.1.1/wslay-1.1.1.tar.gz",
-)
-
 # Haivision SRT 1.5.7 (MPL-2.0). Static C/C++ SRT core with the mbedTLS crypto
 # backend (cryspr-mbedtls), no bonding, POSIX sync; sources per upstream
 # srtcore/filelist.maf + haicrypt/filelist-mbedtls.maf. version.h is
@@ -500,9 +328,8 @@ http_archive(
 # Static C libraries for libavutil/libavcodec/libavformat/libavfilter/
 # libswresample/libswscale, built pure-C with --disable-asm by
 # third_party/libav/BUILD.libav. The source is the commit archive at
-# 1a748fe2cd43e3ead22fafb1b5b7d77f153898a8 -- the same FFMPEG_COMMIT that
-# tools/ffmpeg-dist/build.sh builds the shipped ffmpeg binary from, not the
-# n8.1 release tag. The configure-generated headers and *_list.c fragments are
+# 1a748fe2cd43e3ead22fafb1b5b7d77f153898a8, not the n8.1 release tag.
+# The configure-generated headers and *_list.c fragments are
 # committed per target arch and overlaid here; each is a real per-arch
 # ./configure result (the amd64 tree via a static x86_64 sysroot run under
 # qemu/binfmt), so gen/amd64 and gen/arm64 are not byte-identical.
@@ -580,9 +407,8 @@ rust_crate(name = "zeroize")
 # FFmpeg/nv-codec-headers n13.1.15.0 (MIT, headers only). The ffnvcodec /
 # NVENC / NVDEC headers that FFmpeg's configure probes for. Nothing is
 # compiled or linked here: the target exposes headers and their include root.
-# The out-of-band FFmpeg pipeline (tools/ffmpeg-dist/build.sh) consumes this on
-# both amd64 and arm64; it is deliberately NOT part of the arm64-only Phase-3a
-# controller C gate. The tag is annotated and currently peels to commit
+# It is consumed by the `@libav` build on both amd64 and arm64. The tag is
+# annotated and currently peels to commit
 # 0a6fba9a2820628b8103464f4c8753ee05838baa (recorded in pin.json to guard
 # against a force-moved tag); the tag archive URL is used so the drift guard's
 # strip_prefix == "<pin.name>-<pin.version>" rule stays consistent. check-deps
@@ -609,8 +435,8 @@ http_archive(
 # they are host tooling only -- never linked into the shipped controller and
 # deliberately absent from //third_party:phase3a_gate / phase3a_tests.
 #
-# One repo per component per architecture, mirroring the @mediamtx_dist /
-# @mediamtx_dist_arm64 split: linux-x86_64 for amd64, linux-sbsa for arm64.
+# One repo per component per architecture: linux-x86_64 for amd64 and
+# linux-sbsa for arm64.
 # //third_party/cuda's stable labels select() between them, defaulting to sbsa
 # (this host is aarch64). Each repo's build_file points at the matching
 # in-repo overlay (//third_party/cuda:BUILD.<component>).
@@ -629,58 +455,6 @@ use_repo(
     "cuda_crt_linux_sbsa",
     "libnvvm_linux_x86_64",
     "libnvvm_linux_sbsa",
-)
-
-# Build-time dev debs for the protoc-gen-c plugin, pinned to the same
-# snapshot.debian.org timestamp as the third_party/debian donor pin above.
-# Extracted by tools/bazel/deb_extract.bzl with Bazel's native archive
-# extractor into static libs + headers that
-# the plugin's cc_binary links. arm64 debs only: the plugin is a codegen tool
-# that runs on the exec platform, and this host is aarch64; an amd64 exec
-# host would add the matching amd64 pins.
-deb_extract = use_repo_rule("//tools/bazel:deb_extract.bzl", "deb_extract")
-
-deb_extract(
-    name = "libprotobuf_dev_arm64",
-    build_file_content = """
-load("@rules_cc//cc:defs.bzl", "cc_library")
-cc_library(
-    name = "libprotobuf",
-    srcs = ["usr/lib/aarch64-linux-gnu/libprotobuf.a"],
-    hdrs = glob(["usr/include/google/protobuf/**"]),
-    includes = ["usr/include"],
-    linkopts = ["-lz"],
-    visibility = ["//visibility:public"],
-)
-""",
-    sha256 = "26e311a867ef831d2378a33e772b1f21924261eedcefe08f7ce852c6176c2836",
-    url = "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/p/protobuf/libprotobuf-dev_3.21.12-11+deb13u1_arm64.deb",
-)
-
-deb_extract(
-    name = "libprotoc_dev_arm64",
-    build_file_content = """
-load("@rules_cc//cc:defs.bzl", "cc_library")
-cc_library(
-    name = "libprotoc",
-    srcs = ["usr/lib/aarch64-linux-gnu/libprotoc.a"],
-    hdrs = glob(["usr/include/google/protobuf/**"]),
-    includes = ["usr/include"],
-    visibility = ["//visibility:public"],
-    deps = ["@libprotobuf_dev_arm64//:libprotobuf"],
-)
-""",
-    sha256 = "405ec6e7b5dd99b73a84f4671af03b0b0d94b4a372c36a49c0f94457f40b36a9",
-    url = "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/p/protobuf/libprotoc-dev_3.21.12-11+deb13u1_arm64.deb",
-)
-
-deb_extract(
-    name = "protobuf_compiler_arm64",
-    build_file_content = """
-exports_files(["usr/bin/protoc"])
-""",
-    sha256 = "a873f75cbdf8054a23687e7c9b39ca1a93545edd22a581f4caa560756678f658",
-    url = "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/p/protobuf/protobuf-compiler_3.21.12-11+deb13u1_arm64.deb",
 )
 
 # Hermetic amd64 glibc static sysroot pinned to the same snapshot.debian.org
@@ -710,27 +484,6 @@ arm64_sysroot(
     libgcc_url = "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/g/gcc-14-cross/libgcc-14-dev-arm64-cross_14.2.0-19cross1_all.deb",
     linux_libc_sha256 = "fd77c13fedf057038732ef1c4fc06edd753d08092fd5f92c4629551f1f69870f",
     linux_libc_url = "https://snapshot.debian.org/archive/debian/20261104T000000Z/pool/main/c/cross-toolchain-base/linux-libc-dev-arm64-cross_6.12.38-1cross1_all.deb",
-)
-
-glib = use_repo_rule("//third_party/glib:glib.bzl", "glib")
-
-glib(name = "glib_arm64")
-
-qemu_archive = use_repo_rule("//third_party/qemu:qemu.bzl", "qemu_archive")
-
-qemu_archive(
-    name = "qemu",
-    build_file = "//third_party/qemu:BUILD.qemu",
-    patch_strip = 1,
-    patches = [
-        "//third_party/qemu:patches/0001-linux-user-have-execve-call-qemu-via-proc-self-exe-t.patch",
-        "//third_party/qemu:patches/0002-linux-user-lookup-user-program-in-PATH.patch",
-        "//third_party/qemu:patches/0003-linux-user-path-in-execve-should-be-relative-to-work.patch",
-        "//third_party/qemu:patches/0004-linux-user-support-loading-scripts-with-shebang.patch",
-        "//third_party/qemu:patches/0005-set-script-path-as-argv0-in-shebang-handler.patch",
-        "//third_party/qemu:patches/0006-linux-user-use-GLib-to-remember-the-program-name.patch",
-        "//third_party/qemu:patches/0007-fix-execvp-PATH-handling.patch",
-    ],
 )
 
 # --- iperf3 image (rules_oci, keeping the alpine base) ----------------------
@@ -772,57 +525,6 @@ http_file(
     urls = ["https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/iperf3-3.19.1-r1.apk"],
 )
 
-# --- MediaMTX ----------------------------------------------------------
-# Fetched via http_archive so the binary download is checksummed (a bare
-# `wget` would not verify it). One dist per architecture; the strip genrule
-# in core/BUILD.bazel selects the matching one as its src.
-http_archive(
-    name = "mediamtx_dist",
-    build_file_content = "exports_files([\"mediamtx\"])",
-    sha256 = "be0c05d9c8af8338116977e7f1c3fcb409fbf882075e5ab075cf8baad76a59d2",
-    url = "https://github.com/bluenviron/mediamtx/releases/download/v1.21.4/mediamtx_v1.21.4_linux_amd64.tar.gz",
-)
-
-http_archive(
-    name = "mediamtx_dist_arm64",
-    build_file_content = "exports_files([\"mediamtx\"])",
-    sha256 = "47784081da54c0608ea4dc359f5cfb19880209434769c532b3ed3a67ea99c29d",
-    url = "https://github.com/bluenviron/mediamtx/releases/download/v1.21.4/mediamtx_v1.21.4_linux_arm64.tar.gz",
-)
-
-# --- FFmpeg -------------------------------------------------------------
-# The ffmpeg binaries are built out-of-band by tools/ffmpeg-dist/publish.sh
-# (compiling FFmpeg against CUDA needs nvcc, not a GPU; see README.md's
-# "FFmpeg reproducibility and artifact pipeline" section). One artifact per
-# architecture, both with the same sm_75 CUDA arch: @ffmpeg_dist is the amd64
-# build (linux-x86_64 manifest keys), @ffmpeg_dist_arm64 the arm64 build
-# (linux-sbsa manifest keys, built natively on an aarch64 host -- see
-# FFMPEG_ARCH in tools/ffmpeg-dist/publish.sh). S3 is the canonical source;
-# the GitHub Release asset is a mirror. Each sha256 is the integrity pin. The
-# S3 bucket and region come from the STRIMSERVER_S3_BUCKET / STRIMSERVER_S3_REGION
-# env vars (no committed defaults); when they are unset, the GitHub Release
-# mirrors below are used.
-#
-# LEGAL: the GitHub Release mirror assets for these deb20261104 artifacts are
-# intentionally UNPUBLISHED pending a redistribution/licensing review. Until
-# they are cleared, builds must fetch from S3 and therefore require
-# STRIMSERVER_S3_BUCKET + STRIMSERVER_S3_REGION (private, IP-scoped bucket).
-s3_http_archive(
-    name = "ffmpeg_dist",
-    s3_key = "ffmpeg/ffmpeg-8.1-deb20261104-cuda13.5.0-sm75-1a748fe.tar.gz",
-    sha256 = "3531de59f1964dd849780d3d247993a1f2028e950873b47ccc05df154eda7e21",
-    mirror_urls = ["https://github.com/ChronicCmposer/strimserver/releases/download/ffmpeg-artifacts/ffmpeg-8.1-deb20261104-cuda13.5.0-sm75-1a748fe.tar.gz"],
-    build_file_content = "exports_files([\"ffmpeg\", \"BUILD-INFO.txt\"])",
-)
-
-s3_http_archive(
-    name = "ffmpeg_dist_arm64",
-    s3_key = "ffmpeg/ffmpeg-8.1-deb20261104-cuda13.5.0-sm75-1a748fe-arm64.tar.gz",
-    sha256 = "0884a4c8958677bd423f902b4617adc00d82c0bb2cbbede877583b9f245e1cc7",
-    mirror_urls = ["https://github.com/ChronicCmposer/strimserver/releases/download/ffmpeg-artifacts/ffmpeg-8.1-deb20261104-cuda13.5.0-sm75-1a748fe-arm64.tar.gz"],
-    build_file_content = "exports_files([\"ffmpeg\", \"BUILD-INFO.txt\"])",
-)
-
 # --- Offline fallback segment ----------------------------------------------
 # The 2160p60 HEVC/AAC fallback clip is produced out-of-band on macOS by
 # tools/brb-screen/publish.sh generate (hevc_videotoolbox + aac_at are
@@ -841,49 +543,6 @@ s3_http_file(
     mirror_urls = ["https://github.com/ChronicCmposer/strimserver/releases/download/offline-segment/strimserver-offline-2160p60.mp4"],
     s3_key = "offline/strimserver-offline-2160p60.mp4",
     sha256 = "05ff15e41a61e9478b005135699a130e21a7efab21b6a1bcae1aa30bd3182f7d",
-)
-
-# --- OpenSSH RPM -----------------------------------------------------------
-# The experimental OpenSSH RPM is built out-of-band by tools/openssh/build.sh
-# inside an amazonlinux:2023 chroot run by tools/openssh/publish.sh (the
-# rpmbuild pipeline cannot be expressed in rules_oci -- the same reason
-# @ffmpeg_dist is prebuilt); on non-amd64 hosts the chroot runs under a
-# buildkit-direct-execve patched qemu-x86_64 pinned to qemu 9.2.4. S3 is the
-# canonical source; the GitHub Release asset (tag openssh-dist) is a mirror.
-# The sha256 is the integrity pin. The S3 bucket and region come from the
-# STRIMSERVER_S3_BUCKET / STRIMSERVER_S3_REGION env vars (no committed
-# defaults); when they are unset, the GitHub Release mirror below is used.
-# The published asset is a bare .rpm (no archive suffix), so it is fetched
-# with s3_http_file's root-addressable exports_files mode (build_file_content
-# set) rather than s3_http_archive: it mirrors the @ffmpeg_dist/@mediamtx_dist
-# exports_files pattern while being a bare-file download. exports_files gives
-# the RPM the @openssh_dist//:openssh-experimental.rpm label, and the
-# now-redundant tools/openssh/BUILD.bazel filegroup wrapper is gone.
-#
-# @openssh_dist is the amd64 build; @openssh_dist_arm64 is the aarch64 build
-# (OPENSSH_ARCH=arm64 in tools/openssh/publish.sh: an aarch64 amazonlinux:2023
-# chroot, run natively on aarch64 hosts; the arm64 artifact name gains the
-# -aarch64 discriminator so it never collides with the amd64 name). Both are
-# built out-of-band by tools/openssh/publish.sh and pinned here. The
-# //:bundle_openssh_rpm member select()s per target architecture but keeps the
-# tar member named openssh-experimental.rpm on BOTH arches (deploy.sh checks
-# /mnt/nvme/openssh-experimental.rpm).
-s3_http_file(
-    name = "openssh_dist",
-    build_file_content = 'exports_files(["openssh-experimental.rpm"])',
-    downloaded_file_name = "openssh-experimental.rpm",
-    mirror_urls = ["https://github.com/ChronicCmposer/strimserver/releases/download/openssh-dist/openssh-experimental.rpm"],
-    s3_key = "openssh/openssh-experimental.rpm",
-    sha256 = "74d02eeb7e4eb60c5218fcd7e6c62da5470a6a01264534ea51277ec4eee8946d",
-)
-
-s3_http_file(
-    name = "openssh_dist_arm64",
-    build_file_content = 'exports_files(["openssh-experimental-aarch64.rpm"])',
-    downloaded_file_name = "openssh-experimental-aarch64.rpm",
-    mirror_urls = ["https://github.com/ChronicCmposer/strimserver/releases/download/openssh-dist/openssh-experimental-aarch64.rpm"],
-    s3_key = "openssh/openssh-experimental-aarch64.rpm",
-    sha256 = "c306f6388f3f5fbd37bca9421c9c89b08d6201da980a778f4589618779311f34",
 )
 
 # --- Stream Deck plugin (rollup) ------------------------------------------

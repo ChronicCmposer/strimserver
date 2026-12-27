@@ -13,7 +13,7 @@ exports_files(
 
 # The gate wants a buildable artifact, not the raw cc_library; a filegroup
 # over the compiled library is the same "buildable artifact" convention used
-# by //third_party/libwebsockets:libwebsockets_static.
+# by the SRT transport in //core/v2:strimserver.
 filegroup(
     name = "libsrt",
     srcs = ["@libsrt//:srt"],

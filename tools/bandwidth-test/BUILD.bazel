@@ -91,7 +91,7 @@ filegroup(
 )
 
 # --- iperf3 standalone deployment bundle (`make publish-iperf3`) -----------
-# Bug 4: the Makefile's $(IPERF3_DEPLOYMENT_TAR) requires
+# Bug 4: the release packaging requires
 # tools/bandwidth-test/{fish-deploy.sh,imdslib.sh,prompt_login.fish}, none of
 # which exist there -- they live in deploy/aws/ (verified: `make
 # publish-iperf3` fails with "No rule to make target
@@ -100,7 +100,7 @@ filegroup(
 # against the deploy/aws/ copies (verified: those files have no
 # strimserver-specific content).
 
-# All bundle entries land flat at the tar root, matching the Makefile's
+# All bundle entries land flat at the tar root, matching the release packaging
 # `tar --transform='s#iperf-deploy\.sh$#deploy.sh#'` (no directory transform
 # is needed for the rest, since GNU tar was already invoking with each file
 # individually named on the command line -- there is no other prefix here).

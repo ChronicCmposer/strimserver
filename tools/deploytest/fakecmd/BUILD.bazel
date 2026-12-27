@@ -1,0 +1,10 @@
+load("@rules_go//go:def.bzl", "go_binary")
+
+go_binary(
+    name = "fakecmd",
+    srcs = ["main.go"],
+    deps = ["//tools/deploytest"],
+    importpath = "strimserver/tools/deploytest/fakecmd",
+    pure = "on",
+    visibility = ["//visibility:public"],
+)

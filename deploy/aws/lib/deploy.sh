@@ -2,7 +2,7 @@
 # deploy/aws/lib/deploy.sh -- pure, sourceable helpers for deploy/aws/deploy.sh.
 #
 # Sourced by deploy/aws/deploy.sh (the fresh-instance deploy flow) and by
-# deploy/aws/deploy_helpers_test.sh. There are NO top-level side effects: every
+# deploy/aws/deploy_helpers_test.go. There are NO top-level side effects: every
 # function is predictable, takes its inputs explicitly, and receives the
 # privilege prefix (`sudo`) from the CALL SITE rather than hard-coding it, so
 # the helpers can be unit-tested without root.

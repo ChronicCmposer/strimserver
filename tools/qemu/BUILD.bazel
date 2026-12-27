@@ -1,4 +1,0 @@
-# The patched-qemu build script is retained only for the out-of-band
-# ffmpeg-dist and openssh artifact pipelines; the in-tree hermetic build uses
-# //third_party/qemu:qemu-x86-64 instead and never invokes this script.
-exports_files(["build-qemu.sh"])

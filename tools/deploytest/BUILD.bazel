@@ -1,0 +1,60 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "deploytest",
+    srcs = [
+        "audit.go",
+        "driver.go",
+        "fakecmd.go",
+        "guard.go",
+        "runfiles.go",
+        "runner.go",
+        "scenario.go",
+        "session.go",
+    ],
+    importpath = "strimserver/tools/deploytest",
+)
+
+go_test(
+    name = "deploytest_test",
+    size = "small",
+    srcs = [
+        "audit_test.go",
+        "driver_test.go",
+        "fakecmd_test.go",
+        "guard_test.go",
+        "scenario_test.go",
+        "session_test.go",
+    ],
+    data = [
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
+    ],
+    embed = [":deploytest"],
+    pure = "on",
+)
+
+go_test(
+    name = "deploy_audit_test",
+    size = "small",
+    srcs = [
+        "deploy_audit_test.go",
+    ],
+    data = [
+        "//deploy/aws:deploy.sh",
+        "//deploy/aws:fish-deploy.sh",
+        "//deploy/aws:imdslib.sh",
+        "//deploy/aws:setup-gpu.sh",
+        "//deploy/aws:stackctl-phase0-inventory.sh",
+        "//deploy/aws:stackctl-setup.sh",
+        "//deploy/aws/lib:aws_profile.sh",
+        "//deploy/aws/lib:deploy.sh",
+        "//deploy/aws/lib:nvidia.sh",
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
+    ],
+    embed = [":deploytest"],
+    pure = "on",
+)

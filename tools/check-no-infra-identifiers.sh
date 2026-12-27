@@ -19,7 +19,7 @@
 # The scan is limited to files git would actually commit: tracked files plus
 # untracked non-ignored files (`git ls-files -c -o --exclude-standard`).
 # Gitignored local files (.env, deploy/aws/__pycache__/, go/, tools/local-obs/,
-# tools/stream-mode/, bazel-*, build artifacts like tools/ffmpeg-dist/out.log)
+# tools/stream-mode/, bazel-*, and build artifacts)
 # hold real identifiers but can never be committed, so they must not block commits.
 #
 # Excluded path: the guard's own file (its pattern configuration must be able
@@ -32,7 +32,7 @@ if [[ -z "${STRIMSERVER_INFRA_IDENTIFIERS:-}" ]]; then
   echo "error: STRIMSERVER_INFRA_IDENTIFIERS is unset; the infra-identifier guard would" >&2
   echo "       silently skip detection. Set it to the pipe-separated identifier regex." >&2
   echo "       For the git hook, export it before running the hook; in CI, pass it from" >&2
-  echo "       the repository secret INFRA_IDENTIFIERS (see .github/workflows/no-infra-identifiers.yml)." >&2
+  echo "       the repository secret INFRA_IDENTIFIERS (see the repository secret INFRA_IDENTIFIERS)." >&2
   exit 1
 fi
 
