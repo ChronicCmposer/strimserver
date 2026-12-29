@@ -57,7 +57,10 @@ or **skip** to print the manual relaunch command instead.
 
 `launch-streamdeck.zsh` sources `$LOCAL_ENCODER_ENV` and
 launches the Elgato Stream Deck app with `STRIMSERVER_URL`
-exported. Install it to `/usr/local/bin` — the location the
+exported. It also runs `launchctl setenv STRIMSERVER_URL`, so
+later reopens of the app in the same login session get the URL.
+An app that is already running keeps its old environment until
+you quit it. Install it to `/usr/local/bin` — the location the
 LaunchAgent and `configure-local-encoder.zsh` expect:
 
 ```bash

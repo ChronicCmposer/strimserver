@@ -34,6 +34,14 @@ if [[ -z "${STRIMSERVER_URL:-}" ]]; then
   exit 1
 fi
 
+# `open -a` only activates an app that is already running, and a normal reopen
+# never sees this script's environment. Set the URL in the login session too, so
+# apps launched after this point inherit it. It lasts until logout or reboot.
+if ! launchctl setenv STRIMSERVER_URL "$STRIMSERVER_URL"; then
+  print -u2 "error: 'launchctl setenv STRIMSERVER_URL' failed"
+  exit 1
+fi
+
 if ! open -a "Elgato Stream Deck"; then
   print -u2 "error: failed to launch Elgato Stream Deck ('open -a' exited non-zero)"
   exit 1
