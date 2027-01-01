@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, RwLock};
 use std::thread;
@@ -16,6 +16,11 @@ use strimserver_v2::control::{
     apply_command, CommandError, ControlAction, ControlContext, ControlHandle, StatusBus,
 };
 use strimserver_v2::control::metrics::Metrics;
+use strimserver_openssl::{TlsClientContext, TlsServerContext};
+
+mod test_tls;
+
+use test_tls::{TestClient, TestPki};
 use strimserver_v2::health::{
     ControlHealth, GpuHealth, HealthReason, HealthSnapshot, SrtHealth,
 };
@@ -40,57 +45,6 @@ fn request_error(raw: Vec<u8>) -> RequestError {
         Ok(_) => panic!("request should be rejected"),
         Err(error) => error,
     }
-}
-
-fn ws_subscribe(addr: SocketAddr) -> (String, String) {
-    let mut stream = TcpStream::connect(addr).expect("connect websocket");
-    stream
-        .set_read_timeout(Some(IO_WAIT))
-        .expect("websocket read timeout");
-    let mut reader = BufReader::new(stream.try_clone().expect("clone websocket"));
-    write!(
-        stream,
-        "GET /subscribe HTTP/1.1\r\n\
-         Host: localhost\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-         Sec-WebSocket-Version: 13\r\n\r\n"
-    )
-    .expect("write handshake");
-    stream.flush().expect("flush handshake");
-
-    let mut head = String::new();
-    loop {
-        let mut line = String::new();
-        let read = reader.read_line(&mut line).expect("read handshake line");
-        assert!(read > 0, "server closed before the handshake response");
-        head.push_str(&line);
-        if line == "\r\n" {
-            break;
-        }
-    }
-    (head, read_ws_text_frame(&mut reader))
-}
-
-fn read_ws_text_frame<R: Read>(reader: &mut R) -> String {
-    let mut header = [0u8; 2];
-    reader.read_exact(&mut header).expect("read frame header");
-    assert_eq!(header[0] & 0x0f, 1, "expected a text frame");
-    assert_eq!(header[1] & 0x80, 0, "server frames are unmasked");
-    let mut length = usize::from(header[1] & 0x7f);
-    if length == 126 {
-        let mut extended = [0u8; 2];
-        reader.read_exact(&mut extended).expect("read 16-bit length");
-        length = usize::from(u16::from_be_bytes(extended));
-    } else if length == 127 {
-        let mut extended = [0u8; 8];
-        reader.read_exact(&mut extended).expect("read 64-bit length");
-        length = usize::try_from(u64::from_be_bytes(extended)).expect("frame length");
-    }
-    let mut payload = vec![0u8; length];
-    reader.read_exact(&mut payload).expect("read frame payload");
-    String::from_utf8(payload).expect("text frame utf-8")
 }
 
 fn assert_instance_idle_shape(value: &serde_json::Value) {
@@ -528,31 +482,159 @@ fn ef1_restrictive_umask_makes_new_files_private() {
     assert_eq!(mode & 0o020, 0, "created file {mode:o} is group-writable");
 }
 
-fn http_exchange(addr: std::net::SocketAddr, raw: &[u8]) -> (String, String) {
-    let mut stream = TcpStream::connect(addr).expect("connect to control server");
-    stream.set_read_timeout(Some(IO_WAIT)).expect("read timeout");
-    stream
-        .set_write_timeout(Some(IO_WAIT))
-        .expect("write timeout");
-    stream.write_all(raw).expect("write request");
-    let mut buffer = Vec::new();
-    stream.read_to_end(&mut buffer).expect("read response");
+fn test_context(tls: Arc<TlsServerContext>, token: Option<&str>) -> Arc<ControlContext> {
+    let bus = Arc::new(StatusBus::new(
+        ControllerState::new(Duration::ZERO).snapshot(),
+    ));
+    let (commands, _command_rx) = bounded(8);
+    Arc::new(ControlContext {
+        control: ControlHandle::new(commands, bus),
+        auth: Arc::new(Auth::from_token(token).expect("test auth config")),
+        metrics: Arc::new(Metrics::new(TEST_BUILD_VERSION, "e2e")),
+        health: Arc::new(RwLock::new(HealthSnapshot::starting())),
+        telemetry: Arc::new(strimserver_v2::control::telemetry::TelemetryBus::new(16, 8)),
+        tls,
+        version: TEST_BUILD_VERSION.to_owned(),
+        commit: "e2e".to_owned(),
+    })
+}
+
+fn start_server(context: Arc<ControlContext>) -> ControlServer {
+    ControlServer::start("127.0.0.1:0".parse().expect("loopback address"), context)
+        .expect("start control server")
+}
+
+fn read_head(client: &mut TestClient, timeout: Duration) -> String {
+    let deadline = Instant::now() + timeout;
+    let mut head = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out reading response head");
+        let mut byte = [0u8; 1];
+        let read = client
+            .read_some(&mut byte, remaining)
+            .expect("read response head byte");
+        assert_ne!(
+            read,
+            0,
+            "server closed before response head: {}",
+            String::from_utf8_lossy(&head)
+        );
+        head.push(byte[0]);
+        if head.ends_with(b"\r\n\r\n") {
+            return String::from_utf8(head).expect("utf8 response head");
+        }
+        assert!(head.len() <= 64 * 1024, "response head too large");
+    }
+}
+
+fn read_exact_client(client: &mut TestClient, buffer: &mut [u8], timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    let mut offset = 0usize;
+    while offset < buffer.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out reading TLS WebSocket frame");
+        let read = client
+            .read_some(&mut buffer[offset..], remaining)
+            .expect("read TLS WebSocket frame");
+        assert_ne!(read, 0, "TLS stream closed during WebSocket frame");
+        offset += read;
+    }
+}
+
+fn read_ws_text_frame(client: &mut TestClient, timeout: Duration) -> String {
+    let deadline = Instant::now() + timeout;
+    let mut header = [0u8; 2];
+    read_exact_client(client, &mut header, timeout);
+    assert_eq!(header[0] & 0x0f, 1, "expected a text frame");
+    assert_eq!(header[1] & 0x80, 0, "server frames are unmasked");
+    let mut length = usize::from(header[1] & 0x7f);
+    if length == 126 {
+        let mut extended = [0u8; 2];
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        read_exact_client(client, &mut extended, remaining);
+        length = usize::from(u16::from_be_bytes(extended));
+    } else if length == 127 {
+        let mut extended = [0u8; 8];
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        read_exact_client(client, &mut extended, remaining);
+        length = usize::try_from(u64::from_be_bytes(extended)).expect("frame length");
+    }
+    let mut payload = vec![0u8; length];
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    read_exact_client(client, &mut payload, remaining);
+    String::from_utf8(payload).expect("text frame utf-8")
+}
+
+fn ws_handshake(addr: SocketAddr, context: &TlsClientContext) -> (TestClient, String) {
+    let mut client = TestClient::connect(addr, context, IO_WAIT).expect("connect websocket");
+    client
+        .write_all(
+            b"GET /subscribe HTTP/1.1\r\n\
+              Host: localhost\r\n\
+              Upgrade: websocket\r\n\
+              Connection: Upgrade\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+              Sec-WebSocket-Version: 13\r\n\r\n",
+        )
+        .expect("write handshake");
+    let head = read_head(&mut client, IO_WAIT);
+    assert!(head.starts_with("HTTP/1.1 101"), "headers: {head}");
+    (client, head)
+}
+
+fn ws_subscribe(addr: SocketAddr, context: &TlsClientContext) -> (String, String) {
+    let (mut client, head) = ws_handshake(addr, context);
+    let frame = read_ws_text_frame(&mut client, IO_WAIT);
+    (head, frame)
+}
+
+fn http_exchange(
+    addr: SocketAddr,
+    raw: &[u8],
+    context: &TlsClientContext,
+) -> (String, String) {
+    let mut client =
+        TestClient::connect(addr, context, IO_WAIT).expect("connect to control server");
+    client.write_all(raw).expect("write request");
+    let buffer = client.read_to_end(IO_WAIT).expect("read response");
+    client.shutdown();
     let text = String::from_utf8_lossy(&buffer).into_owned();
     let split = text.find("\r\n\r\n").expect("response header terminator");
     (text[..split + 4].to_owned(), text[split + 4..].to_owned())
 }
 
-fn get(addr: std::net::SocketAddr, path: &str) -> (String, String) {
+fn get(addr: SocketAddr, path: &str, context: &TlsClientContext) -> (String, String) {
     let request = format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
-    http_exchange(addr, request.as_bytes())
+    http_exchange(addr, request.as_bytes(), context)
 }
 
-fn post(addr: std::net::SocketAddr, path: &str, body: &str) -> (String, String) {
+fn post(
+    addr: SocketAddr,
+    path: &str,
+    body: &str,
+    context: &TlsClientContext,
+) -> (String, String) {
     let request = format!(
         "POST {path} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    http_exchange(addr, request.as_bytes())
+    http_exchange(addr, request.as_bytes(), context)
+}
+
+fn plaintext_exchange(addr: SocketAddr, raw: &[u8]) -> Vec<u8> {
+    let mut stream = TcpStream::connect(addr).expect("connect plaintext");
+    stream
+        .set_read_timeout(Some(IO_WAIT))
+        .expect("read timeout");
+    stream
+        .set_write_timeout(Some(IO_WAIT))
+        .expect("write timeout");
+    let _ = stream.write_all(raw);
+    let _ = stream.flush();
+    let mut buffer = Vec::new();
+    let _ = stream.read_to_end(&mut buffer);
+    buffer
 }
 
 fn assert_build_headers(headers: &str) {
@@ -566,8 +648,49 @@ fn assert_build_headers(headers: &str) {
     );
 }
 
+fn assert_client_rejected(
+    addr: SocketAddr,
+    context: &TlsClientContext,
+    label: &str,
+) {
+    let request = b"GET /status HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+    let started = Instant::now();
+    let rejection = match TestClient::connect(addr, context, IO_WAIT) {
+        Err(error) => error,
+        Ok(mut client) => match client.write_all(request) {
+            Err(error) => error,
+            Ok(()) => {
+                let mut buffer = [0u8; 256];
+                match client.read_some(&mut buffer, Duration::from_secs(2)) {
+                    Ok(0) => std::io::Error::new(
+                        ErrorKind::UnexpectedEof,
+                        "connection closed without an HTTP response",
+                    ),
+                    Ok(count) => panic!(
+                        "{label}: server served the request: {}",
+                        String::from_utf8_lossy(&buffer[..count])
+                    ),
+                    Err(error) => error,
+                }
+            }
+        },
+    };
+    assert_ne!(
+        rejection.kind(),
+        ErrorKind::TimedOut,
+        "{label}: server did not reject promptly: {rejection}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{label}: rejection took {:?}",
+        started.elapsed()
+    );
+}
+
 #[test]
 fn control_server_e2e_serves_the_frozen_wire_contract() {
+    let pki = TestPki::new();
+    let client_ctx = pki.client_context();
     let bus = Arc::new(StatusBus::new(
         ControllerState::new(Duration::ZERO).snapshot(),
     ));
@@ -590,6 +713,7 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
         telemetry: Arc::new(
             strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
         ),
+        tls: pki.server_context(),
         version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
@@ -600,13 +724,13 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
     .expect("start control server");
     let addr = server.local_addr();
 
-    let (headers, body) = get(addr, "/healthz");
+    let (headers, body) = get(addr, "/healthz", &client_ctx);
     assert!(headers.starts_with("HTTP/1.1 503"), "headers: {headers}");
     assert_build_headers(&headers);
     let health: serde_json::Value = serde_json::from_str(&body).expect("healthz json");
     assert_eq!(health["status"], "starting");
 
-    let (headers, body) = get(addr, "/status");
+    let (headers, body) = get(addr, "/status", &client_ctx);
     assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
     assert_build_headers(&headers);
     let status: serde_json::Value = serde_json::from_str(&body).expect("status json");
@@ -637,21 +761,35 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
         );
     }
 
+    let (headers, body) = get(addr, "/metrics", &client_ctx);
+    assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
+    assert_build_headers(&headers);
+    assert!(
+        body.contains("strimserver_health_status{status=\"starting\"} 1"),
+        "metrics: {body}"
+    );
+
     let (headers, body) = post(
         addr,
         "/control",
         r#"{"component":"egress","action":"start","durationSec":60}"#,
+        &client_ctx,
     );
     assert!(headers.starts_with("HTTP/1.1 204"), "headers: {headers}");
     assert_build_headers(&headers);
     assert!(body.is_empty(), "204 body must be empty, got {body:?}");
 
-    let (headers, body) = post(addr, "/event", r#"{"path":"ingress0","status":"ready"}"#);
+    let (headers, body) = post(
+        addr,
+        "/event",
+        r#"{"path":"ingress0","status":"ready"}"#,
+        &client_ctx,
+    );
     assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
     assert_build_headers(&headers);
     assert_eq!(body, r#"{"accepted":true}"#);
 
-    let (_, body) = get(addr, "/status");
+    let (_, body) = get(addr, "/status", &client_ctx);
     let status: serde_json::Value = serde_json::from_str(&body).expect("status json");
     assert_eq!(
         status["stages"]["single_stage_egress"]["desired"],
@@ -662,7 +800,7 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
     assert_eq!(status["instanceIdle"]["state"], "egress_running");
     assert_eq!(status["instanceIdle"]["remainingSec"], 0);
 
-    let (headers, frame) = ws_subscribe(addr);
+    let (headers, frame) = ws_subscribe(addr, &client_ctx);
     assert!(headers.starts_with("HTTP/1.1 101"), "headers: {headers}");
     let lower_headers = headers.to_ascii_lowercase();
     assert!(
@@ -692,6 +830,8 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
 
 #[test]
 fn subscribe_initial_and_update_frames_carry_exact_instance_idle_shape() {
+    let pki = TestPki::new();
+    let client_ctx = pki.client_context();
     let bus = Arc::new(StatusBus::new(
         ControllerState::new(Duration::ZERO).snapshot(),
     ));
@@ -713,6 +853,7 @@ fn subscribe_initial_and_update_frames_carry_exact_instance_idle_shape() {
         telemetry: Arc::new(
             strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
         ),
+        tls: pki.server_context(),
         version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
@@ -723,33 +864,10 @@ fn subscribe_initial_and_update_frames_carry_exact_instance_idle_shape() {
     .expect("start control server");
     let addr = server.local_addr();
 
-    let mut stream = TcpStream::connect(addr).expect("connect websocket");
-    stream.set_read_timeout(Some(IO_WAIT)).expect("read timeout");
-    let mut reader = BufReader::new(stream.try_clone().expect("clone websocket"));
-    write!(
-        stream,
-        "GET /subscribe HTTP/1.1\r\n\
-         Host: localhost\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-         Sec-WebSocket-Version: 13\r\n\r\n"
-    )
-    .expect("write handshake");
-    stream.flush().expect("flush handshake");
-    let mut head = String::new();
-    loop {
-        let mut line = String::new();
-        let read = reader.read_line(&mut line).expect("read handshake line");
-        assert!(read > 0, "server closed before the handshake response");
-        head.push_str(&line);
-        if line == "\r\n" {
-            break;
-        }
-    }
+    let (mut client, head) = ws_handshake(addr, &client_ctx);
     assert!(head.starts_with("HTTP/1.1 101"), "headers: {head}");
 
-    let initial = read_ws_text_frame(&mut reader);
+    let initial = read_ws_text_frame(&mut client, IO_WAIT);
     let initial: serde_json::Value = serde_json::from_str(&initial).expect("initial frame json");
     assert_instance_idle_shape(&initial["instanceIdle"]);
     assert_eq!(initial["instanceIdle"]["state"], "boot_grace");
@@ -758,78 +876,40 @@ fn subscribe_initial_and_update_frames_carry_exact_instance_idle_shape() {
         addr,
         "/control",
         r#"{"component":"egress","action":"start","durationSec":60}"#,
+        &client_ctx,
     );
     assert!(headers.starts_with("HTTP/1.1 204"), "headers: {headers}");
     assert!(body.is_empty(), "204 body must be empty, got {body:?}");
 
-    let update = read_ws_text_frame(&mut reader);
+    let update = read_ws_text_frame(&mut client, IO_WAIT);
     let update: serde_json::Value = serde_json::from_str(&update).expect("update frame json");
     assert_instance_idle_shape(&update["instanceIdle"]);
     assert_eq!(update["instanceIdle"]["state"], "egress_running");
     assert_eq!(update["instanceIdle"]["remainingSec"], 0);
     assert_eq!(update["stages"]["single_stage_egress"]["desired"], "running");
 
+    let started = Instant::now();
     server.shutdown();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "shutdown with a live TLS WebSocket exceeded the bound"
+    );
     drop(server);
+    drop(client);
     drop(context);
     let _ = responder.join();
 }
 
 #[test]
 fn ws_oversized_text_frame_is_closed() {
-    let bus = Arc::new(StatusBus::new(
-        ControllerState::new(Duration::ZERO).snapshot(),
-    ));
-    let (commands, command_rx) = bounded(8);
-    let handle = ControlHandle::new(commands, bus.clone());
-    let responder = thread::spawn(move || {
-        let mut state = ControllerState::new(Duration::ZERO);
-        while let Ok(command) = command_rx.recv() {
-            let _ = apply_command(&mut state, command);
-            bus.publish(state.snapshot());
-        }
-    });
-    let context = Arc::new(ControlContext {
-        control: handle,
-        auth: Arc::new(Auth::from_token(None).expect("auth disabled")),
-        metrics: Arc::new(Metrics::new(TEST_BUILD_VERSION, "e2e")),
-        health: Arc::new(RwLock::new(HealthSnapshot::starting())),
-        telemetry: Arc::new(
-            strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
-        ),
-        version: TEST_BUILD_VERSION.to_owned(),
-        commit: "e2e".to_owned(),
-    });
-    let mut server = ControlServer::start(
-        "127.0.0.1:0".parse().expect("loopback address"),
-        context,
-    )
-    .expect("start control server");
+    let pki = TestPki::new();
+    let client_ctx = pki.client_context();
+    let context = test_context(pki.server_context(), None);
+    let mut server = start_server(context);
     let addr = server.local_addr();
 
-    let mut stream = TcpStream::connect(addr).expect("connect websocket");
-    stream.set_read_timeout(Some(IO_WAIT)).expect("read timeout");
-    let mut reader = BufReader::new(stream.try_clone().expect("clone websocket"));
-    write!(
-        stream,
-        "GET /subscribe HTTP/1.1\r\n\
-         Host: localhost\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-         Sec-WebSocket-Version: 13\r\n\r\n"
-    )
-    .expect("write handshake");
-    stream.flush().expect("flush handshake");
-    loop {
-        let mut line = String::new();
-        let read = reader.read_line(&mut line).expect("read handshake line");
-        assert!(read > 0, "server closed before the handshake response");
-        if line == "\r\n" {
-            break;
-        }
-    }
-    let _ = read_ws_text_frame(&mut reader);
+    let (mut client, _head) = ws_handshake(addr, &client_ctx);
+    let _ = read_ws_text_frame(&mut client, IO_WAIT);
 
     let payload_len = 1024 * 1024usize;
     let mut frame = Vec::with_capacity(payload_len + 14);
@@ -838,23 +918,26 @@ fn ws_oversized_text_frame_is_closed() {
     frame.extend_from_slice(&(payload_len as u64).to_be_bytes());
     frame.extend_from_slice(&[0, 0, 0, 0]);
     frame.extend(std::iter::repeat_n(0u8, payload_len));
-    let mut closed = stream.write_all(&frame).is_err();
-    let _ = stream.flush();
+    let mut closed = client.write_all(&frame).is_err();
 
     let mut scratch = [0u8; 1024];
     let started = Instant::now();
     while !closed && started.elapsed() < IO_WAIT {
-        match reader.read(&mut scratch) {
+        let remaining = IO_WAIT.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            break;
+        }
+        match client.read_some(&mut scratch, remaining) {
             Ok(0) => {
                 closed = true;
                 break;
             }
             Ok(_) => {}
             Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
-                    || error.kind() == std::io::ErrorKind::TimedOut =>
+                if error.kind() == ErrorKind::WouldBlock
+                    || error.kind() == ErrorKind::TimedOut =>
             {
-                break
+                break;
             }
             Err(_) => {
                 closed = true;
@@ -865,11 +948,12 @@ fn ws_oversized_text_frame_is_closed() {
     assert!(closed, "server must close an oversized WebSocket frame");
     server.shutdown();
     drop(server);
-    let _ = responder.join();
 }
 
 #[test]
 fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
+    let pki = TestPki::new();
+    let client_ctx = pki.client_context();
     let bus = Arc::new(StatusBus::new(
         ControllerState::new(Duration::ZERO).snapshot(),
     ));
@@ -886,6 +970,7 @@ fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
         telemetry: Arc::new(
             strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
         ),
+        tls: pki.server_context(),
         version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
@@ -897,31 +982,8 @@ fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
     .expect("start control server");
     let addr = server.local_addr();
 
-    let mut stream = TcpStream::connect(addr).expect("connect websocket");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(6)))
-        .expect("read timeout");
-    let mut reader = BufReader::new(stream.try_clone().expect("clone websocket"));
-    write!(
-        stream,
-        "GET /subscribe HTTP/1.1\r\n\
-         Host: localhost\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-         Sec-WebSocket-Version: 13\r\n\r\n"
-    )
-    .expect("write handshake");
-    stream.flush().expect("flush handshake");
-    loop {
-        let mut line = String::new();
-        let read = reader.read_line(&mut line).expect("read handshake line");
-        assert!(read > 0, "server closed before the handshake response");
-        if line == "\r\n" {
-            break;
-        }
-    }
-    let _ = read_ws_text_frame(&mut reader);
+    let (mut client, _head) = ws_handshake(addr, &client_ctx);
+    let _ = read_ws_text_frame(&mut client, IO_WAIT);
 
     let marker = format!("D03-MARKER-{}", "x".repeat(900_000));
     let mut state = ControllerState::new(Duration::ZERO);
@@ -929,35 +991,30 @@ fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
     bus.publish(state.snapshot());
     thread::sleep(Duration::from_millis(200));
 
-    let frame = read_ws_text_frame(&mut reader);
+    let frame = read_ws_text_frame(&mut client, Duration::from_secs(6));
     assert!(
         frame.contains("D03-MARKER-"),
         "slow client did not receive the latest snapshot: {} bytes",
         frame.len()
     );
 
-    stream
-        .set_read_timeout(Some(Duration::from_millis(300)))
-        .expect("short read timeout");
     let mut extra_header = [0u8; 2];
-    match reader.read_exact(&mut extra_header) {
-        Ok(()) => panic!(
+    match client.read_some(&mut extra_header, Duration::from_millis(300)) {
+        Ok(0) => panic!("connection closed after one snapshot"),
+        Ok(_) => panic!(
             "duplicate WebSocket frame delivered after a blocked write (header {extra_header:?})"
         ),
         Err(error)
-            if error.kind() == std::io::ErrorKind::WouldBlock
-                || error.kind() == std::io::ErrorKind::TimedOut => {}
+            if error.kind() == ErrorKind::WouldBlock
+                || error.kind() == ErrorKind::TimedOut => {}
         Err(error) => panic!("unexpected read error after one snapshot: {error}"),
     }
 
-    stream
-        .set_read_timeout(Some(Duration::from_secs(6)))
-        .expect("restore read timeout");
     let second = format!("D16-SECOND-{}", "y".repeat(1024));
     let mut state = ControllerState::new(Duration::ZERO);
     state.set_last_error(Some(second));
     bus.publish(state.snapshot());
-    let frame = read_ws_text_frame(&mut reader);
+    let frame = read_ws_text_frame(&mut client, Duration::from_secs(6));
     assert!(
         frame.contains("D16-SECOND-"),
         "connection was not usable after the blocked write: {} bytes",
@@ -971,48 +1028,23 @@ fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
 
 #[test]
 fn concurrent_ws_close_and_accept_does_not_poison_new_connections() {
-    let bus = Arc::new(StatusBus::new(
-        ControllerState::new(Duration::ZERO).snapshot(),
-    ));
-    let (commands, command_rx) = bounded(8);
-    let handle = ControlHandle::new(commands, bus.clone());
-    let responder = thread::spawn(move || {
-        while command_rx.recv().is_ok() {}
-    });
-    let context = Arc::new(ControlContext {
-        control: handle,
-        auth: Arc::new(Auth::from_token(None).expect("auth disabled")),
-        metrics: Arc::new(Metrics::new(TEST_BUILD_VERSION, "e2e")),
-        health: Arc::new(RwLock::new(HealthSnapshot::starting())),
-        telemetry: Arc::new(
-            strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
-        ),
-        version: TEST_BUILD_VERSION.to_owned(),
-        commit: "e2e".to_owned(),
-    });
-    let mut server = ControlServer::start(
-        "127.0.0.1:0".parse().expect("loopback address"),
-        context,
-    )
-    .expect("start control server");
+    let pki = TestPki::new();
+    let client_ctx = pki.client_context();
+    let context = test_context(pki.server_context(), None);
+    let mut server = start_server(context);
     let addr = server.local_addr();
 
     for _ in 0..40 {
-        let stream = TcpStream::connect(addr).expect("connect websocket");
-        stream
-            .set_read_timeout(Some(IO_WAIT))
-            .expect("read timeout");
-        let mut writer = stream.try_clone().expect("clone");
-        write!(
-            writer,
-            "GET /subscribe HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
-        )
-        .expect("write handshake");
-        let _ = writer.flush();
-        drop(writer);
-        drop(stream);
+        let mut client = TestClient::connect(addr, &client_ctx, IO_WAIT)
+            .expect("connect websocket");
+        client
+            .write_all(
+                b"GET /subscribe HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+            )
+            .expect("write handshake");
+        drop(client);
 
-        let (headers, _) = get(addr, "/status");
+        let (headers, _) = get(addr, "/status", &client_ctx);
         assert!(
             headers.starts_with("HTTP/1.1 200"),
             "a connection accepted after a WS close must still be served: {headers}"
@@ -1021,11 +1053,12 @@ fn concurrent_ws_close_and_accept_does_not_poison_new_connections() {
 
     server.shutdown();
     drop(server);
-    let _ = responder.join();
 }
 
 #[test]
 fn telemetry_sse_streams_a_framed_event_over_loopback() {
+    let pki = TestPki::new();
+    let client_ctx = pki.client_context();
     let bus = Arc::new(StatusBus::new(
         ControllerState::new(Duration::ZERO).snapshot(),
     ));
@@ -1040,6 +1073,7 @@ fn telemetry_sse_streams_a_framed_event_over_loopback() {
         metrics: Arc::new(Metrics::new(TEST_BUILD_VERSION, "e2e")),
         health: Arc::new(RwLock::new(HealthSnapshot::starting())),
         telemetry: telemetry.clone(),
+        tls: pki.server_context(),
         version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
@@ -1050,21 +1084,11 @@ fn telemetry_sse_streams_a_framed_event_over_loopback() {
     .expect("start control server");
     let addr = server.local_addr();
 
-    let mut stream = TcpStream::connect(addr).expect("connect");
-    stream
-        .set_read_timeout(Some(IO_WAIT))
-        .expect("read timeout");
-    stream
+    let mut client = TestClient::connect(addr, &client_ctx, IO_WAIT).expect("connect");
+    client
         .write_all(b"GET /telemetry HTTP/1.1\r\nHost: test\r\n\r\n")
         .expect("write request");
-    let mut head = Vec::new();
-    let mut byte = [0u8; 1];
-    while !head.ends_with(b"\r\n\r\n") {
-        let read = stream.read(&mut byte).expect("read head");
-        assert_ne!(read, 0, "connection closed before head");
-        head.push(byte[0]);
-    }
-    let head = String::from_utf8(head).expect("utf8 head");
+    let head = read_head(&mut client, IO_WAIT);
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(head.contains("Content-Type: text/event-stream"));
     assert!(head.contains("Cache-Control: no-cache"));
@@ -1073,14 +1097,19 @@ fn telemetry_sse_streams_a_framed_event_over_loopback() {
 
     telemetry.publish(b"event: trace\ndata: {\"x\":1}\n\n".to_vec());
     let mut event = Vec::new();
+    let mut byte = [0u8; 1];
     let deadline = Instant::now() + IO_WAIT;
     while !event.ends_with(b"\n\n") && Instant::now() < deadline {
-        match stream.read(&mut byte) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match client.read_some(&mut byte, remaining) {
             Ok(0) => break,
             Ok(_) => event.push(byte[0]),
             Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
-                    || error.kind() == std::io::ErrorKind::TimedOut =>
+                if error.kind() == ErrorKind::WouldBlock
+                    || error.kind() == ErrorKind::TimedOut =>
             {
                 break;
             }
@@ -1091,5 +1120,188 @@ fn telemetry_sse_streams_a_framed_event_over_loopback() {
     assert!(event.contains("event: trace"), "event: {event}");
     assert!(event.contains("data: {\"x\":1}"), "event: {event}");
 
+    let started = Instant::now();
     server.shutdown();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "shutdown with a live TLS SSE stream exceeded the bound"
+    );
+    drop(server);
+    drop(client);
+}
+
+#[test]
+fn plaintext_control_request_is_rejected_before_http() {
+    let pki = TestPki::new();
+    let context = test_context(pki.server_context(), None);
+    let mut server = start_server(context);
+    let addr = server.local_addr();
+
+    let response = plaintext_exchange(
+        addr,
+        b"GET /healthz HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+    );
+    assert!(
+        !response.windows(5).any(|window| window == b"HTTP/"),
+        "plaintext request received an HTTP response: {:?}",
+        String::from_utf8_lossy(&response)
+    );
+
+    let client_ctx = pki.client_context();
+    let (headers, _) = get(addr, "/status", &client_ctx);
+    assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
+
+    server.shutdown();
+    drop(server);
+}
+
+#[test]
+fn missing_and_untrusted_client_certificates_are_rejected() {
+    let pki = TestPki::new();
+    let context = test_context(pki.server_context(), None);
+    let mut server = start_server(context);
+    let addr = server.local_addr();
+
+    let anonymous = pki.anonymous_client_context();
+    assert_client_rejected(addr, &anonymous, "missing client certificate");
+
+    let rogue = pki.rogue_client_context();
+    assert_client_rejected(addr, &rogue, "untrusted client certificate");
+
+    let client_ctx = pki.client_context();
+    for path in ["/healthz", "/status", "/metrics"] {
+        let (headers, _) = get(addr, path, &client_ctx);
+        assert!(
+            headers.starts_with("HTTP/1.1 200") || headers.starts_with("HTTP/1.1 503"),
+            "{path} returned: {headers}"
+        );
+    }
+
+    server.shutdown();
+    drop(server);
+}
+
+#[test]
+fn bearer_token_is_only_an_additional_check_after_mtls() {
+    let pki = TestPki::new();
+    let context = test_context(pki.server_context(), Some("sekret"));
+    let mut server = start_server(context);
+    let addr = server.local_addr();
+    let client_ctx = pki.client_context();
+
+    let (headers, _) = get(addr, "/status", &client_ctx);
+    assert!(headers.starts_with("HTTP/1.1 401"), "headers: {headers}");
+
+    let request = "GET /status HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer sekret\r\nConnection: close\r\n\r\n";
+    let (headers, _) = http_exchange(addr, request.as_bytes(), &client_ctx);
+    assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
+
+    let plaintext = plaintext_exchange(
+        addr,
+        b"GET /status HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer sekret\r\nConnection: close\r\n\r\n",
+    );
+    assert!(
+        !plaintext.windows(5).any(|window| window == b"HTTP/"),
+        "bearer token without mTLS received an HTTP response: {:?}",
+        String::from_utf8_lossy(&plaintext)
+    );
+
+    let anonymous = pki.anonymous_client_context();
+    assert_client_rejected(addr, &anonymous, "bearer token without a client certificate");
+
+    server.shutdown();
+    drop(server);
+}
+
+#[test]
+fn tls_partial_reads_and_mid_request_disconnects_are_bounded() {
+    let pki = TestPki::new();
+    let context = test_context(pki.server_context(), None);
+    let mut server = start_server(context);
+    let addr = server.local_addr();
+    let client_ctx = pki.client_context();
+
+    let mut partial = TestClient::connect(addr, &client_ctx, IO_WAIT).expect("connect");
+    partial
+        .write_all(b"GET /status HTTP/1.1\r\nHost: test\r\n")
+        .expect("write request prefix");
+    thread::sleep(Duration::from_millis(50));
+    partial
+        .write_all(b"Connection: close\r\n\r\n")
+        .expect("write request suffix");
+    let response = partial.read_to_end(IO_WAIT).expect("read response");
+    let text = String::from_utf8_lossy(&response);
+    assert!(text.starts_with("HTTP/1.1 200"), "response: {text}");
+    assert!(text.contains("\r\n\r\n"), "response: {text}");
+
+    let mut dropped = TestClient::connect(addr, &client_ctx, IO_WAIT).expect("connect");
+    dropped
+        .write_all(b"GET /status HTTP/1.1\r\nHost:")
+        .expect("write partial request");
+    drop(dropped);
+    thread::sleep(Duration::from_millis(50));
+
+    let mut raw_partial = TcpStream::connect(addr).expect("connect raw");
+    raw_partial
+        .set_write_timeout(Some(IO_WAIT))
+        .expect("write timeout");
+    raw_partial
+        .write_all(&[0x16, 0x03, 0x01, 0x00, 0x40, 0x01, 0x00])
+        .expect("write partial TLS record");
+    drop(raw_partial);
+    thread::sleep(Duration::from_millis(50));
+
+    let (headers, _) = get(addr, "/status", &client_ctx);
+    assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
+
+    server.shutdown();
+    drop(server);
+}
+
+#[test]
+fn stalled_tls_handshakes_are_closed_at_the_io_timeout() {
+    let pki = TestPki::new();
+    let context = test_context(pki.server_context(), None);
+    let mut server = start_server(context);
+    let addr = server.local_addr();
+
+    let mut stalled = TcpStream::connect(addr).expect("connect raw");
+    stalled
+        .set_read_timeout(Some(Duration::from_secs(8)))
+        .expect("read timeout");
+    stalled
+        .set_write_timeout(Some(IO_WAIT))
+        .expect("write timeout");
+    stalled
+        .write_all(&[0x16, 0x03, 0x01, 0x00, 0x40, 0x01, 0x00])
+        .expect("write partial TLS record");
+
+    let started = Instant::now();
+    let mut scratch = [0u8; 64];
+    let closed = match stalled.read(&mut scratch) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(error)
+            if error.kind() == ErrorKind::WouldBlock || error.kind() == ErrorKind::TimedOut =>
+        {
+            false
+        }
+        Err(_) => true,
+    };
+    assert!(closed, "server kept a stalled TLS handshake open");
+    assert!(
+        started.elapsed() >= Duration::from_secs(4),
+        "server closed the handshake before the I/O timeout"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(7),
+        "server closed the handshake after the I/O timeout bound"
+    );
+
+    let client_ctx = pki.client_context();
+    let (headers, _) = get(addr, "/status", &client_ctx);
+    assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
+
+    server.shutdown();
+    drop(server);
 }

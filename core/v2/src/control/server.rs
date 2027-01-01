@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -14,9 +14,12 @@ use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::Message;
 use tungstenite::{Error as WsError, WebSocket};
 
+use strimserver_openssl::TlsStatus;
+
 use super::http::{self, AuthOutcome, ParsedRequest};
 use super::routes::{self, Resolution, Route};
 use super::state::StatusSnapshot;
+use super::tls::{PeerIdentity, TlsStream, TlsWants};
 use super::ws::{self, close_frame, is_would_block, PrefixedStream};
 use super::{CommandResult, ControlContext, CONTROLLER_SHUTDOWN_TIMEOUT, HTTP_IO_TIMEOUT};
 use crate::supervisor::lifecycle::{BoundedJoin, DrainOutcome};
@@ -37,6 +40,7 @@ const SSE_WRITE_BUDGET_BYTES: usize = 64 * 1024;
 type ServerHs = ServerHandshake<PrefixedStream, ws::NamedCallback>;
 
 enum Phase {
+    TlsHandshake,
     HttpRead,
     HttpWrite { bytes: Vec<u8>, offset: usize },
     PendingCommand { reply: Receiver<CommandResult> },
@@ -56,9 +60,11 @@ enum Phase {
 
 struct Connection {
     fd: RawFd,
-    stream: Option<TcpStream>,
+    io: Option<TlsStream>,
+    peer: Option<PeerIdentity>,
     read_buf: Vec<u8>,
     phase: Phase,
+    tls_wants: TlsWants,
     deadline: Option<Instant>,
     ws_blocked_since: Option<Instant>,
     closing: bool,
@@ -197,6 +203,9 @@ fn run_loop(
     loop {
         if shutdown.load(Ordering::SeqCst) {
             close_all_websockets(&mut connections, CloseCode::Away, &context);
+            for conn in connections.values_mut() {
+                shutdown_tls(conn);
+            }
             break;
         }
 
@@ -254,11 +263,12 @@ fn run_loop(
             let was_sse = connections
                 .get(&token)
                 .is_some_and(|conn| matches!(conn.phase, Phase::Sse { .. }));
-            if let Some(conn) = connections.remove(&token) {
+            if let Some(mut conn) = connections.remove(&token) {
                 if was_sse && !conn.fd_closed {
                     context.telemetry.release_client();
                 }
                 if !conn.fd_closed {
+                    shutdown_tls(&mut conn);
                     let _ = epoll.delete(conn.fd);
                 }
                 drop(conn);
@@ -285,24 +295,37 @@ fn accept_all(
                     let _ = crate::ffi::net::set_send_buffer(&stream, bytes);
                 }
                 if connections.len() >= MAX_CONNECTIONS {
-                    reject_over_capacity(stream, context);
+                    log::debug!(target: "control", "control connection capacity reached");
                     continue;
                 }
                 if stream.set_nonblocking(true).is_err() {
                     continue;
                 }
+                let tls_stream = match TlsStream::new(&context.tls, stream) {
+                    Ok(tls_stream) => tls_stream,
+                    Err(error) => {
+                        log::debug!(target: "control", "control TLS session setup failed: {error}");
+                        continue;
+                    }
+                };
+                let fd = tls_stream.raw_fd();
                 let token = *next_token;
                 *next_token = next_token.wrapping_add(1).max(FIRST_CONNECTION_TOKEN);
-                if epoll.add(stream.as_raw_fd(), token, true, false).is_err() {
+                if epoll.add(fd, token, true, false).is_err() {
                     continue;
                 }
                 connections.insert(
                     token,
                     Connection {
-                        fd: stream.as_raw_fd(),
-                        stream: Some(stream),
+                        fd,
+                        io: Some(tls_stream),
+                        peer: None,
                         read_buf: Vec::with_capacity(1024),
-                        phase: Phase::HttpRead,
+                        phase: Phase::TlsHandshake,
+                        tls_wants: TlsWants {
+                            read: true,
+                            write: false,
+                        },
                         deadline: Some(Instant::now() + HTTP_IO_TIMEOUT),
                         ws_blocked_since: None,
                         closing: false,
@@ -319,18 +342,6 @@ fn accept_all(
     }
 }
 
-fn reject_over_capacity(mut stream: TcpStream, context: &ControlContext) {
-    let bytes = http::build_response(
-        context,
-        503,
-        Some("text/plain; charset=utf-8"),
-        &[],
-        b"service unavailable\n",
-    );
-    let _ = stream.set_nonblocking(true);
-    let _ = stream.write(&bytes);
-}
-
 fn service_connection(
     conn: &mut Connection,
     readable: bool,
@@ -345,14 +356,18 @@ fn service_connection(
         conn.closing = true;
         return;
     }
+    if matches!(conn.phase, Phase::TlsHandshake) {
+        drive_tls_handshake(conn, context);
+        return;
+    }
     if matches!(conn.phase, Phase::HttpRead) {
-        if readable {
+        if readable || writable {
             read_http(conn, context);
         }
         return;
     }
     if matches!(conn.phase, Phase::HttpWrite { .. }) {
-        if writable {
+        if readable || writable {
             write_http(conn);
         }
         return;
@@ -364,14 +379,89 @@ fn service_connection(
     if matches!(conn.phase, Phase::Ws { .. }) {
         if readable {
             drive_ws_read(conn);
-        }
-        if writable {
+            drive_ws_write(conn);
+        } else if writable {
             drive_ws_write(conn);
         }
         return;
     }
-    if matches!(conn.phase, Phase::Sse { .. }) && writable {
+    if matches!(conn.phase, Phase::Sse { .. })
+        && (writable || (readable && conn.tls_wants.read))
+    {
         flush_sse(conn);
+    }
+}
+
+fn drive_tls_handshake(conn: &mut Connection, context: &ControlContext) {
+    let Some(io) = conn.io.as_mut() else {
+        conn.closing = true;
+        conn.fd_closed = true;
+        return;
+    };
+    match io.handshake() {
+        Ok(TlsStatus::Complete) => match io.peer_verified() {
+            Ok(true) => {}
+            Ok(false) => {
+                log::debug!(target: "control", "control client certificate not verified");
+                conn.closing = true;
+                conn.fd_closed = true;
+                return;
+            }
+            Err(error) => {
+                log::debug!(target: "control", "control client certificate check failed: {error}");
+                conn.closing = true;
+                conn.fd_closed = true;
+                return;
+            }
+        },
+        Ok(TlsStatus::WantRead) | Ok(TlsStatus::WantWrite) => {
+            conn.tls_wants = io.wants();
+            return;
+        }
+        Ok(TlsStatus::Closed) => {
+            conn.closing = true;
+            conn.fd_closed = true;
+            return;
+        }
+        Err(error) => {
+            log::debug!(target: "control", "control TLS handshake rejected: {error}");
+            conn.closing = true;
+            conn.fd_closed = true;
+            return;
+        }
+    }
+    match io.peer_common_name() {
+        Ok(common_name) => {
+            conn.peer = Some(PeerIdentity { common_name });
+        }
+        Err(error) => {
+            log::debug!(target: "control", "control client common name unavailable: {error}");
+            conn.closing = true;
+            conn.fd_closed = true;
+            return;
+        }
+    }
+    conn.tls_wants = io.wants();
+    conn.phase = Phase::HttpRead;
+    conn.deadline = Some(Instant::now() + HTTP_IO_TIMEOUT);
+    read_http(conn, context);
+}
+
+fn shutdown_tls(conn: &mut Connection) {
+    if conn.peer.is_none() {
+        return;
+    }
+    if let Some(io) = conn.io.as_mut() {
+        io.shutdown();
+    }
+    match &mut conn.phase {
+        Phase::WsHandshake { handshake } => {
+            if let Some(mid) = handshake.as_mut() {
+                mid.get_mut().get_mut().shutdown_tls();
+            }
+        }
+        Phase::Ws { socket, .. } => socket.get_mut().shutdown_tls(),
+        _ => {}
     }
 }
 
@@ -385,17 +475,19 @@ fn flush_sse(conn: &mut Connection) {
         conn.phase = phase;
         return;
     };
-    let Some(stream) = conn.stream.as_mut() else {
+    let Some(stream) = conn.io.as_mut() else {
         conn.phase = Phase::Sse { pending, offset };
         conn.closing = true;
         return;
     };
     let mut written = 0usize;
     let mut blocked = false;
+    let mut wants = conn.tls_wants;
     while offset < pending.len() && written < SSE_WRITE_BUDGET_BYTES {
         let end = pending.len().min(offset + (SSE_WRITE_BUDGET_BYTES - written));
         match stream.write(&pending[offset..end]) {
             Ok(0) => {
+                conn.tls_wants = stream.wants();
                 conn.phase = Phase::Sse { pending, offset };
                 conn.closing = true;
                 return;
@@ -403,12 +495,15 @@ fn flush_sse(conn: &mut Connection) {
             Ok(count) => {
                 offset += count;
                 written += count;
+                wants = stream.wants();
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                wants = stream.wants();
                 blocked = true;
                 break;
             }
             Err(_) => {
+                conn.tls_wants = TlsWants::default();
                 conn.phase = Phase::Sse { pending, offset };
                 conn.closing = true;
                 return;
@@ -419,6 +514,7 @@ fn flush_sse(conn: &mut Connection) {
         pending.clear();
         offset = 0;
     }
+    conn.tls_wants = wants;
     conn.phase = Phase::Sse { pending, offset };
     if blocked {
         mark_ws_blocked(conn);
@@ -461,7 +557,7 @@ fn drain_telemetry(connections: &mut HashMap<u64, Connection>, context: &Control
 }
 
 fn read_http(conn: &mut Connection, context: &ControlContext) {
-    let Some(stream) = conn.stream.as_mut() else {
+    let Some(stream) = conn.io.as_mut() else {
         conn.closing = true;
         return;
     };
@@ -469,6 +565,7 @@ fn read_http(conn: &mut Connection, context: &ControlContext) {
     loop {
         match stream.read(&mut scratch) {
             Ok(0) => {
+                conn.tls_wants = stream.wants();
                 if let Ok(Some(parsed)) = http::parse_buffered(&conn.read_buf) {
                     finish_request(conn, parsed, context);
                 } else {
@@ -484,7 +581,10 @@ fn read_http(conn: &mut Connection, context: &ControlContext) {
                     return;
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                conn.tls_wants = stream.wants();
+                break;
+            }
             Err(_) => {
                 conn.closing = true;
                 return;
@@ -522,7 +622,7 @@ fn finish_request(conn: &mut Connection, parsed: ParsedRequest, context: &Contro
             selected_subprotocol,
             replay,
         } => {
-            let Some(stream) = conn.stream.take() else {
+            let Some(stream) = conn.io.take() else {
                 conn.closing = true;
                 return;
             };
@@ -656,43 +756,55 @@ fn start_write(conn: &mut Connection, bytes: Vec<u8>) {
     conn.deadline = Some(Instant::now() + HTTP_IO_TIMEOUT);
 }
 
+enum WriteOutcome {
+    Complete,
+    Blocked,
+    Failed,
+}
+
 fn write_http(conn: &mut Connection) {
     let phase = std::mem::replace(&mut conn.phase, Phase::Closed);
     let Phase::HttpWrite { bytes, mut offset } = phase else {
         return;
     };
-    let result = match conn.stream.as_mut() {
-        None => Err(()),
+    let mut wants = conn.tls_wants;
+    let outcome = match conn.io.as_mut() {
+        None => WriteOutcome::Failed,
         Some(stream) => loop {
             match stream.write(&bytes[offset..]) {
-                Ok(0) => break Err(()),
+                Ok(0) => break WriteOutcome::Failed,
                 Ok(written) => {
                     offset += written;
+                    wants = stream.wants();
                     if offset >= bytes.len() {
                         let _ = stream.flush();
-                        break Ok(());
+                        break WriteOutcome::Complete;
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    break Err(());
+                    wants = stream.wants();
+                    break WriteOutcome::Blocked;
                 }
-                Err(_) => break Err(()),
+                Err(_) => {
+                    wants = TlsWants::default();
+                    break WriteOutcome::Failed;
+                }
             }
         },
     };
-    match result {
-        Ok(()) => {
+    conn.tls_wants = wants;
+    match outcome {
+        WriteOutcome::Complete => {
             conn.deadline = None;
             conn.phase = Phase::Closed;
             conn.closing = true;
         }
-        Err(()) if offset >= bytes.len() => {
-            conn.deadline = None;
-            conn.phase = Phase::Closed;
-            conn.closing = true;
-        }
-        Err(()) => {
+        WriteOutcome::Blocked => {
             conn.phase = Phase::HttpWrite { bytes, offset };
+        }
+        WriteOutcome::Failed => {
+            conn.phase = Phase::Closed;
+            conn.closing = true;
         }
     }
 }
@@ -732,8 +844,10 @@ fn drive_handshake(conn: &mut Connection, context: &ControlContext) {
     };
     match mid.handshake() {
         Ok(socket) => {
+            let wants = socket.get_ref().wants();
             conn.deadline = None;
             conn.ws_blocked_since = None;
+            conn.tls_wants = wants;
             let initial = ws::serialize_snapshot(&context.control.status_snapshot());
             conn.phase = Phase::Ws {
                 socket,
@@ -743,12 +857,15 @@ fn drive_handshake(conn: &mut Connection, context: &ControlContext) {
             };
         }
         Err(HandshakeError::Interrupted(mid)) => {
+            let wants = mid.get_ref().get_ref().wants();
             if let Phase::WsHandshake { handshake } = &mut conn.phase {
                 *handshake = Some(mid);
             }
+            conn.tls_wants = wants;
         }
         Err(HandshakeError::Failure(error)) => {
             log::debug!(target: "control", "websocket handshake failed: {error}");
+            conn.tls_wants = TlsWants::default();
             conn.phase = Phase::Closed;
             conn.fd_closed = true;
             conn.closing = true;
@@ -816,6 +933,8 @@ fn drive_ws_read(conn: &mut Connection) {
         need_flush = true;
         conn.deadline = Some(Instant::now() + HTTP_IO_TIMEOUT);
     }
+    let wants = socket.get_ref().wants();
+    conn.tls_wants = wants;
     conn.phase = Phase::Ws {
         socket,
         pending,
@@ -886,6 +1005,8 @@ fn drive_ws_write(conn: &mut Connection) {
         conn.closing = true;
         return;
     }
+    let wants = socket.get_ref().wants();
+    conn.tls_wants = wants;
     conn.phase = Phase::Ws {
         socket,
         pending,
@@ -973,10 +1094,11 @@ fn refresh_interests(
             continue;
         }
         let (readable, writable) = match &conn.phase {
-            Phase::HttpRead => (true, false),
-            Phase::HttpWrite { .. } => (false, true),
+            Phase::TlsHandshake => (conn.tls_wants.read, conn.tls_wants.write),
+            Phase::HttpRead => (true, conn.tls_wants.write),
+            Phase::HttpWrite { .. } => (conn.tls_wants.read, true),
             Phase::PendingCommand { .. } => (false, false),
-            Phase::WsHandshake { .. } => (true, true),
+            Phase::WsHandshake { .. } => (conn.tls_wants.read, conn.tls_wants.write),
             Phase::Ws {
                 pending,
                 need_flush,
@@ -984,9 +1106,12 @@ fn refresh_interests(
                 ..
             } => (
                 true,
-                pending.is_some() || *need_flush || *close_after_flush,
+                pending.is_some() || *need_flush || *close_after_flush || conn.tls_wants.write,
             ),
-            Phase::Sse { pending, offset, .. } => (false, pending.len() > *offset),
+            Phase::Sse { pending, offset, .. } => (
+                conn.tls_wants.read,
+                pending.len() > *offset || conn.tls_wants.write,
+            ),
             Phase::Closed => (false, false),
         };
         let _ = epoll.modify(conn.fd, *token, readable, writable);
@@ -1022,6 +1147,7 @@ fn close_all_websockets(
             Phase::Ws { socket, .. } => {
                 let _ = socket.close(close_frame(code));
                 let _ = socket.flush();
+                socket.get_mut().shutdown_tls();
             }
             Phase::Sse { .. } => {
                 context.telemetry.release_client();

@@ -7,6 +7,7 @@ pub mod server;
 pub mod state;
 pub mod telemetry;
 pub mod timer;
+pub mod tls;
 pub mod ws;
 
 use std::sync::{Arc, Mutex, RwLock};
@@ -181,6 +182,7 @@ pub struct ControlContext {
     pub metrics: Arc<metrics::Metrics>,
     pub health: Arc<RwLock<runtime_health::HealthSnapshot>>,
     pub telemetry: Arc<telemetry::TelemetryBus>,
+    pub tls: Arc<strimserver_openssl::TlsServerContext>,
     pub version: String,
     pub commit: String,
 }

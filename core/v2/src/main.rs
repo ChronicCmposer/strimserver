@@ -10,7 +10,7 @@ use signal_hook::iterator::Signals;
 use strimserver_v2::config::Config;
 #[allow(unused_imports)]
 use strimserver_v2::control::{
-    apply_command, auth, metrics, server::ControlServer,
+    apply_command, auth, metrics, server::ControlServer, tls,
     state::{seeded_state, seeded_state_with_clock, seeded_state_with_clock_and_idle},
     CommandError, ControlAction, ControlCommand, ControlContext, ControlHandle, DesiredEgress,
     StatusBus,
@@ -221,12 +221,21 @@ fn run_daemon() -> Result<(), String> {
 
     let auth = auth::Auth::from_token(config.controller_auth_token.as_deref())
         .map_err(|_| "CONTROLLER_AUTH_TOKEN is set but empty".to_owned())?;
+    let control_tls = Arc::new(
+        tls::load_server_context(
+            &config.controller_tls_cert_file,
+            &config.controller_tls_key_file,
+            &config.controller_tls_ca_file,
+        )
+        .map_err(|error| format!("control TLS configuration: {error}"))?,
+    );
     let context = Arc::new(ControlContext {
         control: ControlHandle::new(command_tx, bus),
         auth: Arc::new(auth),
         metrics: metrics.clone(),
         health: health.clone(),
         telemetry: telemetry_bus,
+        tls: control_tls,
         version: VERSION.to_owned(),
         commit: COMMIT.to_owned(),
     });

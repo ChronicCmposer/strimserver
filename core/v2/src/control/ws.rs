@@ -1,5 +1,4 @@
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
 
 use tungstenite::handshake::server::{Request, Response};
 use tungstenite::http::HeaderValue;
@@ -7,6 +6,8 @@ use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::frame::CloseFrame;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::Error;
+
+use super::tls::{TlsStream, TlsWants};
 
 pub const WEB_SOCKET_LIMIT_BYTES: usize = 64 * 1024;
 pub const WEB_SOCKET_WRITE_BUFFER_BYTES: usize = 1024 * 1024;
@@ -19,18 +20,26 @@ pub fn websocket_config() -> WebSocketConfig {
 }
 
 pub(crate) struct PrefixedStream {
-    stream: TcpStream,
+    stream: TlsStream,
     prefix: Vec<u8>,
     offset: usize,
 }
 
 impl PrefixedStream {
-    pub(crate) fn new(stream: TcpStream, prefix: Vec<u8>) -> Self {
+    pub(crate) fn new(stream: TlsStream, prefix: Vec<u8>) -> Self {
         Self {
             stream,
             prefix,
             offset: 0,
         }
+    }
+
+    pub(crate) fn wants(&self) -> TlsWants {
+        self.stream.wants()
+    }
+
+    pub(crate) fn shutdown_tls(&mut self) {
+        self.stream.shutdown();
     }
 }
 
