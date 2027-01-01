@@ -1,5 +1,6 @@
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::fmt;
+use std::os::fd::RawFd;
 use std::ptr;
 use std::slice;
 
@@ -15,6 +16,16 @@ struct StrimPkiKey {
 
 #[repr(C)]
 struct StrimPkiCert {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct StrimTlsContext {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct StrimTlsSession {
     _private: [u8; 0],
 }
 
@@ -110,6 +121,72 @@ unsafe extern "C" {
         cert: *const StrimPkiCert,
         eku: c_int,
         out_has: *mut c_int,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> c_int;
+    fn strim_tls_context_new_server(
+        cert: *const StrimPkiCert,
+        key: *const StrimPkiKey,
+        ca_cert: *const StrimPkiCert,
+        out: *mut *mut StrimTlsContext,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> c_int;
+    fn strim_tls_context_new_client(
+        cert: *const StrimPkiCert,
+        key: *const StrimPkiKey,
+        ca_cert: *const StrimPkiCert,
+        server_name: *const c_char,
+        out: *mut *mut StrimTlsContext,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> c_int;
+    fn strim_tls_context_free(context: *mut StrimTlsContext);
+    fn strim_tls_session_new(
+        context: *const StrimTlsContext,
+        fd: c_int,
+        timeout_ms: c_uint,
+        out: *mut *mut StrimTlsSession,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> c_int;
+    fn strim_tls_session_free(session: *mut StrimTlsSession);
+    fn strim_tls_session_handshake(
+        session: *mut StrimTlsSession,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> c_int;
+    fn strim_tls_session_read(
+        session: *mut StrimTlsSession,
+        buf: *mut c_void,
+        buf_size: usize,
+        out_read: *mut usize,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> c_int;
+    fn strim_tls_session_write(
+        session: *mut StrimTlsSession,
+        buf: *const c_void,
+        buf_size: usize,
+        out_written: *mut usize,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> c_int;
+    fn strim_tls_session_shutdown(
+        session: *mut StrimTlsSession,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> c_int;
+    fn strim_tls_session_peer_verified(
+        session: *const StrimTlsSession,
+        out_verified: *mut c_int,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> c_int;
+    fn strim_tls_session_peer_common_name(
+        session: *const StrimTlsSession,
+        out: *mut c_char,
+        out_size: usize,
         error: *mut c_char,
         error_size: usize,
     ) -> c_int;
@@ -561,4 +638,288 @@ fn wrap_issued(
         key: Key { raw: key_raw },
         cert: Certificate { raw: cert_raw },
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsStatus {
+    Complete,
+    WantRead,
+    WantWrite,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TlsIo {
+    pub status: TlsStatus,
+    pub bytes: usize,
+}
+
+pub struct TlsServerContext {
+    raw: *mut StrimTlsContext,
+}
+
+impl fmt::Debug for TlsServerContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TlsServerContext")
+    }
+}
+
+unsafe impl Send for TlsServerContext {}
+unsafe impl Sync for TlsServerContext {}
+
+impl Drop for TlsServerContext {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { strim_tls_context_free(self.raw) };
+        }
+    }
+}
+
+impl TlsServerContext {
+    pub fn new(cert: &Certificate, key: &Key, ca: &Certificate) -> Result<Self, Error> {
+        let mut raw = ptr::null_mut();
+        let mut error = error_buffer();
+        let rc = unsafe {
+            strim_tls_context_new_server(
+                cert.raw,
+                key.raw,
+                ca.raw,
+                &mut raw,
+                error.as_mut_ptr(),
+                ERROR_SIZE,
+            )
+        };
+        if rc != 0 {
+            return Err(take_error(&error));
+        }
+        if raw.is_null() {
+            return Err(Error::new("OpenSSL bridge returned an empty TLS context"));
+        }
+        Ok(Self { raw })
+    }
+
+    pub fn session(&self, fd: RawFd, timeout_ms: u32) -> Result<TlsSession, Error> {
+        open_session(self.raw, fd, timeout_ms)
+    }
+}
+
+pub struct TlsClientContext {
+    raw: *mut StrimTlsContext,
+}
+
+impl fmt::Debug for TlsClientContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TlsClientContext")
+    }
+}
+
+unsafe impl Send for TlsClientContext {}
+unsafe impl Sync for TlsClientContext {}
+
+impl Drop for TlsClientContext {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { strim_tls_context_free(self.raw) };
+        }
+    }
+}
+
+impl TlsClientContext {
+    pub fn new(
+        cert: Option<(&Certificate, &Key)>,
+        ca: &Certificate,
+        server_name: &str,
+    ) -> Result<Self, Error> {
+        let server_name = c_string(server_name, "server name")?;
+        let (cert_raw, key_raw): (*const StrimPkiCert, *const StrimPkiKey) = match cert {
+            Some((cert, key)) => (cert.raw, key.raw),
+            None => (ptr::null(), ptr::null()),
+        };
+        let mut raw = ptr::null_mut();
+        let mut error = error_buffer();
+        let rc = unsafe {
+            strim_tls_context_new_client(
+                cert_raw,
+                key_raw,
+                ca.raw,
+                server_name.as_ptr(),
+                &mut raw,
+                error.as_mut_ptr(),
+                ERROR_SIZE,
+            )
+        };
+        if rc != 0 {
+            return Err(take_error(&error));
+        }
+        if raw.is_null() {
+            return Err(Error::new("OpenSSL bridge returned an empty TLS context"));
+        }
+        Ok(Self { raw })
+    }
+
+    pub fn session(&self, fd: RawFd, timeout_ms: u32) -> Result<TlsSession, Error> {
+        open_session(self.raw, fd, timeout_ms)
+    }
+}
+
+pub struct TlsSession {
+    raw: *mut StrimTlsSession,
+}
+
+impl fmt::Debug for TlsSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TlsSession")
+    }
+}
+
+unsafe impl Send for TlsSession {}
+
+impl Drop for TlsSession {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { strim_tls_session_free(self.raw) };
+        }
+    }
+}
+
+impl TlsSession {
+    pub fn handshake(&mut self) -> Result<TlsStatus, Error> {
+        let mut error = error_buffer();
+        let rc = unsafe {
+            strim_tls_session_handshake(self.raw, error.as_mut_ptr(), ERROR_SIZE)
+        };
+        tls_status(rc, &error)
+    }
+
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<TlsIo, Error> {
+        if buf.is_empty() {
+            return Err(Error::new("TLS read buffer must not be empty"));
+        }
+        let mut read = 0usize;
+        let mut error = error_buffer();
+        let rc = unsafe {
+            strim_tls_session_read(
+                self.raw,
+                buf.as_mut_ptr().cast::<c_void>(),
+                buf.len(),
+                &mut read,
+                error.as_mut_ptr(),
+                ERROR_SIZE,
+            )
+        };
+        let status = tls_status(rc, &error)?;
+        Ok(TlsIo {
+            status,
+            bytes: read,
+        })
+    }
+
+    pub fn write(&mut self, buf: &[u8]) -> Result<TlsIo, Error> {
+        if buf.is_empty() {
+            return Ok(TlsIo {
+                status: TlsStatus::Complete,
+                bytes: 0,
+            });
+        }
+        let mut written = 0usize;
+        let mut error = error_buffer();
+        let rc = unsafe {
+            strim_tls_session_write(
+                self.raw,
+                buf.as_ptr().cast::<c_void>(),
+                buf.len(),
+                &mut written,
+                error.as_mut_ptr(),
+                ERROR_SIZE,
+            )
+        };
+        let status = tls_status(rc, &error)?;
+        Ok(TlsIo {
+            status,
+            bytes: written,
+        })
+    }
+
+    pub fn shutdown(&mut self) -> Result<TlsStatus, Error> {
+        let mut error = error_buffer();
+        let rc = unsafe {
+            strim_tls_session_shutdown(self.raw, error.as_mut_ptr(), ERROR_SIZE)
+        };
+        tls_status(rc, &error)
+    }
+
+    pub fn peer_verified(&self) -> Result<bool, Error> {
+        let mut verified: c_int = 0;
+        let mut error = error_buffer();
+        let rc = unsafe {
+            strim_tls_session_peer_verified(
+                self.raw,
+                &mut verified,
+                error.as_mut_ptr(),
+                ERROR_SIZE,
+            )
+        };
+        if rc != 0 {
+            return Err(take_error(&error));
+        }
+        Ok(verified == 1)
+    }
+
+    pub fn peer_common_name(&self) -> Result<String, Error> {
+        let mut buffer = [0 as c_char; COMMON_NAME_SIZE];
+        let mut error = error_buffer();
+        let rc = unsafe {
+            strim_tls_session_peer_common_name(
+                self.raw,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                error.as_mut_ptr(),
+                ERROR_SIZE,
+            )
+        };
+        if rc != 0 {
+            return Err(take_error(&error));
+        }
+        let value = unsafe { CStr::from_ptr(buffer.as_ptr()) }
+            .to_str()
+            .map_err(|_| Error::new("peer common name is not valid UTF-8"))?;
+        Ok(value.to_owned())
+    }
+}
+
+fn tls_status(raw: c_int, error: &[c_char; ERROR_SIZE]) -> Result<TlsStatus, Error> {
+    match raw {
+        0 => Ok(TlsStatus::Complete),
+        1 => Ok(TlsStatus::WantRead),
+        2 => Ok(TlsStatus::WantWrite),
+        3 => Ok(TlsStatus::Closed),
+        _ if raw < 0 => Err(take_error(error)),
+        other => Err(Error::new(format!("unexpected TLS status {other}"))),
+    }
+}
+
+fn open_session(
+    context: *const StrimTlsContext,
+    fd: RawFd,
+    timeout_ms: u32,
+) -> Result<TlsSession, Error> {
+    let mut raw = ptr::null_mut();
+    let mut error = error_buffer();
+    let rc = unsafe {
+        strim_tls_session_new(
+            context,
+            fd,
+            timeout_ms,
+            &mut raw,
+            error.as_mut_ptr(),
+            ERROR_SIZE,
+        )
+    };
+    if rc != 0 {
+        return Err(take_error(&error));
+    }
+    if raw.is_null() {
+        return Err(Error::new("OpenSSL bridge returned an empty TLS session"));
+    }
+    Ok(TlsSession { raw })
 }

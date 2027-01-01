@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 
-use strimserver_v2::config::{Config, env_example, parse_env_file};
+use strimserver_v2::config::{
+    Config, DEFAULT_CONTROLLER_TLS_CA_FILE, DEFAULT_CONTROLLER_TLS_CERT_FILE,
+    DEFAULT_CONTROLLER_TLS_KEY_FILE, env_example, parse_env_file,
+};
 
 fn map(entries: &[(&str, &str)]) -> HashMap<String, String> {
     entries
@@ -519,4 +522,256 @@ fn instance_idle_rejects_sub_second_durations() {
             "missing whole-seconds error for {key}: {errors}"
         );
     }
+}
+
+#[test]
+fn tls_latency_probe_defaults() {
+    let config = Config::from_map(&base_with(&[])).expect("valid config parses");
+    config.validate().expect("valid config validates");
+    assert_eq!(
+        config.controller_tls_cert_file,
+        std::path::PathBuf::from(DEFAULT_CONTROLLER_TLS_CERT_FILE)
+    );
+    assert_eq!(
+        config.controller_tls_key_file,
+        std::path::PathBuf::from(DEFAULT_CONTROLLER_TLS_KEY_FILE)
+    );
+    assert_eq!(
+        config.controller_tls_ca_file,
+        std::path::PathBuf::from(DEFAULT_CONTROLLER_TLS_CA_FILE)
+    );
+    assert_eq!(
+        config.ingest_credential_client_cns,
+        vec!["streamer-mac".to_string()]
+    );
+    assert_eq!(config.srt_latency_floor_ms, 20);
+    assert_eq!(config.udp_probe_port, 9001);
+    assert_eq!(config.latency_formula_multiplier, 4);
+    assert_eq!(config.latency_formula_offset_ms, 20);
+    assert_eq!(config.latency_formula_min_ms, 60);
+    assert_eq!(config.latency_formula_max_ms, 1000);
+    assert_eq!(config.srt_port, 9000);
+    assert_eq!(config.srt_latency_ms, 200);
+}
+
+#[test]
+fn tls_latency_probe_overrides() {
+    let config = Config::from_map(&base_with(&[
+        ("CONTROLLER_TLS_CERT_FILE", "/etc/strim/server.crt"),
+        ("CONTROLLER_TLS_KEY_FILE", "/etc/strim/server.key"),
+        ("CONTROLLER_TLS_CA_FILE", "/etc/strim/ca.crt"),
+        ("INGEST_CREDENTIAL_CLIENT_CNS", " streamer-mac , desk-ipad "),
+        ("SRT_LATENCY_FLOOR_MS", "40"),
+        ("UDP_PROBE_PORT", "9100"),
+        ("LATENCY_FORMULA_MULTIPLIER", "6"),
+        ("LATENCY_FORMULA_OFFSET_MS", "25"),
+        ("LATENCY_FORMULA_MIN_MS", "80"),
+        ("LATENCY_FORMULA_MAX_MS", "2000"),
+    ]))
+    .expect("valid config parses");
+    config.validate().expect("valid config validates");
+    assert_eq!(
+        config.controller_tls_cert_file,
+        std::path::PathBuf::from("/etc/strim/server.crt")
+    );
+    assert_eq!(
+        config.controller_tls_key_file,
+        std::path::PathBuf::from("/etc/strim/server.key")
+    );
+    assert_eq!(
+        config.controller_tls_ca_file,
+        std::path::PathBuf::from("/etc/strim/ca.crt")
+    );
+    assert_eq!(
+        config.ingest_credential_client_cns,
+        vec!["streamer-mac".to_string(), "desk-ipad".to_string()]
+    );
+    assert_eq!(config.srt_latency_floor_ms, 40);
+    assert_eq!(config.udp_probe_port, 9100);
+    assert_eq!(config.latency_formula_multiplier, 6);
+    assert_eq!(config.latency_formula_offset_ms, 25);
+    assert_eq!(config.latency_formula_min_ms, 80);
+    assert_eq!(config.latency_formula_max_ms, 2000);
+}
+
+#[test]
+fn tls_paths_default_when_blank_or_whitespace() {
+    let config = Config::from_map(&base_with(&[
+        ("CONTROLLER_TLS_CERT_FILE", ""),
+        ("CONTROLLER_TLS_KEY_FILE", "   "),
+        ("CONTROLLER_TLS_CA_FILE", ""),
+    ]))
+    .expect("valid config parses");
+    config.validate().expect("valid config validates");
+    assert_eq!(
+        config.controller_tls_cert_file,
+        std::path::PathBuf::from(DEFAULT_CONTROLLER_TLS_CERT_FILE)
+    );
+    assert_eq!(
+        config.controller_tls_key_file,
+        std::path::PathBuf::from(DEFAULT_CONTROLLER_TLS_KEY_FILE)
+    );
+    assert_eq!(
+        config.controller_tls_ca_file,
+        std::path::PathBuf::from(DEFAULT_CONTROLLER_TLS_CA_FILE)
+    );
+}
+
+#[test]
+fn empty_cn_allowlist_denies_all() {
+    for value in ["", "   ", "\t"] {
+        let config = Config::from_map(&base_with(&[("INGEST_CREDENTIAL_CLIENT_CNS", value)]))
+            .expect("blank allowlist parses");
+        config.validate().expect("blank allowlist validates");
+        assert!(
+            config.ingest_credential_client_cns.is_empty(),
+            "allowlist for {value:?} should be empty"
+        );
+    }
+}
+
+#[test]
+fn malformed_cn_allowlists_are_rejected() {
+    for value in [
+        "streamer-mac,,desk-ipad",
+        ",",
+        "streamer-mac,",
+        ",streamer-mac",
+        "streamer\nmac",
+    ] {
+        let errors = Config::from_map(&base_with(&[("INGEST_CREDENTIAL_CLIENT_CNS", value)]))
+            .expect_err("malformed allowlist must be rejected");
+        assert!(
+            errors
+                .errors()
+                .iter()
+                .any(|error| error.variable.as_deref() == Some("INGEST_CREDENTIAL_CLIENT_CNS")),
+            "missing allowlist error for {value:?}: {errors}"
+        );
+    }
+    let mut entries = map(&base());
+    entries.insert("INGEST_CREDENTIAL_CLIENT_CNS".to_string(), "a".repeat(65));
+    let errors = Config::from_map(&entries).expect_err("overlong CN must be rejected");
+    assert!(
+        errors
+            .errors()
+            .iter()
+            .any(|error| error.variable.as_deref() == Some("INGEST_CREDENTIAL_CLIENT_CNS")),
+        "missing allowlist error for overlong CN: {errors}"
+    );
+}
+
+#[test]
+fn latency_and_probe_bounds() {
+    let parse = |key: &str, value: &str| {
+        let mut entries = map(&base());
+        entries.insert(key.to_string(), value.to_string());
+        if key == "LATENCY_FORMULA_MIN_MS" {
+            entries.insert("LATENCY_FORMULA_MAX_MS".to_string(), "8000".to_string());
+        }
+        if key == "LATENCY_FORMULA_MAX_MS" {
+            entries.insert("LATENCY_FORMULA_MIN_MS".to_string(), "1".to_string());
+        }
+        Config::from_map(&entries).expect("numeric value parses")
+    };
+    for (key, values) in [
+        ("SRT_LATENCY_FLOOR_MS", vec!["1", "8000"]),
+        ("UDP_PROBE_PORT", vec!["1", "65535"]),
+        ("LATENCY_FORMULA_MULTIPLIER", vec!["1", "100"]),
+        ("LATENCY_FORMULA_OFFSET_MS", vec!["0", "8000"]),
+        ("LATENCY_FORMULA_MIN_MS", vec!["1", "8000"]),
+        ("LATENCY_FORMULA_MAX_MS", vec!["1", "8000"]),
+    ] {
+        for value in values {
+            let config = parse(key, value);
+            config
+                .validate()
+                .unwrap_or_else(|errors| panic!("{key}={value} must validate: {errors}"));
+        }
+    }
+    for (key, values) in [
+        ("SRT_LATENCY_FLOOR_MS", vec!["0", "8001"]),
+        ("UDP_PROBE_PORT", vec!["0"]),
+        ("LATENCY_FORMULA_MULTIPLIER", vec!["0", "101"]),
+        ("LATENCY_FORMULA_OFFSET_MS", vec!["8001"]),
+        ("LATENCY_FORMULA_MIN_MS", vec!["0"]),
+        ("LATENCY_FORMULA_MAX_MS", vec!["8001"]),
+    ] {
+        for value in values {
+            let config = parse(key, value);
+            let errors = config.validate().expect_err("out-of-range value is rejected");
+            assert!(
+                errors
+                    .errors()
+                    .iter()
+                    .any(|error| error.variable.as_deref() == Some(key)),
+                "missing range error for {key}={value}: {errors}"
+            );
+        }
+    }
+}
+
+#[test]
+fn latency_formula_min_must_not_exceed_max() {
+    let config = Config::from_map(&base_with(&[
+        ("LATENCY_FORMULA_MIN_MS", "700"),
+        ("LATENCY_FORMULA_MAX_MS", "600"),
+    ]))
+    .expect("config parses");
+    let errors = config.validate().expect_err("inverted range is rejected");
+    assert!(
+        errors
+            .errors()
+            .iter()
+            .any(|error| error.variable.as_deref() == Some("LATENCY_FORMULA_MIN_MS")),
+        "missing inverted range error: {errors}"
+    );
+}
+
+#[test]
+fn malformed_latency_and_probe_values_are_rejected() {
+    for (key, value) in [
+        ("SRT_LATENCY_FLOOR_MS", "abc"),
+        ("SRT_LATENCY_FLOOR_MS", "-1"),
+        ("UDP_PROBE_PORT", "70000"),
+        ("UDP_PROBE_PORT", "probe"),
+        ("LATENCY_FORMULA_MULTIPLIER", "4.5"),
+        ("LATENCY_FORMULA_OFFSET_MS", "-5"),
+        ("LATENCY_FORMULA_MIN_MS", ""),
+        ("LATENCY_FORMULA_MAX_MS", "ten"),
+    ] {
+        let errors = Config::from_map(&base_with(&[(key, value)]))
+            .expect_err("malformed numeric value is rejected");
+        assert!(
+            errors
+                .errors()
+                .iter()
+                .any(|error| error.variable.as_deref() == Some(key)),
+            "missing parse error for {key}={value}: {errors}"
+        );
+    }
+}
+
+#[test]
+fn env_example_lists_tls_and_latency_probe_configuration() {
+    let example = env_example();
+    assert!(example.contains(&format!(
+        "CONTROLLER_TLS_CERT_FILE=\"{}\"",
+        DEFAULT_CONTROLLER_TLS_CERT_FILE
+    )));
+    assert!(example.contains(&format!(
+        "CONTROLLER_TLS_KEY_FILE=\"{}\"",
+        DEFAULT_CONTROLLER_TLS_KEY_FILE
+    )));
+    assert!(example.contains(&format!(
+        "CONTROLLER_TLS_CA_FILE=\"{}\"",
+        DEFAULT_CONTROLLER_TLS_CA_FILE
+    )));
+    assert!(example.contains("INGEST_CREDENTIAL_CLIENT_CNS=\"streamer-mac\""));
+    assert!(example.contains("SRT_LATENCY_FLOOR_MS=\"20\""));
+    assert!(example.contains("UDP_PROBE_PORT=\"9001\""));
+    assert!(example.contains("LATENCY_FORMULA_MULTIPLIER=\"4\""));
+    assert!(example.contains("LATENCY_FORMULA_OFFSET_MS=\"20\""));
+    assert!(example.contains("LATENCY_FORMULA_MIN_MS=\"60\""));
+    assert!(example.contains("LATENCY_FORMULA_MAX_MS=\"1000\""));
 }
