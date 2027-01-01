@@ -44,6 +44,13 @@ pub(super) fn apply_packet_output(trace: &mut FrameTrace, span: &PacketSpan) {
     trace.keyframe = u8::from(span.keyframe);
     trace.pts_us = span.pts;
     trace.dts_us = span.dts;
+    if trace.stages[STAGE_SRT].present != 0 {
+        trace.residence_ns = Some(
+            trace.stages[STAGE_MUX]
+                .exit_ns
+                .saturating_sub(trace.stages[STAGE_SRT].enter_ns),
+        );
+    }
 }
 
 pub(super) fn standalone_packet_trace(span: &PacketSpan, source: u8, generation: u64) -> FrameTrace {
@@ -54,6 +61,7 @@ pub(super) fn standalone_packet_trace(span: &PacketSpan, source: u8, generation:
     trace.stages[STAGE_ENCODE].wait_ns = span
         .receive_exit_ns
         .saturating_sub(span.receive_enter_ns);
+    trace.encode_output_ns = Some(span.receive_exit_ns);
     trace
 }
 
@@ -80,7 +88,13 @@ pub(super) fn attribute_span(
 ) -> PendingTrace {
     let mut pending = match matched {
         Some(mut pending) => {
+            let submit_exit_ns = pending.stages[STAGE_ENCODE].exit_ns;
             let encode_enter = pending.stages[STAGE_ENCODE].enter_ns;
+            pending.encode_output_ns = Some(span.receive_exit_ns);
+            pending.encode_latency_ns =
+                Some(span.receive_exit_ns.saturating_sub(submit_exit_ns));
+            pending.encode_wait_ns =
+                Some(span.receive_enter_ns.saturating_sub(submit_exit_ns));
             pending
                 .stage_mut(STAGE_ENCODE)
                 .mark(encode_enter, span.receive_exit_ns);

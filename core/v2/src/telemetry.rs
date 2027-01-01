@@ -153,6 +153,10 @@ pub struct FrameTrace {
     pub mono_ns: u64,
     pub unix_ns: Option<u64>,
     pub obs: Option<ObsSeiFields>,
+    pub encode_output_ns: Option<u64>,
+    pub encode_latency_ns: Option<u64>,
+    pub encode_wait_ns: Option<u64>,
+    pub residence_ns: Option<u64>,
     pub out_bytes: u64,
     pub out_stream_index: i32,
     pub stages: [StageSpan; STAGE_COUNT],
@@ -177,6 +181,10 @@ impl FrameTrace {
             mono_ns,
             unix_ns: Some(unix_now_ns()),
             obs: None,
+            encode_output_ns: None,
+            encode_latency_ns: None,
+            encode_wait_ns: None,
+            residence_ns: None,
             out_bytes: 0,
             out_stream_index: -1,
             stages: [StageSpan::default(); STAGE_COUNT],
@@ -191,6 +199,27 @@ impl FrameTrace {
         self.dropped = 1;
         self.drop_stage = stage as u8;
         self.drop_reason = reason;
+    }
+
+    fn stage_residence_ns(&self) -> Option<u64> {
+        let srt = &self.stages[STAGE_SRT];
+        let mux = &self.stages[STAGE_MUX];
+        if srt.present == 0 || mux.present == 0 {
+            return None;
+        }
+        Some(mux.exit_ns.saturating_sub(srt.enter_ns))
+    }
+
+    fn resolve_encode_latency_ns(&self) -> Option<u64> {
+        if let Some(latency_ns) = self.encode_latency_ns {
+            return Some(latency_ns);
+        }
+        let output_ns = self.encode_output_ns?;
+        let stage = &self.stages[STAGE_ENCODE];
+        if stage.present == 0 || stage.exit_ns == output_ns {
+            return None;
+        }
+        Some(output_ns.saturating_sub(stage.exit_ns))
     }
 
     fn write_json<W: Write>(&self, out: &mut W) -> io::Result<()> {
@@ -222,6 +251,18 @@ impl FrameTrace {
                 obs.unix_ns,
                 obs.clock_offset_ns,
             )?;
+        }
+        if let Some(output_ns) = self.encode_output_ns {
+            write!(out, ",\"encode_output_ns\":{output_ns}")?;
+        }
+        if let Some(latency_ns) = self.resolve_encode_latency_ns() {
+            write!(out, ",\"encode_latency_ns\":{latency_ns}")?;
+        }
+        if let Some(wait_ns) = self.encode_wait_ns {
+            write!(out, ",\"encode_wait_ns\":{wait_ns}")?;
+        }
+        if let Some(residence_ns) = self.residence_ns.or_else(|| self.stage_residence_ns()) {
+            write!(out, ",\"residence_ns\":{residence_ns}")?;
         }
         out.write_all(b",\"stages\":[")?;
         let mut first = true;
@@ -934,6 +975,9 @@ struct Summary {
     dropped: u64,
     bytes_out: u64,
     stages: [StageStats; STAGE_COUNT],
+    residence: StageStats,
+    filter_gpu: StageStats,
+    encode_gpu: StageStats,
     range_end_ns: u64,
     window_start_unix_ns: Option<u64>,
 }
@@ -947,6 +991,9 @@ impl Summary {
             dropped: 0,
             bytes_out: 0,
             stages: std::array::from_fn(|_| StageStats::default()),
+            residence: StageStats::default(),
+            filter_gpu: StageStats::default(),
+            encode_gpu: StageStats::default(),
             range_end_ns: start_ns,
             window_start_unix_ns: None,
         }
@@ -969,6 +1016,19 @@ impl Summary {
                 self.stages[index].absorb(stage.exit_ns.saturating_sub(stage.enter_ns));
             }
         }
+        if let Some(residence_ns) = trace.residence_ns.or_else(|| trace.stage_residence_ns()) {
+            self.residence.absorb(residence_ns);
+        }
+        let filter = &trace.stages[STAGE_FILTER];
+        if filter.gpu_present != 0 {
+            self.filter_gpu
+                .absorb(filter.gpu_exit_ns.saturating_sub(filter.gpu_enter_ns));
+        }
+        let encode = &trace.stages[STAGE_ENCODE];
+        if encode.gpu_present != 0 {
+            self.encode_gpu
+                .absorb(encode.gpu_exit_ns.saturating_sub(encode.gpu_enter_ns));
+        }
     }
 
     fn to_json(&self, window_ns: u64, metrics: &Metrics) -> String {
@@ -978,6 +1038,12 @@ impl Summary {
             .enumerate()
             .map(|(index, stats)| format!("\"{}\":{}", STAGE_NAMES[index], stats.to_json()))
             .collect();
+        let residence = self.residence.to_json();
+        let gpu = format!(
+            "{{\"filter\":{},\"encode\":{}}}",
+            self.filter_gpu.to_json(),
+            self.encode_gpu.to_json()
+        );
         let srt = snapshot_json(SRT_SNAPSHOT_FIELDS, &metrics.srt_snapshot_values());
         let tcp = snapshot_json(RTMP_TCP_FIELDS, &metrics.rtmp_tcp_values());
         let window_start = match self.window_start_unix_ns {
@@ -985,7 +1051,7 @@ impl Summary {
             None => String::new(),
         };
         format!(
-            "{{\"schema_version\":{},\"type\":\"summary\",\"window_ns\":{}{},\"frames\":{},\"video\":{},\"audio\":{},\"dropped\":{},\"out_bytes\":{},\"stages\":{{{}}},\"srt\":{{{}}},\"rtmp_tcp\":{{{}}}}}\n",
+            "{{\"schema_version\":{},\"type\":\"summary\",\"window_ns\":{}{},\"frames\":{},\"video\":{},\"audio\":{},\"dropped\":{},\"out_bytes\":{},\"stages\":{{{}}},\"residence\":{},\"gpu\":{},\"srt\":{{{}}},\"rtmp_tcp\":{{{}}}}}\n",
             SCHEMA_VERSION,
             window_ns,
             window_start,
@@ -995,6 +1061,8 @@ impl Summary {
             self.dropped,
             self.bytes_out,
             stage_json.join(","),
+            residence,
+            gpu,
             srt,
             tcp
         )

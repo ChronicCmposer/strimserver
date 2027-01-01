@@ -556,3 +556,66 @@ fn trace_base_attaches_srt_transport_and_obs_sei_fields() {
     assert!(without_obs.obs.is_none());
     assert_eq!(without_obs.stages[STAGE_SRT].transport, transport);
 }
+
+#[test]
+fn matched_frame_records_encode_output_latency_wait_and_residence() {
+    let mut submit = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 3);
+    submit.stage_mut(STAGE_SRT).mark(40, 50);
+    submit.stage_mut(STAGE_ENCODE).mark(100, 150);
+    let mut pending = BTreeMap::from([(42, PendingTrace::new(submit))]);
+    let spans = [span(42, 777)];
+    let mut emitted = Vec::new();
+    attribute_packet_spans(&spans, &mut pending, SOURCE_LIVE, 3, |pending| {
+        emitted.push(pending.finish());
+    });
+
+    assert_eq!(emitted.len(), 1);
+    let trace = &emitted[0];
+    assert_eq!(trace.encode_output_ns, Some(210));
+    assert_eq!(trace.encode_latency_ns, Some(60));
+    assert_eq!(trace.encode_wait_ns, Some(10));
+    assert_eq!(trace.residence_ns, Some(190));
+    assert_eq!(trace.stages[STAGE_ENCODE].enter_ns, 100);
+    assert_eq!(trace.stages[STAGE_ENCODE].exit_ns, 210);
+    assert_eq!(trace.stages[STAGE_ENCODE].wait_ns, 50);
+    assert_eq!(trace.stages[STAGE_MUX].enter_ns, 220);
+    assert_eq!(trace.stages[STAGE_MUX].exit_ns, 230);
+}
+
+#[test]
+fn unmatched_packet_records_output_without_submit_latency_or_residence() {
+    let spans = [span(42, 10)];
+    let mut pending = BTreeMap::new();
+    let mut emitted = Vec::new();
+    attribute_packet_spans(&spans, &mut pending, SOURCE_LIVE, 3, |pending| {
+        emitted.push(pending.finish());
+    });
+
+    assert_eq!(emitted.len(), 1);
+    let trace = &emitted[0];
+    assert_eq!(trace.encode_output_ns, Some(210));
+    assert!(trace.encode_latency_ns.is_none());
+    assert!(trace.encode_wait_ns.is_none());
+    assert!(trace.residence_ns.is_none());
+    assert_eq!(trace.stages[STAGE_ENCODE].enter_ns, 160);
+    assert_eq!(trace.stages[STAGE_ENCODE].exit_ns, 210);
+    assert_eq!(trace.stages[STAGE_ENCODE].wait_ns, 50);
+    assert_eq!(trace.stages[STAGE_MUX].exit_ns, 230);
+}
+
+#[test]
+fn flushed_zero_packet_frame_has_no_output_or_residence_timing() {
+    let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 3);
+    trace.stage_mut(STAGE_SRT).mark(10, 20);
+    trace.stage_mut(STAGE_ENCODE).mark(100, 150);
+    let mut pending = BTreeMap::from([(42, PendingTrace::new(trace))]);
+    let mut emitted = Vec::new();
+    flush_pending_map(&mut pending, |pending| emitted.push(pending.finish()));
+
+    assert_eq!(emitted.len(), 1);
+    assert!(emitted[0].encode_output_ns.is_none());
+    assert!(emitted[0].encode_latency_ns.is_none());
+    assert!(emitted[0].encode_wait_ns.is_none());
+    assert!(emitted[0].residence_ns.is_none());
+    assert_eq!(emitted[0].stages[STAGE_ENCODE].exit_ns, 150);
+}
