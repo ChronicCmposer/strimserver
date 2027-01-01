@@ -1018,7 +1018,8 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - `bazel test //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test //tools/check-deps:expected_pins_values_test --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> 3 of 3 pass.
 - Bundle inspection: zip and tar top-level directory is `cc.cmposer.strimserver.sdPlugin/`; generated manifest UUID is `cc.cmposer.strimserver`, version `0.0.0.0` for unstamped builds; action UUID is `cc.cmposer.strimserver.egress`; packaged `bin/plugin.js` contains none of `com.chroniccmposer.strimserver`, `STRIMSERVER_URL`, `process.env.STRIMSERVER_URL`, `localhost:4000`, or `http://`.
 - Manual mTLS handshake check recorded in D-17-02.
-- `git diff --check` -> clean (no output).
+- `bazel test //tools/check-deps:all --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 1 out of 6 tests: 6 tests pass.`
+- `git diff --check` and `git diff --cached --check` -> clean (no output).
 
 ## Phase 18 — `core/cli` mTLS
 
@@ -1074,4 +1075,57 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - `bazel build //core/cli:strimserver-cli --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> success.
 - `bazel build //core/cli:strimserver_cli_amd64 --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> fails in the Zig musl static link with `ProcessFdQuotaExceeded` (D-18-02).
 - `bazel test //tools/check-deps:all --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 6 out of 6 tests: 6 tests pass.`
+- `git diff --check` -> clean (no output).
+
+## Phase 19 — OpenCode plugin mTLS
+
+### D-19-01 — Node `fetch` has no client-certificate option, so the plugin uses a built-in `node:https` transport
+
+- Severity: Minor
+- Category: Design/Dependency
+- Phase: 19
+- Date: 2027-01-01
+- Evidence: The Node global `fetch` and its `RequestInit` expose no `cert`/`key`/`ca` options, and `tools/opencode-plugin/package.json` has no runtime dependency beyond the host package. Adding `undici` or another TLS client would require network access and a lockfile update that this host cannot perform.
+- Root cause: Phase 7 makes the controller mTLS-only, so every controller request must present the client certificate; the plugin's previous fetch path could not.
+- Fix or disposition: Accepted with justification. `src/client.ts` now provides `createMtlsFetch`, implemented over built-in `node:https` with `agent: false` and explicit `cert`, `key`, `ca`, and `rejectUnauthorized: true` options. Plaintext controller URLs are rejected in configuration and again by the transport before any socket is opened. The accepted trade-off is no connection reuse across tool calls, which is negligible for low-frequency timer operations and avoids a shared TLS agent lifetime. Handshake and certificate failures classify as `transportKind: "tls"`, report `controller TLS handshake failed at <url>`, and are never retried.
+- Regression test: `tools/opencode-plugin/test/client.test.ts` (`createMtlsFetch` certificate options and request forwarding, plaintext/invalid URL rejection before opening a request, 204 null-body response, TLS certificate and protocol error classification, TLS non-retry), plus the existing request construction and retry tests.
+
+### D-19-02 — Plugin configuration now requires HTTPS and fixed PKI files; the optional token no longer substitutes for mTLS
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 19
+- Date: 2027-01-01
+- Evidence: `normalizeConfig` defaults `controllerUrl` to `https://strim.cmposer.cc:4000`, rejects any non-`https:` URL with `invalid controllerUrl: must be an absolute https: URL`, resolves PKI from `STRIMSERVER_PKI_DIR` or `$XDG_CONFIG_HOME/strimserver/pki` (fallback `~/.config/strimserver/pki`), and loads fixed `client.crt`, `client.key`, and `ca.crt`. Missing or unreadable files fail with `client <label> file is missing or unreadable: <path> (<code>)`; non-PEM files fail with `client <label> file is not PEM data: <path>`. `token` remains an optional additional `Authorization: Bearer` header but is always sent over mTLS.
+- Root cause: Phase 19 removes plaintext and bearer-only assumptions and aligns the OpenCode plugin with the Phase 17 Stream Deck and Phase 18 CLI fixed PKI conventions.
+- Fix or disposition: Closed intentional breaking change. Existing `http:` configurations fail fast instead of downgrading; configurations without PKI fail at plugin load instead of attempting a request. `tools/opencode-plugin/README.md` documents the HTTPS-only URL, PKI directory/files, `STRIMSERVER_PKI_DIR` override, and the mTLS-required token semantics.
+- Regression test: `tools/opencode-plugin/test/config.test.ts` (HTTPS default, XDG/HOME/override PKI resolution, fixed filenames, missing/non-PEM file errors, https-only rejection including env and token cases, token preservation with mTLS, timeout and shape behavior), `test/handlers.test.ts` (all tool request URLs now HTTPS).
+
+### D-19-03 — Certificate PEM contents and tokens are redacted from transport and HTTP error messages
+
+- Severity: Minor
+- Category: Security/Redaction
+- Phase: 19
+- Date: 2027-01-01
+- Evidence: Error paths can include response bodies or Node error text. `redactText` now replaces PEM blocks (`-----BEGIN ...-----` through the matching `-----END ...-----`) with `***` before token replacement, and all transport/HTTP excerpts pass through `safe` (PEM/token redaction plus URL userinfo stripping). Configuration load errors include only labels, paths, and filesystem codes.
+- Root cause: Loading key material into plugin memory makes error redaction a required Phase 19 boundary behavior rather than a token-only concern.
+- Fix or disposition: Closed. Certificate and token values never reach tool results; PKI load errors never echo file contents.
+- Regression test: `test/client.test.ts` (PEM/token redaction in transport errors, PEM/token redaction in 4xx excerpts, `redactText` PEM redaction without a token, URL userinfo stripping), `test/config.test.ts` (load errors omit certificate bytes).
+
+### D-19-04 — Local plugin `node_modules` symlink is broken, no Bazel target exists, and the plugin directory was locally excluded from Git
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 19
+- Date: 2027-01-01
+- Evidence: `tools/opencode-plugin/node_modules/@opencode-ai/plugin` points to missing `/var/lib/opencode/.config/opencode/node_modules/@opencode-ai/plugin`, so `bun run build` failed with `Could not resolve: "@opencode-ai/plugin"`. `node` is not on PATH; `/bin/bun` 1.4.4 is available. `tools/opencode-plugin` has no `BUILD.bazel`, and `.git/info/exclude` locally excludes `tools/opencode-plugin/`, so the plugin sources were untracked at branch start.
+- Root cause: Host environment and worktree-local Git exclude, not Phase 19 product code.
+- Fix or disposition: Closed as documented environment limitation. The tests need no host package and ran with Bun. For bundle verification the ignored `node_modules` symlink was temporarily repointed to the available host `@opencode-ai/plugin` 1.19.6 package and then restored to its original target; `dist/index.js` is ignored. Phase 19 force-adds the plugin sources to the branch so the implementation is committed. No Bazel target exists for this plugin, so plugin verification used Bun tests and bundle build; no plugin Bazel command was run.
+- Regression test: Commands and results in the Phase 19 verification record.
+
+### Phase 19 verification record
+
+- `cd tools/opencode-plugin && bun test test/*.test.ts` -> `157 pass`, `0 fail`, `Ran 157 tests across 4 files.`
+- `cd tools/opencode-plugin && bun run build` -> initially failed with `Could not resolve: "@opencode-ai/plugin"` (D-19-04); after temporarily repointing the ignored symlink to host package 1.19.6 -> `Bundled 77 modules in 21ms`, `dist/index.js 0.44 MB`, then symlink restored.
+- Generated bundle inspection: `https://strim.cmposer.cc:4000` -> 1, `STRIMSERVER_PKI_DIR` -> 1, `client.crt` -> 1, `client.key` -> 1, `ca.crt` -> 1, `controller TLS handshake failed` -> 1, `insecure controller URL rejected` -> 2, `http://strim.cmposer.cc:4000` -> 0; remaining `http://` strings are schema/dependency constants from the inlined host package, not controller defaults.
 - `git diff --check` -> clean (no output).

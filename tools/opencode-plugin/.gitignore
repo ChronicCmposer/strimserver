@@ -1,0 +1,5 @@
+# Build output (run `bun run build` before installing the directory).
+dist/
+
+# Build-time dependency resolution; the host supplies @opencode-ai/plugin.
+node_modules/
