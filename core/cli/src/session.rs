@@ -181,6 +181,7 @@ pub struct SessionOptions {
     pub color_probe: ColorProbe,
     pub shutdown: Shutdown,
     pub inference_base_url_override: Option<String>,
+    pub pki_dir_override: Option<PathBuf>,
 }
 
 fn term_looks_color_capable(term: &str) -> bool {
@@ -300,6 +301,7 @@ pub fn run_cli() -> u8 {
         color_probe: ColorProbe::Auto,
         shutdown,
         inference_base_url_override: None,
+        pki_dir_override: None,
     };
     let mut input = StdinInput::new();
     let stdout = io::stdout();
@@ -356,7 +358,8 @@ pub fn run_session<R: LineInput, W: Write, E: Write>(
         Err(message) => return write_failure(err, &message),
     };
     let mut renderer = Renderer::new(&mut *out, theme);
-    let client = match StrimserverClient::from_config(&config) {
+    let client = match StrimserverClient::from_config(&config, options.pki_dir_override.as_deref())
+    {
         Ok(client) => client,
         Err(error) => return write_failure(err, &error.message),
     };

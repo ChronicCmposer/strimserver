@@ -1,7 +1,6 @@
-use std::io::{Read, Write};
-use std::net::{Shutdown as SocketShutdown, TcpListener, TcpStream};
+use std::net::TcpListener;
+use std::path::Path;
 use std::thread;
-use std::time::Duration;
 
 use serde_json::json;
 use strimserver_cli::config::Config;
@@ -9,6 +8,10 @@ use strimserver_cli::strimserver::{
     ErrorClass, EXCERPT_BYTES, REQUEST_TIMEOUT_MS, StrimserverClient, redact_text, strip_userinfo,
 };
 use strimserver_cli::curl::TransportKind;
+use strimserver_cli_test_mtls::{
+    TlsConnection, accept_tls, pki_dir, pki_paths, tls_listener, untrusted_pki_dir,
+    write_response as write_tls_response,
+};
 use strimserver_control_types::ControlRequest;
 use strimserver_status_types::TimerState;
 
@@ -17,82 +20,33 @@ struct Captured {
     body: Vec<u8>,
 }
 
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-fn content_length(head: &str) -> usize {
-    for line in head.lines() {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        if name.trim().eq_ignore_ascii_case("content-length") {
-            return value.trim().parse().unwrap_or(0);
-        }
-    }
-    0
-}
-
-fn read_request(stream: &mut TcpStream) -> Captured {
-    let mut buffer = Vec::new();
-    let mut temp = [0u8; 1024];
-    loop {
-        if let Some(position) = find_bytes(&buffer, b"\r\n\r\n") {
-            let head = String::from_utf8_lossy(&buffer[..position]).to_string();
-            let expected = content_length(&head);
-            let mut body = buffer[position + 4..].to_vec();
-            while body.len() < expected {
-                match stream.read(&mut temp) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => body.extend_from_slice(&temp[..read]),
-                }
-            }
-            body.truncate(expected);
-            return Captured { head, body };
-        }
-        match stream.read(&mut temp) {
-            Ok(0) | Err(_) => {
-                return Captured {
-                    head: String::from_utf8_lossy(&buffer).to_string(),
-                    body: Vec::new(),
-                };
-            }
-            Ok(read) => buffer.extend_from_slice(&temp[..read]),
-        }
-    }
-}
-
-fn write_response(stream: &mut TcpStream, status: &str, headers: &[(&str, &str)], body: &[u8]) {
-    let mut output = format!(
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        body.len()
-    );
-    for (name, value) in headers {
-        output.push_str(&format!("{name}: {value}\r\n"));
-    }
-    output.push_str("\r\n");
-    let _ = stream.write_all(output.as_bytes());
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
+fn write_response(
+    connection: &mut TlsConnection,
+    status: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) {
+    write_tls_response(connection, status, headers, body);
 }
 
 fn serve_once<F>(handler: F) -> (String, thread::JoinHandle<Captured>)
 where
-    F: FnOnce(&Captured, &mut TcpStream) + Send + 'static,
+    F: FnOnce(&Captured, &mut TlsConnection) + Send + 'static,
 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let address = listener.local_addr().expect("local addr");
+    let (listener, base) = tls_listener();
     let handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let captured = read_request(&mut stream);
-        handler(&captured, &mut stream);
-        let _ = stream.shutdown(SocketShutdown::Write);
+        let Some(mut connection) = accept_tls(&listener).expect("accept") else {
+            return Captured {
+                head: String::new(),
+                body: Vec::new(),
+            };
+        };
+        let (head, body) = connection.read_request();
+        let captured = Captured { head, body };
+        handler(&captured, &mut connection);
         captured
     });
-    (format!("http://{address}"), handle)
+    (base, handle)
 }
 
 fn snapshot_json() -> String {
@@ -135,20 +89,29 @@ fn snapshot_json() -> String {
 
 #[test]
 fn client_defaults_to_ten_second_timeout() {
-    let client = StrimserverClient::new("http://127.0.0.1:4000/", None).expect("client");
+    let client =
+        StrimserverClient::new("https://127.0.0.1:4000/", None, &pki_paths()).expect("client");
     assert_eq!(client.timeout_ms(), REQUEST_TIMEOUT_MS);
     assert_eq!(client.timeout_ms(), 10_000);
-    assert_eq!(client.base_url(), "http://127.0.0.1:4000");
+    assert_eq!(client.base_url(), "https://127.0.0.1:4000");
 }
 
 #[test]
 fn client_from_config_normalizes_base_url() {
     let config = Config::with_required(
         "opencode-token".to_owned(),
-        "http://127.0.0.1:4000///".to_owned(),
+        "https://127.0.0.1:4000///".to_owned(),
     );
-    let client = StrimserverClient::from_config(&config).expect("client");
-    assert_eq!(client.base_url(), "http://127.0.0.1:4000");
+    let client = StrimserverClient::from_config(&config, Some(&pki_dir())).expect("client");
+    assert_eq!(client.base_url(), "https://127.0.0.1:4000");
+}
+
+#[test]
+fn client_rejects_plaintext_base_url() {
+    let error = StrimserverClient::new("http://127.0.0.1:4000", None, &pki_paths())
+        .expect_err("plaintext rejected");
+    assert_eq!(error.class, ErrorClass::InvalidRequest);
+    assert!(error.message.contains("https"), "{}", error.message);
 }
 
 #[test]
@@ -157,7 +120,7 @@ fn status_success_decodes_snapshot_and_sends_bearer() {
     let (base, server) = serve_once(move |_captured, stream| {
         write_response(stream, "200 OK", &[("Content-Type", "application/json")], body.as_bytes());
     });
-    let client = StrimserverClient::new(&base, Some("secret-token")).expect("client");
+    let client = StrimserverClient::new(&base, Some("secret-token"), &pki_paths()).expect("client");
     let snapshot = client.status().expect("status");
     assert_eq!(snapshot.timer.state, TimerState::Running);
     assert_eq!(snapshot.timer.target_sec, 60);
@@ -178,7 +141,7 @@ fn status_without_token_has_no_authorization_header() {
     let (base, server) = serve_once(move |_captured, stream| {
         write_response(stream, "200 OK", &[], body.as_bytes());
     });
-    let client = StrimserverClient::new(&base, None).expect("client");
+    let client = StrimserverClient::new(&base, None, &pki_paths()).expect("client");
     let _ = client.status().expect("status");
     let captured = server.join().expect("server");
     assert!(!captured.head.to_ascii_lowercase().contains("authorization:"));
@@ -189,7 +152,7 @@ fn control_success_posts_control_request_json() {
     let (base, server) = serve_once(|_captured, stream| {
         write_response(stream, "200 OK", &[], b"ok\n");
     });
-    let client = StrimserverClient::new(&base, Some("secret-token")).expect("client");
+    let client = StrimserverClient::new(&base, Some("secret-token"), &pki_paths()).expect("client");
     let request = ControlRequest {
         component: "timer".to_owned(),
         action: "arm".to_owned(),
@@ -212,7 +175,7 @@ fn healthz_requires_200_and_omits_bearer() {
     let (base, server) = serve_once(|_captured, stream| {
         write_response(stream, "200 OK", &[], b"ok\n");
     });
-    let client = StrimserverClient::new(&base, Some("secret-token")).expect("client");
+    let client = StrimserverClient::new(&base, Some("secret-token"), &pki_paths()).expect("client");
     client.healthz().expect("healthz");
     let captured = server.join().expect("server");
     assert!(captured.head.starts_with("GET /healthz HTTP/1.1"));
@@ -224,7 +187,7 @@ fn healthz_non_200_is_classified() {
     let (base, server) = serve_once(|_captured, stream| {
         write_response(stream, "503 Service Unavailable", &[], b"starting\n");
     });
-    let client = StrimserverClient::new(&base, None).expect("client");
+    let client = StrimserverClient::new(&base, None, &pki_paths()).expect("client");
     let error = client.healthz().expect_err("healthz");
     assert!(error.reachable);
     assert_eq!(error.class, ErrorClass::Http5xx);
@@ -238,7 +201,7 @@ fn status_redirect_is_refused() {
     let (base, server) = serve_once(|_captured, stream| {
         write_response(stream, "302 Found", &[("Location", "http://elsewhere/status")], b"");
     });
-    let client = StrimserverClient::new(&base, None).expect("client");
+    let client = StrimserverClient::new(&base, None, &pki_paths()).expect("client");
     let error = client.status().expect_err("redirect");
     assert!(error.reachable);
     assert_eq!(error.class, ErrorClass::Redirect);
@@ -252,7 +215,7 @@ fn status_404_and_400_and_500_are_classified() {
     let (base, server) = serve_once(|_captured, stream| {
         write_response(stream, "404 Not Found", &[], b"missing\n");
     });
-    let client = StrimserverClient::new(&base, None).expect("client");
+    let client = StrimserverClient::new(&base, None, &pki_paths()).expect("client");
     let error = client.status().expect_err("404");
     assert_eq!(error.class, ErrorClass::Http404);
     assert_eq!(error.http_status, Some(404));
@@ -262,7 +225,7 @@ fn status_404_and_400_and_500_are_classified() {
     let (base, server) = serve_once(|_captured, stream| {
         write_response(stream, "400 Bad Request", &[], b"bad json\n");
     });
-    let client = StrimserverClient::new(&base, None).expect("client");
+    let client = StrimserverClient::new(&base, None, &pki_paths()).expect("client");
     let error = client.status().expect_err("400");
     assert_eq!(error.class, ErrorClass::Http400);
     assert_eq!(error.http_status, Some(400));
@@ -272,7 +235,7 @@ fn status_404_and_400_and_500_are_classified() {
     let (base, server) = serve_once(|_captured, stream| {
         write_response(stream, "500 Internal Server Error", &[], b"boom\n");
     });
-    let client = StrimserverClient::new(&base, None).expect("client");
+    let client = StrimserverClient::new(&base, None, &pki_paths()).expect("client");
     let error = client.status().expect_err("500");
     assert_eq!(error.class, ErrorClass::Http5xx);
     assert_eq!(error.http_status, Some(500));
@@ -285,7 +248,7 @@ fn status_malformed_json_and_shape_are_classified() {
     let (base, server) = serve_once(|_captured, stream| {
         write_response(stream, "200 OK", &[], b"not json at all");
     });
-    let client = StrimserverClient::new(&base, None).expect("client");
+    let client = StrimserverClient::new(&base, None, &pki_paths()).expect("client");
     let error = client.status().expect_err("malformed");
     assert!(error.reachable);
     assert_eq!(error.class, ErrorClass::InvalidStatus);
@@ -295,7 +258,7 @@ fn status_malformed_json_and_shape_are_classified() {
     let (base, server) = serve_once(|_captured, stream| {
         write_response(stream, "200 OK", &[], br#"{"timer":{"state":"running"}}"#);
     });
-    let client = StrimserverClient::new(&base, None).expect("client");
+    let client = StrimserverClient::new(&base, None, &pki_paths()).expect("client");
     let error = client.status().expect_err("shape");
     assert_eq!(error.class, ErrorClass::InvalidStatus);
     assert!(error.message.contains("invalid shape"));
@@ -308,7 +271,7 @@ fn status_response_over_body_cap_is_rejected() {
         let body = vec![b' '; 1_048_577];
         write_response(stream, "200 OK", &[], &body);
     });
-    let client = StrimserverClient::new(&base, None).expect("client");
+    let client = StrimserverClient::new(&base, None, &pki_paths()).expect("client");
     let error = client.status().expect_err("oversized");
     assert!(error.reachable);
     assert_eq!(error.class, ErrorClass::InvalidStatus);
@@ -322,7 +285,8 @@ fn transport_failure_is_classified_and_redacted() {
     let address = listener.local_addr().expect("addr");
     drop(listener);
     let client =
-        StrimserverClient::new(&format!("http://{address}"), Some("secret-token")).expect("client");
+        StrimserverClient::new(&format!("https://{address}"), Some("secret-token"), &pki_paths())
+        .expect("client");
     let error = client.status().expect_err("transport");
     assert!(!error.reachable);
     assert_eq!(error.class, ErrorClass::Transport);
@@ -342,7 +306,7 @@ fn token_in_error_body_is_redacted() {
             b"failure with secret-token inside",
         );
     });
-    let client = StrimserverClient::new(&base, Some("secret-token")).expect("client");
+    let client = StrimserverClient::new(&base, Some("secret-token"), &pki_paths()).expect("client");
     let error = client.status().expect_err("error");
     assert!(error.message.contains("***"));
     assert!(!error.message.contains("secret-token"));
@@ -355,7 +319,7 @@ fn large_error_body_excerpt_is_truncated() {
         let body = vec![b'a'; EXCERPT_BYTES + 100];
         write_response(stream, "502 Bad Gateway", &[], &body);
     });
-    let client = StrimserverClient::new(&base, None).expect("client");
+    let client = StrimserverClient::new(&base, None, &pki_paths()).expect("client");
     let error = client.status().expect_err("error");
     assert_eq!(error.class, ErrorClass::Http5xx);
     assert!(error.message.len() < EXCERPT_BYTES + 100);
@@ -381,7 +345,7 @@ fn redaction_helpers_remove_tokens_and_userinfo() {
 
 #[test]
 fn client_rejects_userinfo_without_echoing_it() {
-    let error = StrimserverClient::new("http://user:secret@127.0.0.1:4000", None)
+    let error = StrimserverClient::new("https://user:secret@127.0.0.1:4000", None, &pki_paths())
         .expect_err("userinfo");
     assert_eq!(error.class, ErrorClass::InvalidRequest);
     assert!(!error.message.contains("secret"));
@@ -393,7 +357,8 @@ fn client_control_connection_refused_is_transport_error() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let address = listener.local_addr().expect("addr");
     drop(listener);
-    let client = StrimserverClient::new(&format!("http://{address}"), None).expect("client");
+    let client = StrimserverClient::new(&format!("https://{address}"), None, &pki_paths())
+        .expect("client");
     let request = ControlRequest {
         component: "egress".to_owned(),
         action: "stop".to_owned(),
@@ -402,4 +367,58 @@ fn client_control_connection_refused_is_transport_error() {
     let error = client.control(&request).expect_err("transport");
     assert_eq!(error.class, ErrorClass::Transport);
     assert!(!error.reachable);
+}
+
+#[test]
+fn client_from_config_reports_missing_pki() {
+    let config = Config::with_required(
+        "opencode-token".to_owned(),
+        "https://127.0.0.1:4000".to_owned(),
+    );
+    let missing = Path::new("/nonexistent/strimserver-pki");
+    let error = StrimserverClient::from_config(&config, Some(missing)).expect_err("missing pki");
+    assert_eq!(error.class, ErrorClass::InvalidRequest);
+    assert!(!error.reachable);
+    assert!(
+        error
+            .message
+            .contains("client certificate file is missing or unreadable"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn client_new_reports_missing_pki() {
+    let missing = strimserver_cli::pki::PkiPaths::in_dir(Path::new("/nonexistent/strimserver-pki"));
+    let error = StrimserverClient::new("https://127.0.0.1:4000", None, &missing)
+        .expect_err("missing pki");
+    assert_eq!(error.class, ErrorClass::InvalidRequest);
+    assert!(!error.reachable);
+    assert!(
+        error
+            .message
+            .contains("client certificate file is missing or unreadable"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn client_handshake_with_untrusted_pki_is_tls_transport_error() {
+    let (base, server) = serve_once(|_captured, stream| {
+        write_response(stream, "200 OK", &[], b"unexpected");
+    });
+    let mut config = Config::with_required("opencode-token".to_owned(), base);
+    config.strimserver_auth_token = Some("secret-token".to_owned());
+    let client =
+        StrimserverClient::from_config(&config, Some(&untrusted_pki_dir())).expect("client");
+    let error = client.status().expect_err("handshake failure");
+    assert!(!error.reachable);
+    assert_eq!(error.class, ErrorClass::Transport);
+    assert_eq!(error.transport_kind, Some(TransportKind::Tls));
+    assert!(error.message.contains("controller TLS handshake failed at"), "{}", error.message);
+    assert!(!error.message.contains("secret-token"), "{}", error.message);
+    assert!(!error.message.contains("PRIVATE KEY"), "{}", error.message);
+    let _ = server.join();
 }

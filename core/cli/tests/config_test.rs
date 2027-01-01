@@ -6,7 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use strimserver_cli::config::{
     Config, ConfigError, config_path_from, load_or_bootstrap_with,
     DEFAULT_AGENT_RESPONSE_COLOR, DEFAULT_INFERENCE_BASE_URL, DEFAULT_MODEL,
-    DEFAULT_TEXT_COLOR, DEFAULT_THINKING_TEXT_COLOR, DEFAULT_TOOL_CALL_COLOR,
+    DEFAULT_STRIMSERVER_BASE_URL, DEFAULT_TEXT_COLOR, DEFAULT_THINKING_TEXT_COLOR,
+    DEFAULT_TOOL_CALL_COLOR,
 };
 
 struct TempDir {
@@ -90,11 +91,13 @@ fn unknown_key_is_rejected() {
 }
 
 #[test]
-fn missing_required_keys_are_rejected() {
+fn missing_token_is_rejected_and_base_url_defaults() {
+    assert_eq!(DEFAULT_STRIMSERVER_BASE_URL, "https://strim.cmposer.cc:4000");
     let missing_token = r#"{"strimserverBaseUrl":"https://example.com"}"#;
     assert!(Config::parse_json(missing_token).is_err());
     let missing_url = r#"{"opencodeApiToken":"tok"}"#;
-    assert!(Config::parse_json(missing_url).is_err());
+    let config = Config::parse_json(missing_url).expect("default base url");
+    assert_eq!(config.strimserver_base_url, DEFAULT_STRIMSERVER_BASE_URL);
 }
 
 #[test]
@@ -143,14 +146,14 @@ fn invalid_urls_are_rejected() {
 }
 
 #[test]
-fn auth_token_requires_https_base_url() {
-    let json = r#"{
-        "opencodeApiToken": "tok",
-        "strimserverBaseUrl": "http://example.com",
-        "strimserverAuthToken": "secret"
-    }"#;
-    let error = Config::parse_json(json).expect_err("http base with token rejected");
-    assert!(error.message().contains("https"));
+fn plaintext_base_url_is_rejected() {
+    for json in [
+        r#"{"opencodeApiToken":"tok","strimserverBaseUrl":"http://example.com"}"#,
+        r#"{"opencodeApiToken":"tok","strimserverBaseUrl":"http://example.com","strimserverAuthToken":"secret"}"#,
+    ] {
+        let error = Config::parse_json(json).expect_err("http base rejected");
+        assert!(error.message().contains("https"), "{}", error.message());
+    }
 }
 
 #[test]
@@ -229,7 +232,7 @@ fn bootstrap_writes_atomic_0600_file_and_returns_config() {
     assert_eq!(config.strimserver_base_url, "https://example.com");
     assert_eq!(
         String::from_utf8(prompt).expect("utf8 prompt"),
-        "opencodeApiToken: strimserverBaseUrl: "
+        format!("opencodeApiToken: strimserverBaseUrl [{DEFAULT_STRIMSERVER_BASE_URL}]: ")
     );
     let mode = fs::metadata(&config_path)
         .expect("metadata")
@@ -237,6 +240,24 @@ fn bootstrap_writes_atomic_0600_file_and_returns_config() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600);
+    let reloaded = Config::load_from_path(&config_path).expect("reload");
+    assert_eq!(reloaded, config);
+}
+
+#[test]
+fn bootstrap_blank_base_url_uses_default_controller() {
+    let temp = TempDir::new("bootstrap-default-url");
+    let config_path = temp.path().join("config.json");
+    let mut prompt = Vec::new();
+    let inputs = vec!["token-123".to_owned(), String::new()];
+    let mut cursor = 0usize;
+    let config = load_or_bootstrap_with(&config_path, &mut prompt, |_| {
+        let value = inputs[cursor].clone();
+        cursor += 1;
+        Ok(value)
+    })
+    .expect("bootstrap succeeds");
+    assert_eq!(config.strimserver_base_url, DEFAULT_STRIMSERVER_BASE_URL);
     let reloaded = Config::load_from_path(&config_path).expect("reload");
     assert_eq!(reloaded, config);
 }

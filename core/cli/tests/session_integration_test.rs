@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use strimserver_cli::config::config_path_from;
 use strimserver_cli::session::{ColorProbe, MemoryInput, SessionOptions, run_session};
 use strimserver_cli::signal::{Shutdown, ShutdownState};
+use strimserver_cli_test_mtls::{
+    TlsConnection, accept_tls, pki_dir, tls_listener, write_response as write_tls_response,
+};
 
 struct TempDir {
     path: PathBuf,
@@ -111,6 +114,55 @@ where
     }
 }
 
+fn parse_request(head: &str, body: Vec<u8>) -> Request {
+    let request_line = head.lines().next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_owned();
+    let path = parts.next().unwrap_or("").to_owned();
+    Request { method, path, body }
+}
+
+fn start_tls_server<F>(
+    label: &'static str,
+    log: Arc<Mutex<Vec<String>>>,
+    handler: F,
+) -> TestServer
+where
+    F: Fn(&Request, &mut TlsConnection) + Send + Sync + 'static,
+{
+    let (listener, base) = tls_listener();
+    listener.set_nonblocking(true).expect("nonblocking");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
+    let log_thread = log.clone();
+    let handler = Arc::new(handler);
+    let handle = thread::spawn(move || {
+        while !stop_thread.load(Ordering::SeqCst) {
+            match accept_tls(&listener) {
+                Ok(Some(mut connection)) => {
+                    let (head, body) = connection.read_request();
+                    let request = parse_request(&head, body);
+                    log_thread.lock().expect("log lock").push(format!(
+                        "{label} {} {}",
+                        request.method, request.path
+                    ));
+                    handler(&request, &mut connection);
+                }
+                Ok(None) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    TestServer {
+        base,
+        stop,
+        handle: Some(handle),
+    }
+}
+
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
@@ -144,13 +196,7 @@ fn read_request(stream: &mut TcpStream) -> Request {
                 }
             }
             body.truncate(expected);
-            let mut lines = head.lines();
-            let request_line = lines.next().unwrap_or("");
-            let mut parts = request_line.split_whitespace();
-            let method = parts.next().unwrap_or("").to_owned();
-            let path = parts.next().unwrap_or("").to_owned();
-            for _line in lines {}
-            return Request { method, path, body };
+            return parse_request(&head, body);
         }
         match stream.read(&mut temp) {
             Ok(0) | Err(_) => {
@@ -270,11 +316,11 @@ fn usage_body() -> String {
 }
 
 fn spawn_health(log: Arc<Mutex<Vec<String>>>) -> TestServer {
-    start_server("strimserver", log, |request, stream| {
+    start_tls_server("strimserver", log, |request, connection| {
         if request.method == "GET" && request.path == "/healthz" {
-            write_response(stream, "200 OK", &[], b"ok");
+            write_tls_response(connection, "200 OK", &[], b"ok");
         } else {
-            write_response(stream, "404 Not Found", &[], b"not found");
+            write_tls_response(connection, "404 Not Found", &[], b"not found");
         }
     })
 }
@@ -360,6 +406,7 @@ fn options_for(path: &Path, inference_base: &str, shutdown: Shutdown) -> Session
         color_probe: ColorProbe::Fixed(None),
         shutdown,
         inference_base_url_override: Some(inference_base.to_owned()),
+        pki_dir_override: Some(pki_dir()),
     }
 }
 
@@ -400,7 +447,7 @@ fn bootstrap_prompts_and_writes_config_then_runs() {
     assert!(out.contains("[stats] summary"));
     assert!(!out.contains('\x1b'));
     assert!(err.contains("opencodeApiToken:"));
-    assert!(err.contains("strimserverBaseUrl:"));
+    assert!(err.contains("strimserverBaseUrl"));
     let contents = fs::read_to_string(&path).expect("read bootstrapped config");
     let parsed: Value = serde_json::from_str(&contents).expect("json");
     assert_eq!(parsed["opencodeApiToken"], "tok-boot");
@@ -471,7 +518,7 @@ fn invalid_config_and_terminal_color_failures_exit_one_without_ansi() {
         fs::create_dir_all(parent).expect("mkdir");
     }
     fs::write(&path, "{not json").expect("write bad config");
-    let options = options_for(&path, "http://127.0.0.1:1", Shutdown::new());
+    let options = options_for(&path, "https://127.0.0.1:1", Shutdown::new());
     let (code, out, err) = run_with_input("", options);
     assert_eq!(code, 1);
     assert!(out.is_empty());
@@ -479,8 +526,8 @@ fn invalid_config_and_terminal_color_failures_exit_one_without_ansi() {
     assert!(!err.contains('\x1b'));
 
     let (_temp2, path2) = temp_config("terminal");
-    write_config(&path2, "http://127.0.0.1:1", "test-model", "");
-    let mut terminal_options = options_for(&path2, "http://127.0.0.1:1", Shutdown::new());
+    write_config(&path2, "https://127.0.0.1:1", "test-model", "");
+    let mut terminal_options = options_for(&path2, "https://127.0.0.1:1", Shutdown::new());
     terminal_options.stdout_is_tty = true;
     terminal_options.term = Some("dumb".to_owned());
     terminal_options.color_probe = ColorProbe::Fixed(Some(8));
@@ -495,8 +542,8 @@ fn invalid_config_and_terminal_color_failures_exit_one_without_ansi() {
 fn health_failure_blocks_inference_preflight() {
     let (_temp, path) = temp_config("health");
     let log = new_log();
-    let health = start_server("strimserver", log.clone(), |_request, stream| {
-        write_response(stream, "500 Internal Server Error", &[], b"down");
+    let health = start_tls_server("strimserver", log.clone(), |_request, connection| {
+        write_tls_response(connection, "500 Internal Server Error", &[], b"down");
     });
     let (inference, _bodies) = spawn_inference(
         log.clone(),

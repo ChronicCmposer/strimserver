@@ -1,11 +1,13 @@
-use std::io::{Read, Write};
-use std::net::{Shutdown as SocketShutdown, TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use strimserver_cli::strimserver::StrimserverClient;
 use strimserver_cli::tools::ToolRegistry;
+use strimserver_cli_test_mtls::{
+    TlsConnection, accept_tls, pki_paths, tls_listener, write_response as write_tls_response,
+};
 use strimserver_cli::tools::strimserver::{
     EgressState, RawTimerKind, TimerStateView, aggregate_egress, format_countdown, format_target,
     normalize_timer, render_status, sanitize_state,
@@ -68,88 +70,29 @@ fn error_reply(status: &'static str, text: &str) -> Reply {
     }
 }
 
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-fn content_length(head: &str) -> usize {
-    for line in head.lines() {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        if name.trim().eq_ignore_ascii_case("content-length") {
-            return value.trim().parse().unwrap_or(0);
-        }
-    }
-    0
-}
-
-fn read_request(stream: &mut TcpStream) -> Captured {
-    let mut buffer = Vec::new();
-    let mut temp = [0u8; 1024];
-    loop {
-        if let Some(position) = find_bytes(&buffer, b"\r\n\r\n") {
-            let head = String::from_utf8_lossy(&buffer[..position]).to_string();
-            let expected = content_length(&head);
-            let mut body = buffer[position + 4..].to_vec();
-            while body.len() < expected {
-                match stream.read(&mut temp) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => body.extend_from_slice(&temp[..read]),
-                }
-            }
-            body.truncate(expected);
-            return Captured { head, body };
-        }
-        match stream.read(&mut temp) {
-            Ok(0) | Err(_) => {
-                return Captured {
-                    head: String::from_utf8_lossy(&buffer).to_string(),
-                    body: Vec::new(),
-                };
-            }
-            Ok(read) => buffer.extend_from_slice(&temp[..read]),
-        }
-    }
-}
-
-fn write_response(stream: &mut TcpStream, reply: &Reply) {
-    let mut output = format!(
-        "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        reply.status,
-        reply.body.len()
-    );
-    for (name, value) in &reply.headers {
-        output.push_str(&format!("{name}: {value}\r\n"));
-    }
-    output.push_str("\r\n");
-    let _ = stream.write_all(output.as_bytes());
-    let _ = stream.write_all(&reply.body);
-    let _ = stream.flush();
+fn write_response(connection: &mut TlsConnection, reply: &Reply) {
+    write_tls_response(connection, reply.status, &reply.headers, &reply.body);
 }
 
 fn serve<F>(expected: usize, handler: F) -> (String, thread::JoinHandle<Vec<Captured>>)
 where
     F: Fn(usize, &Captured) -> Reply + Send + 'static,
 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let address = listener.local_addr().expect("local addr");
+    let (listener, base) = tls_listener();
     listener.set_nonblocking(true).expect("nonblocking");
     let handle = thread::spawn(move || {
         let mut captured = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(5);
         while captured.len() < expected && Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    let request = read_request(&mut stream);
+            match accept_tls(&listener) {
+                Ok(Some(mut connection)) => {
+                    let (head, body) = connection.read_request();
+                    let request = Captured { head, body };
                     let reply = handler(captured.len(), &request);
-                    write_response(&mut stream, &reply);
-                    let _ = stream.shutdown(SocketShutdown::Write);
+                    write_response(&mut connection, &reply);
                     captured.push(request);
                 }
+                Ok(None) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(5));
                 }
@@ -158,11 +101,11 @@ where
         }
         captured
     });
-    (format!("http://{address}"), handle)
+    (base, handle)
 }
 
 fn registry_for(base: &str) -> ToolRegistry {
-    let client = StrimserverClient::new(base, None).expect("client");
+    let client = StrimserverClient::new(base, None, &pki_paths()).expect("client");
     ToolRegistry::with_client(client)
 }
 
@@ -170,7 +113,7 @@ fn closed_base() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let address = listener.local_addr().expect("addr");
     drop(listener);
-    format!("http://{address}")
+    format!("https://{address}")
 }
 
 fn status_body(timer: Option<Value>) -> Value {
