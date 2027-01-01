@@ -789,6 +789,17 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Fix or disposition: Deferred environment limitation. Phase 13 verification used `--remote_executor= --remote_cache= --workspace_status_command=/bin/true` with `--jobs=1` for local builds/tests and cross-build checks; the new `//tools/obs-plugin:all`, `//tools/darwin_sdk:all`, and `//tools/obs-plugin/bundle_tree:all` tests pass. Linux `openssl_bridge`/`openssl_smoke_test` build outputs were produced, but runtime execution remains blocked by the host-glibc/remote-store issue; no Phase 13 change was made to hide or alter that.
 - Regression test: `bazel test //tools/obs-plugin:all //tools/darwin_sdk:all //tools/obs-plugin/bundle_tree:all --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed (3/3); `bazel test //third_party/openssl:openssl_bridge_test //third_party/openssl:openssl_smoke_test --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` built the binaries but failed at runtime with the pre-existing GLIBC_2.38 mismatch.
 
+### D-13-05 — macOS cross-build used the Zig C toolchain instead of the registered LLVM toolchain
+
+- Severity: Minor
+- Category: Compatibility
+- Phase: 13
+- Date: 2027-01-01
+- Evidence: The Phase 13 macOS plugin registration selected `@zig_sdk//toolchain:aarch64-macos-none` even though `@llvm//toolchain:linux_aarch64_to_linux_aarch64` was already registered for host C/C++ builds. With the LLVM macOS toolchain, `cc_library` produces `pic_static_library` (`.lo`) instead of `static_library`, so `darwin_bundle` initially linked no archive and the plugin lacked `_obs_module_load`.
+- Root cause: The macOS target should use the repository's registered LLVM toolchain; the custom `darwin_bundle` rule only inspected `static_library`, which Zig populated but the LLVM toolchain leaves empty in favor of `pic_static_library`.
+- Fix or disposition: Closed. `MODULE.bazel` registers `@llvm//toolchain:linux_aarch64_to_macos_aarch64` for the macOS target, and `rules/darwin.bzl` selects `library.pic_static_library or library.static_library` when building `force_load` and archive arguments. Linux host toolchains are unchanged.
+- Regression test: `bazel build @openssl//:crypto @openssl//:ssl //third_party/openssl:openssl_bridge //third_party/openssl:openssl_bridge_test --config=macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed (1,285 actions); `bazel build //tools/obs-plugin:strimserver_output_plugin --config=macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel test //tools/obs-plugin:all //tools/darwin_sdk:all //tools/obs-plugin/bundle_tree:all //tools/deps-pins:all --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed (4/4).
+
 ## Phase 14
 
 ### D-14-01 — Bazel host execution of the new Rust unit tests is blocked by the sandbox environment
