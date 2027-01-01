@@ -12,7 +12,7 @@ import (
 // is a JSON number, the other version fields are strings.
 const appManifestFixture = `{
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
-  "UUID": "com.chroniccmposer.strimserver",
+  "UUID": "cc.cmposer.strimserver",
   "Name": "Strimserver",
   "Version": "__VERSION__",
   "SDKVersion": 2,

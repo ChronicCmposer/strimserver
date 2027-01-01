@@ -1,6 +1,6 @@
 {
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
-  "UUID": "com.chroniccmposer.strimserver",
+  "UUID": "cc.cmposer.strimserver",
   "Name": "Strimserver",
   "Version": "0.0.0.0",
   "Author": "chroniccmposer",
@@ -16,7 +16,7 @@
   "Actions": [
     {
       "Name": "Toggle Egress",
-      "UUID": "com.chroniccmposer.strimserver.egress",
+      "UUID": "cc.cmposer.strimserver.egress",
       "Icon": "imgs/actions/egress/icon",
       "Tooltip": "Start/stop the Twitch egress stage.",
       "Controllers": ["Keypad"],

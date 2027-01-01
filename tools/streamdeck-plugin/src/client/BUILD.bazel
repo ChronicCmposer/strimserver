@@ -11,6 +11,10 @@ exports_files([
     "types.generated.ts",
     "version.ts",
     "version.test.ts",
+    "config.ts",
+    "config.test.ts",
+    "transport.ts",
+    "transport.test.ts",
 ])
 
 # Direct-generated build provenance for the plugin bundle: build_info_writer

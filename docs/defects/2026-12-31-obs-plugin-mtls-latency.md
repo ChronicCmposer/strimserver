@@ -948,3 +948,74 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: Phase 20 installer/packaging must place files in the same directory and the server response must send both headers, so the client enforces the contract early.
 - Fix or disposition: Accepted. `client_test::pki_resolution_prefers_override_then_xdg_then_home`, `credential_response_requires_no_store_and_parses_descriptor`, and status-mapping/redaction tests cover the policy. Phase 20 must use the same XDG path or set `STRIMSERVER_PKI_DIR`; server ingest responses must include `Cache-Control: no-store` and JSON content type. Passphrase values remain memory-only in `SrtDescriptor`, are excluded from logs/errors by redaction, and are not persisted to config.
 - Regression test: `client_test` PKI/redaction/status tests and `credentials_test` passed in the 77-test host run.
+
+## Phase 17
+
+### D-17-01 — Stream Deck client certificate transport requires a custom HTTPS/WSS layer
+
+- Severity: Minor
+- Category: Design/Dependency
+- Phase: 17
+- Date: 2027-01-01
+- Description: The Stream Deck plugin ran in Node 26 with built-in `fetch` and `WebSocket`, neither of which accepts client certificate options, and the plugin tree has no direct `undici` or `ws` dependency. `pnpm-lock.yaml` cannot be regenerated offline on this host.
+- Evidence: Node 26.15.1 `new WebSocket(url, protocols)` exposes no TLS/dispatcher option; `require("internal/deps/undici/undici")` exposes only `fetch`/`WebSocket`/`EnvHttpProxyAgent`/dispatcher getters and no `Agent`; `ws` exists only as a transitive dependency of `@elgato/streamdeck` and is not resolvable from the plugin package. Regenerating `pnpm-lock.yaml` requires pnpm/network that this host lacks, so no new npm dependency was added.
+- Root cause: Node's public HTTP/WebSocket clients cannot present a client certificate for the Phase 7 mTLS-only control API without a per-connection TLS agent.
+- Fix or disposition: Accepted with justification. Added `tools/streamdeck-plugin/src/client/transport.ts` implementing HTTPS requests over `node:https` with a per-request `Agent` carrying `cert`/`key`/`ca` and `rejectUnauthorized: true`, plus a minimal RFC 6455 WSS client (handshake accept validation, masking, fragmentation, ping/pong, close) over the same TLS agent. Plaintext `http:`/`ws:` URLs are rejected before any socket is opened. `@elgato/streamdeck` already externalizes Node builtins, so the bundle adds no runtime dependency.
+- Regression test: `bazel test //tools/streamdeck-plugin:all --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` (14 transport tests in `src/client/transport.test.ts`: accept key, masked frame encoding for 7/16/64-bit lengths, frame decoding, fragmentation, ping/close events, plaintext URL rejection).
+
+### D-17-02 — WSS upgrade passed a `wss:` URL to `https.request`, throwing `ERR_INVALID_PROTOCOL`
+
+- Severity: Major
+- Category: Correctness
+- Phase: 17
+- Date: 2027-01-01
+- Description: The first `connectWebSocket` implementation passed the validated `wss:` URL object directly to `node:https` `request()`, which rejects any protocol other than `https:`.
+- Evidence: Manual mTLS verification script failed with `TypeError [ERR_INVALID_PROTOCOL]: Protocol "wss:" not supported. Expected "https:"` at `connectWebSocket` before any handshake occurred.
+- Root cause: URL scheme validation kept the `wss:` scheme on the URL handed to the HTTPS client; the scheme check and the transport URL were not separated.
+- Fix or disposition: Closed. `connectWebSocket` now validates `wss:` and then builds a copy of the URL with protocol `https:` for the underlying `https.request` call, preserving host, port, path, and query. The unit-only suite could not catch this because it has no real TLS endpoint.
+- Regression test: Manual mTLS verification with the Phase 3 PKI CLI (`strimserver-deploy pki init --hostname localhost` + `pki issue-client streamer-mac`) and a local Node TLS server requiring client certificates. Script `/tmp/opencode/mtls_e2e.mjs` (not committed; no test certs or secrets in the repository) passed: peer CN `streamer-mac` observed, HTTPS `/status` 200 with version headers, HTTPS `/control` POST 204 with expected body, WSS `/subscribe` delivered both text frames across ping and closed with code 1000 `wasClean=true`, missing client certificate rejected, untrusted CA rejected. Command: `bazel build //tools/strimserver-deploy:strimserver-deploy --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` then `NODE_RT=$(realpath bazel-bin/tools/streamdeck-node/streamdeck_node_runtime); $NODE_RT/ld-linux-aarch64.so.1 --inhibit-cache --library-path $NODE_RT/lib $NODE_RT/node /tmp/opencode/mtls_e2e.mjs`.
+
+### D-17-03 — Bazel remote cache unavailable and Rust host tools need the glibc 2.36 host platform
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 17
+- Date: 2027-01-01
+- Description: The default Bazel configuration routes actions to the local native-link remote cache/executor, which failed with `No space left on device (os error 28)` on `/var/lib/nativelink`. Building the Phase 3 Rust PKI CLI for the manual mTLS verification also hit the host glibc mismatch documented in D-15-03.
+- Evidence: `bazel test //tools/streamdeck-plugin:all --jobs=1` failed during GoCompilePkg/GoLink with nativelink `No space left on device`; `bazel build //tools/strimserver-deploy:strimserver-deploy --jobs=1 ...` failed with `process_wrapper: /lib/aarch64-linux-gnu/libc.so.6: version 'GLIBC_2.39' not found`. Adding `--remote_executor= --remote_cache= --workspace_status_command=/bin/true` made plugin tests/build pass; adding `--host_platform=//tools/bazel:linux_arm64_glibc236` made the deploy CLI build pass.
+- Root cause: Host environment limits (full nativelink store and glibc 2.36 host with a glibc 2.39-linked rules_rs process_wrapper), not Phase 17 product code.
+- Fix or disposition: Closed as documented environment workaround. No product or build-file changes hide the toolchain condition. All Phase 17 Bazel verification ran with `--jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true`; the exact commands are recorded below.
+- Regression test: `bazel test //tools/streamdeck-plugin:all --jobs=1 --nocache_test_results --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `1 test passes` (version 8, timer 12, idle 9, config 21, transport 14 tests). `bazel build //tools/streamdeck-plugin:build //tools/streamdeck-plugin:streamdeck_plugin_bundle //tools/streamdeck-plugin:streamdeck_plugin_tar_gz //tools/streamdeck-plugin:manifest --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> success.
+
+### D-17-04 — Committed tests do not perform a live mTLS handshake
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 17
+- Date: 2027-01-01
+- Description: The committed Node test target covers config loading defaults/validation, PKI path resolution, missing/invalid/non-PEM PKI files, TLS option construction, HTTPS/WSS URL derivation, secret redaction, WebSocket handshake-key/frame codec, and plaintext URL rejection. It does not start a TLS listener because Node 26 has no in-process X.509 certificate generation and the repository does not commit certificate/key fixtures for the plugin.
+- Evidence: Live mTLS behavior was instead verified by the one-off script in D-17-02 using the Phase 3 PKI CLI. Bundle inspection confirmed `cc.cmposer.strimserver.sdPlugin` zip/tar top-level directory, manifest UUID `cc.cmposer.strimserver`, action UUID `cc.cmposer.strimserver.egress`, and no `STRIMSERVER_URL`, `localhost:4000`, `http://`, or old `com.chroniccmposer.strimserver` strings in the packaged `bin/plugin.js`.
+- Root cause: Hermetic Node test sandbox intentionally excludes host tooling and generated PKI; adding the Rust PKI CLI as plugin test data would force the rules_rs glibc host workaround onto `bazel test //tools/streamdeck-plugin:all`.
+- Fix or disposition: Accepted as a documented test boundary. Phase 22 manual Mac smoke test must confirm the new Stream Deck plugin loads as `cc.cmposer.strimserver.sdPlugin` and reaches the deployed mTLS controller with installed `streamer.json` and `pki/`.
+- Regression test: Committed unit tests above plus recorded manual mTLS run in D-17-02; manifest/bundle inspection commands recorded here.
+
+### D-17-05 — Bundle rename required check-deps manifest path and golden fixture updates; publish scripts carry no bundle ID
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 17
+- Date: 2027-01-01
+- Description: Renaming `com.chroniccmposer.strimserver.sdPlugin` to `cc.cmposer.strimserver.sdPlugin` moved the manifest template read by `tools/check-deps`, so the extractor path, its test fixture UUID, and the expected-pin goldens had to follow. The publish scripts (`tools/streamdeck-plugin/publish_streamdeck.sh`, `scripts/publish_all.sh`, `scripts/publish_strimserver.sh`) reference target labels and S3 object keys (`strimserver-streamdeck-plugin.{zip,tar.gz}`), not the bundle ID, so they needed no edit.
+- Evidence: `tools/check-deps/extractorimpl/appmanifest.go` hardcodes the manifest template path; `testdata/expected-pins.{json,md}` records it in four entries; no old bundle ID appeared in the publish scripts or root packaging labels.
+- Root cause: Path-coupled extractor and golden fixtures; S3 key names are intentionally independent of the Stream Deck bundle ID.
+- Fix or disposition: Closed. Updated the extractor path and fixtures; kept S3 object keys unchanged so existing publish/install references remain valid. Publish script behavior unchanged.
+- Regression test: `bazel test //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test //tools/check-deps:expected_pins_values_test --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 3 out of 3 tests: 3 tests pass.`
+
+### Phase 17 verification record
+
+- `bazel test //tools/streamdeck-plugin:all --jobs=1 --nocache_test_results --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 1 out of 1 test: 1 test passes.` (all five client test files).
+- `bazel build //tools/streamdeck-plugin:build //tools/streamdeck-plugin:streamdeck_plugin_bundle //tools/streamdeck-plugin:streamdeck_plugin_tar_gz //tools/streamdeck-plugin:manifest --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> success.
+- `bazel test //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test //tools/check-deps:expected_pins_values_test --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> 3 of 3 pass.
+- Bundle inspection: zip and tar top-level directory is `cc.cmposer.strimserver.sdPlugin/`; generated manifest UUID is `cc.cmposer.strimserver`, version `0.0.0.0` for unstamped builds; action UUID is `cc.cmposer.strimserver.egress`; packaged `bin/plugin.js` contains none of `com.chroniccmposer.strimserver`, `STRIMSERVER_URL`, `process.env.STRIMSERVER_URL`, `localhost:4000`, or `http://`.
+- Manual mTLS handshake check recorded in D-17-02.
+- `git diff --check` -> clean (no output).

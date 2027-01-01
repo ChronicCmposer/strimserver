@@ -2,7 +2,7 @@ import commonjs from "@rollup/plugin-commonjs";
 import nodeResolve from "@rollup/plugin-node-resolve";
 import typescript from "@rollup/plugin-typescript";
 
-const sdPlugin = "com.chroniccmposer.strimserver.sdPlugin";
+const sdPlugin = "cc.cmposer.strimserver.sdPlugin";
 
 // Build metadata is generated into src/client/build-info.ts by Bazel's
 // build_info rule from the stable-status file; rollup performs no env reads or

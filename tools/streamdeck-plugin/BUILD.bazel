@@ -77,8 +77,8 @@ js_run_binary(
         "//tools/streamdeck-plugin/src/client:srcs",
     ] + glob(["src/**/*.ts"]),
     outs = [
-        "com.chroniccmposer.strimserver.sdPlugin/bin/plugin.js",
-        "com.chroniccmposer.strimserver.sdPlugin/bin/plugin.js.map",
+        "cc.cmposer.strimserver.sdPlugin/bin/plugin.js",
+        "cc.cmposer.strimserver.sdPlugin/bin/plugin.js.map",
     ],
     args = ["-c"],
     chdir = "tools/streamdeck-plugin",
@@ -100,6 +100,8 @@ sh_test(
         "$(rootpath //tools/streamdeck-plugin/src/client:version.test.ts)",
         "$(rootpath //tools/streamdeck-plugin/src/client:timer.test.ts)",
         "$(rootpath //tools/streamdeck-plugin/src/client:idle.test.ts)",
+        "$(rootpath //tools/streamdeck-plugin/src/client:config.test.ts)",
+        "$(rootpath //tools/streamdeck-plugin/src/client:transport.test.ts)",
     ],
     data = [
         "//tools/streamdeck-node:launcher",
@@ -111,6 +113,10 @@ sh_test(
         "//tools/streamdeck-plugin/src/client:idle.ts",
         "//tools/streamdeck-plugin/src/client:idle.test.ts",
         "//tools/streamdeck-plugin/src/client:types.generated.ts",
+        "//tools/streamdeck-plugin/src/client:config.ts",
+        "//tools/streamdeck-plugin/src/client:config.test.ts",
+        "//tools/streamdeck-plugin/src/client:transport.ts",
+        "//tools/streamdeck-plugin/src/client:transport.test.ts",
     ],
 )
 
@@ -128,26 +134,26 @@ test_suite(
 # STABLE_GIT_TAG (vX.Y.Z -> X.Y.Z.0; missing/malformed -> 0.0.0.0); the status
 # value is part of the action key, so dev and tagged builds never share a cache
 # entry. The generated file shadows the checked-in
-# com.chroniccmposer.strimserver.sdPlugin/manifest.json (kept at 0.0.0.0 for
+# cc.cmposer.strimserver.sdPlugin/manifest.json (kept at 0.0.0.0 for
 # dev-loading the source tree), so consumers must use :manifest -- never the
 # source label.
 build_info(
     name = "manifest",
-    out = "com.chroniccmposer.strimserver.sdPlugin/manifest.json",
+    out = "cc.cmposer.strimserver.sdPlugin/manifest.json",
     mode = "streamdeck-manifest",
-    template = "com.chroniccmposer.strimserver.sdPlugin/manifest.json.template",
+    template = "cc.cmposer.strimserver.sdPlugin/manifest.json.template",
     visibility = ["//visibility:public"],
 )
 
 # --- Distributable bundle ---------------------------------------------------
 # The Stream Deck plugin ships as its own zip, published ALONGSIDE
 # deployment tar (never inside it). Everything already lives under
-# the com.chroniccmposer.strimserver.sdPlugin/ directory -- generated
+# the cc.cmposer.strimserver.sdPlugin/ directory -- generated
 # manifest (the :manifest build_info rule above), source imgs/**, and the :build outs
 # (bin/plugin.js + .map). rules_pkg 1.4.0's default strip_prefix is files_only()
 # (every directory component is dropped, flattening imgs/** and bin/ to the zip
 # root), so it must be overridden: strip_prefix removes the
-# com.chroniccmposer.strimserver.sdPlugin/ package dir, and prefix re-adds it as
+# cc.cmposer.strimserver.sdPlugin/ package dir, and prefix re-adds it as
 # the single top-level directory, so the zip unzips directly into the plugin
 # folder Stream Deck expects. logs/** (runtime logs) is never part of the glob,
 # so it is excluded by construction.
@@ -156,30 +162,30 @@ pkg_files(
     srcs = [
         ":manifest",
         ":build",
-    ] + glob(["com.chroniccmposer.strimserver.sdPlugin/imgs/**"]),
-    strip_prefix = "com.chroniccmposer.strimserver.sdPlugin",
-    prefix = "com.chroniccmposer.strimserver.sdPlugin",
+    ] + glob(["cc.cmposer.strimserver.sdPlugin/imgs/**"]),
+    strip_prefix = "cc.cmposer.strimserver.sdPlugin",
+    prefix = "cc.cmposer.strimserver.sdPlugin",
     visibility = ["//visibility:public"],
 )
 
 pkg_zip(
     name = "streamdeck_plugin_bundle",
     srcs = [":streamdeck_bundle_files"],
-    out = "com.chroniccmposer.strimserver.sdPlugin.zip",
+    out = "cc.cmposer.strimserver.sdPlugin.zip",
     visibility = ["//visibility:public"],
 )
 
 sha256_file(
     name = "streamdeck_plugin_bundle_sha256",
     src = ":streamdeck_plugin_bundle",
-    display_name = "com.chroniccmposer.strimserver.sdPlugin.zip",
-    out = "com.chroniccmposer.strimserver.sdPlugin.zip.sha256",
+    display_name = "cc.cmposer.strimserver.sdPlugin.zip",
+    out = "cc.cmposer.strimserver.sdPlugin.zip.sha256",
     visibility = ["//visibility:public"],
 )
 
 # The same sdPlugin layout, repackaged as a .tar.gz alongside the .zip (both
 # are published as distributables; see README). Reuses :streamdeck_bundle_files,
-# whose strip_prefix/prefix keep the single com.chroniccmposer.strimserver.sdPlugin/
+# whose strip_prefix/prefix keep the single cc.cmposer.strimserver.sdPlugin/
 # top-level directory. rules_pkg 1.4.0's pkg_tar compresses deterministically
 # in-process: extension "tar.gz" selects gzip, and portable_mtime (default true)
 # pins BOTH the tar entry mtimes and the gzip header mtime to 2000-01-01
@@ -190,15 +196,15 @@ pkg_tar(
     srcs = [":streamdeck_bundle_files"],
     extension = "tar.gz",
     compression_level = 9,
-    out = "com.chroniccmposer.strimserver.sdPlugin.tar.gz",
+    out = "cc.cmposer.strimserver.sdPlugin.tar.gz",
     visibility = ["//visibility:public"],
 )
 
 sha256_file(
     name = "streamdeck_plugin_tar_gz_sha256",
     src = ":streamdeck_plugin_tar_gz",
-    display_name = "com.chroniccmposer.strimserver.sdPlugin.tar.gz",
-    out = "com.chroniccmposer.strimserver.sdPlugin.tar.gz.sha256",
+    display_name = "cc.cmposer.strimserver.sdPlugin.tar.gz",
+    out = "cc.cmposer.strimserver.sdPlugin.tar.gz.sha256",
     visibility = ["//visibility:public"],
 )
 
