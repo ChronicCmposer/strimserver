@@ -446,3 +446,93 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: Test-only helper reuses the public non-blocking bridge API without adding a second epoll test harness; sleeps keep the helper small and deterministic.
 - Fix or disposition: Accepted test-only trade-off. No production path depends on polling, and every test call carries an explicit deadline so failures stay bounded.
 - Regression test: `control_server_e2e_serves_the_frozen_wire_contract`, `missing_and_untrusted_client_certificates_are_rejected`, `telemetry_sse_streams_a_framed_event_over_loopback`, `stalled_tls_handshakes_are_closed_at_the_io_timeout`.
+
+## Phase 8 — UDP echo, ingest credentials, and SRT latency floor
+
+### D-08-01 — UDP probe wire format is fixed by implementation, not by the plan
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 8
+- Date: 2027-01-01
+- Evidence: The plan requires a "fixed probe format: magic header, nonce, and sequence number" without naming bytes or byte order. `core/v2/src/probe.rs` defines `PROBE_MAGIC = *b"STRP"`, a 16-byte header with magic at bytes 0..4, an 8-byte big-endian nonce at bytes 4..12, and a 4-byte big-endian sequence at bytes 12..16, followed by an optional opaque payload; `MAX_PROBE_DATAGRAM_BYTES = 1316` bounds the whole datagram.
+- Root cause: Phase 8 must define a wire format that Phase 14/16 plugin code can mirror, while the plan fixes only the field list.
+- Fix or disposition: Accepted trade-off. The listener requires at least 16 bytes, the `STRP` magic, and at most 1316 total bytes, then echoes the received datagram unchanged in size and bytes; Phase 16 must use these exact constants.
+- Regression test: `probe_echo_test::echo_preserves_bytes_nonce_sequence_and_size`; `probe::probe_test::probe_datagram_validation_checks_magic_and_bounds`.
+
+### D-08-02 — UDP echo rate-limit policy and tracking bounds are implementation-chosen
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 8
+- Date: 2027-01-01
+- Evidence: The plan requires "rate limiting" without thresholds. `core/v2/src/probe.rs` uses a per-source-IP token bucket with `PROBE_RATE_LIMIT_BURST = 64` and `PROBE_RATE_LIMIT_PER_SECOND = 64`, tracks at most `MAX_TRACKED_SOURCES = 1024` sources, evicts sources idle for 5 seconds only when the table is full, and charges tokens for invalid datagrams before validation.
+- Root cause: A stateless echo listener still needs bounded per-source state and a concrete threshold to stop reflection amplification.
+- Fix or disposition: Accepted trade-off. The first 64 datagrams from a source are echoed, sustained traffic is capped at 64 per second, and new sources beyond the tracked cap are dropped until idle entries can be evicted.
+- Regression test: `probe_echo_test::echo_listener_rate_limits_a_source`; `probe::probe_test::rate_limiter_enforces_burst_and_refills_over_time`; `probe::probe_test::rate_limiter_isolates_sources_and_bounds_tracking`.
+
+### D-08-03 — Probe validation adds invariants and error precedence beyond `received == 0`
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 8
+- Date: 2027-01-01
+- Evidence: The plan fixes `400` for malformed data and `422` for `received == 0`, but not the remaining invariants. `core/v2/src/control/ingest.rs` additionally requires `schema_version == 1`, `sent > 0`, `received <= sent`, and `min_rtt_us <= median_rtt_us <= max_rtt_us`, returning `400` for violations; `received == 0` is checked first and always returns `422`.
+- Root cause: The latency formula's all-loss branch needs a distinct response from a malformed summary, and impossible summaries must not produce a descriptor.
+- Fix or disposition: Accepted trade-off. `received == 0` takes precedence so all-loss probes get `422` even when other fields are zero; ordering and count violations return `400` with a plain-text message.
+- Regression test: `control::ingest::ingest_test::probe_validation_distinguishes_all_loss_from_malformed_summaries`; `http_test::ingest_credentials_rejects_malformed_requests_and_all_loss_probes`.
+
+### D-08-04 — `POST /ingest/credentials` is authorized by mTLS peer CN only, not by `CONTROLLER_AUTH_TOKEN`
+
+- Severity: Minor
+- Category: Behavior/Compatibility
+- Phase: 8
+- Date: 2027-01-01
+- Evidence: `control::http::authorize` exempts the new route alongside `/healthz` and `/telemetry`. `decide` rejects a missing peer or a CN absent from `INGEST_CREDENTIAL_CLIENT_CNS` with `403 Forbidden`, including when the allowlist is empty. With `CONTROLLER_AUTH_TOKEN` configured, `/status` still returns `401` without a bearer token while `POST /ingest/credentials` returns `200` for an allowlisted mTLS client.
+- Root cause: The plan makes the client CN allowlist the credential-route gate, and the Phase 16 plugin credential client contract has no bearer-token step; requiring one would block an otherwise valid mTLS client.
+- Fix or disposition: Accepted trade-off. The route remains mTLS-only and never reachable before CA-verified client authentication; the bearer policy stays unchanged for the existing control routes.
+- Regression test: `http_test::ingest_credentials_authorizes_through_mtls_cn_not_a_bearer_token`; `http_test::ingest_credentials_enforces_the_client_common_name_allowlist`; `http_test::bearer_token_is_only_an_additional_check_after_mtls`.
+
+### D-08-05 — `SRT_LATENCY_MS` remains accepted and validated but no longer drives listener latency
+
+- Severity: Minor
+- Category: Behavior/Compatibility
+- Phase: 8
+- Date: 2027-01-01
+- Evidence: `runtime::supervisor::srt_listener_config` now passes `config.srt_latency_floor_ms` to `ListenerConfig::new` instead of `config.srt_latency_ms`. `Config` still parses, defaults, and validates `SRT_LATENCY_MS` (`200`, range `1..=8000`), and `core/strimserver.env.example` still lists it, so operators can set a value that has no listener effect.
+- Root cause: Phase 6 added `SRT_LATENCY_FLOOR_MS` while preserving existing configuration meanings; Phase 8 replaces the fixed 200 ms listener latency with the floor without removing the legacy field.
+- Fix or disposition: Accepted trade-off. `SRT_LATENCY_FLOOR_MS` (default `20`) now controls `SRTO_LATENCY` in the real SRT listener; removing or warning about `SRT_LATENCY_MS` is left to the documentation/config cleanup phase so existing env files do not fail validation.
+- Regression test: `runtime_test::srt_listener_configuration_uses_the_configured_latency_floor`; `srt_lifecycle_test::listener_config_honors_the_configured_latency_floor_and_rejects_out_of_range`; `config_test::latency_and_probe_bounds`.
+
+### D-08-06 — Descriptor `packet_size` and `pbkeylen` reuse server-side SRT constants
+
+- Severity: Nitpick
+- Category: Missing/Underspecified
+- Phase: 8
+- Date: 2027-01-01
+- Evidence: The descriptor schema requires `packet_size` and `pbkeylen` but names no source. `core/v2/src/control/ingest.rs` emits `SRT_PACKET_SIZE = 1316` (new constant in `media/ingest_srt.rs`) and `PBKEYLEN = 16` from the same module that configures the listener; `streamid` reuses `PUBLISH_STREAM_ID = "publish:ingress0"`.
+- Root cause: The descriptor must match the listener's actual SRT parameters, which live in the media module rather than in `Config`.
+- Fix or disposition: Accepted trade-off. Phase 16 must not hardcode different values; if the SRT listener's packet size or passphrase key length becomes configurable, the descriptor must read the same configuration.
+- Regression test: `http_test::ingest_credentials_returns_server_descriptor_with_no_store_header` asserts `port`, `streamid`, `pbkeylen`, `packet_size`, and `latency_ms`.
+
+### D-08-07 — Ingest settings keep a second copy of the SRT passphrase in memory
+
+- Severity: Nitpick
+- Category: Risk/Privacy/Security
+- Phase: 8
+- Date: 2027-01-01
+- Evidence: `IngestSettings::from_config` copies `Config::srt_publish_passphrase` into its own `SecretString` so the control context does not borrow `Config`. `IngestSettings` and `IngestDescriptor` implement redacted `Debug` output, response error bodies never contain the passphrase, and the success response necessarily includes it under `Cache-Control: no-store`; `secret::SecretString` zeroizes the copied bytes on drop.
+- Root cause: `ControlContext` is `Arc`-shared across server threads and cannot hold a reference to the stack-owned `Config`, so the credential descriptor needs an owned secret copy.
+- Fix or disposition: Accepted trade-off. The passphrase is never logged, never returned on error, and is exposed only in the successful authenticated JSON response; a shared `Arc<SecretString>` refactor can remove the copy if secret lifetime auditing later requires one owner.
+- Regression test: `control::ingest::ingest_test::ingest_settings_redact_the_passphrase_in_debug_output`; `http_test::ingest_credentials_descriptor_redacts_the_passphrase_in_debug_output`; `http_test::ingest_credentials_rejects_malformed_requests_and_all_loss_probes` asserts no passphrase in error bodies.
+
+### D-08-08 — Malformed and rate-limited UDP probes are dropped without counters or logs
+
+- Severity: Nitpick
+- Category: Failure-mode/Edge
+- Phase: 8
+- Date: 2027-01-01
+- Evidence: `probe::run_echo` and `drain_socket` silently skip datagrams that fail `valid_probe`, are denied by `RateLimiter`, or fail `send_to`; only socket receive errors and epoll failures log a warning. The listener exposes no metrics for accepted, malformed, rate-limited, or send-failed datagrams, and startup bind failure is reported as a daemon startup error only.
+- Root cause: Phase 8 scope requires the echo loop and rate limiting, not new metrics or health fields, and the stateless path avoids unbounded logging from unauthenticated UDP traffic.
+- Fix or disposition: Accepted trade-off. Dropping malformed or excess datagrams silently prevents log flooding from spoofed traffic; operators still see startup bind failures and receive failures from the probe tests. Metrics can be added when the telemetry phase assigns probe counters.
+- Regression test: `probe_echo_test::malformed_and_oversized_datagrams_are_ignored`; `probe_echo_test::echo_listener_rate_limits_a_source`; `probe_echo_test::echo_stops_when_shutdown`.

@@ -233,10 +233,12 @@ pub fn reason(status: u16) -> &'static str {
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
         414 => "URI Too Long",
+        422 => "Unprocessable Entity",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
@@ -323,7 +325,10 @@ pub(crate) fn authorize(
     request: &Request,
     context: &ControlContext,
 ) -> Result<AuthOutcome, ()> {
-    if route == Route::Healthz || route == Route::Telemetry {
+    if route == Route::Healthz
+        || route == Route::Telemetry
+        || route == Route::IngestCredentials
+    {
         return Ok(AuthOutcome::Allowed {
             selected_subprotocol: None,
         });

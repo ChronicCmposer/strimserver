@@ -21,7 +21,7 @@ fn free_port() -> u16 {
 }
 
 fn listener(port: u16) -> SrtListener {
-    let config = ListenerConfig::new(port, 200, PASSPHRASE).expect("valid listener config");
+    let config = ListenerConfig::new(port, 20, PASSPHRASE).expect("valid listener config");
     SrtListener::bind(&config).expect("real libsrt listener binds")
 }
 

@@ -155,3 +155,25 @@
     #[cfg(test)]
     #[path = "runtime/media_time_timer_test.rs"]
     mod media_time_timer_tests;
+
+    #[test]
+    fn srt_listener_configuration_uses_the_configured_latency_floor() {
+        let mut config = Config::default();
+        config.srt_latency_ms = 200;
+        config.srt_latency_floor_ms = 20;
+        config.srt_publish_passphrase =
+            strimserver_v2::secret::SecretString::new("floor-test-passphrase");
+        let listener = super::supervisor::srt_listener_config(&config)
+            .expect("floor configuration is valid");
+        assert_eq!(listener.latency_ms(), 20);
+
+        config.srt_latency_floor_ms = 40;
+        let raised = super::supervisor::srt_listener_config(&config)
+            .expect("raised floor configuration is valid");
+        assert_eq!(raised.latency_ms(), 40);
+
+        config.srt_latency_floor_ms = 0;
+        assert!(super::supervisor::srt_listener_config(&config).is_err());
+        config.srt_latency_floor_ms = 8001;
+        assert!(super::supervisor::srt_listener_config(&config).is_err());
+    }

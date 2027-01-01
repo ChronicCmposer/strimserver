@@ -599,7 +599,8 @@ fn read_http(conn: &mut Connection, context: &ControlContext) {
 }
 
 fn finish_request(conn: &mut Connection, parsed: ParsedRequest, context: &ControlContext) {
-    match decide(&parsed, context) {
+    let decision = decide(&parsed, conn.peer.as_ref(), context);
+    match decision {
         Decision::Respond(bytes) => start_write(conn, bytes),
         Decision::Command(reply) => {
             conn.phase = Phase::PendingCommand { reply };
@@ -645,7 +646,11 @@ fn finish_request(conn: &mut Connection, parsed: ParsedRequest, context: &Contro
     }
 }
 
-fn decide(parsed: &ParsedRequest, context: &ControlContext) -> Decision {
+fn decide(
+    parsed: &ParsedRequest,
+    peer: Option<&PeerIdentity>,
+    context: &ControlContext,
+) -> Decision {
     let request = &parsed.request;
     let route = match routes::resolve(request.method(), request.path()) {
         Resolution::Route(route) => route,
@@ -739,6 +744,30 @@ fn decide(parsed: &ParsedRequest, context: &ControlContext) -> Decision {
             }
         },
         Route::Telemetry => Decision::StreamHead(http::build_stream_head(context)),
+        Route::IngestCredentials => {
+            let Some(peer) = peer else {
+                return Decision::Respond(ingest_error_response(
+                    context,
+                    &super::ingest::IngestError::Forbidden,
+                ));
+            };
+            if !context.ingest.client_allowed(&peer.common_name) {
+                return Decision::Respond(ingest_error_response(
+                    context,
+                    &super::ingest::IngestError::Forbidden,
+                ));
+            }
+            match super::ingest::evaluate(request.body(), &context.ingest) {
+                Ok(body) => Decision::Respond(http::build_response(
+                    context,
+                    200,
+                    Some("application/json"),
+                    &[("Cache-Control", "no-store")],
+                    &body,
+                )),
+                Err(error) => Decision::Respond(ingest_error_response(context, &error)),
+            }
+        }
         Route::Subscribe => {
             let AuthOutcome::Allowed {
                 selected_subprotocol,
@@ -1186,6 +1215,19 @@ fn error_status(context: &ControlContext, status: u16) -> Vec<u8> {
 fn command_error_response(
     context: &ControlContext,
     error: &super::CommandError,
+) -> Vec<u8> {
+    http::build_response(
+        context,
+        error.status(),
+        Some("text/plain; charset=utf-8"),
+        &[],
+        error.body().as_bytes(),
+    )
+}
+
+fn ingest_error_response(
+    context: &ControlContext,
+    error: &super::ingest::IngestError,
 ) -> Vec<u8> {
     http::build_response(
         context,

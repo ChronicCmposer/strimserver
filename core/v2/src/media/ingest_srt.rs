@@ -14,10 +14,10 @@ use crate::ffi::srt::SRT_SOCKOPT;
 use crate::media::patpmt::ProbeError;
 
 pub const DEFAULT_SRT_PORT: u16 = 9000;
-pub const DEFAULT_LATENCY_MS: u32 = 200;
 pub const RECV_TIMEOUT_MS: i32 = 12_000;
 pub const SEND_TIMEOUT_MS: i32 = 12_000;
 pub const PBKEYLEN: i32 = 16;
+pub const SRT_PACKET_SIZE: u32 = 1316;
 pub const LISTEN_BACKLOG: i32 = 2;
 pub const PUBLISH_STREAM_ID: &str = "publish:ingress0";
 pub const EPOLL_WAIT_SLICE_MS: i64 = 250;

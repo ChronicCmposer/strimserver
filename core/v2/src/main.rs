@@ -8,6 +8,7 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use strimserver_v2::config::Config;
+use strimserver_v2::control::ingest::IngestSettings;
 #[allow(unused_imports)]
 use strimserver_v2::control::{
     apply_command, auth, metrics, server::ControlServer, tls,
@@ -236,6 +237,7 @@ fn run_daemon() -> Result<(), String> {
         health: health.clone(),
         telemetry: telemetry_bus,
         tls: control_tls,
+        ingest: IngestSettings::from_config(&config),
         version: VERSION.to_owned(),
         commit: COMMIT.to_owned(),
     });
@@ -247,6 +249,14 @@ fn run_daemon() -> Result<(), String> {
         target: "control",
         "control listening addr={} version={VERSION} commit={COMMIT}",
         server.local_addr()
+    );
+    let probe_addr = SocketAddr::new(config.controller_bind_addr, config.udp_probe_port);
+    let mut probe_echo = strimserver_v2::probe::UdpProbeEcho::start(probe_addr)
+        .map_err(|error| format!("UDP probe listener bind {probe_addr}: {error}"))?;
+    log::info!(
+        target: "probe",
+        "UDP probe echo listening addr={}",
+        probe_echo.local_addr()
     );
     publish_ready_health(&health);
 
@@ -272,6 +282,8 @@ fn run_daemon() -> Result<(), String> {
 
     server.shutdown();
     drop(server);
+    probe_echo.shutdown();
+    drop(probe_echo);
     telemetry.shutdown(shutdown_bound);
     drop(telemetry);
 

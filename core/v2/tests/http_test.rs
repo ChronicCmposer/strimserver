@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use strimserver_v2::control::auth::{
     self, Auth, UNAUTHORIZED_BODY, WWW_AUTHENTICATE, constant_time_eq,
 };
+use strimserver_v2::config::Config;
 use strimserver_v2::control::http::{self, MAX_BODY_BYTES, MAX_HEADER_BYTES, RequestError};
+use strimserver_v2::control::ingest::IngestSettings;
 use strimserver_v2::control::routes::{self, Resolution, Route};
 use crossbeam_channel::bounded;
 use strimserver_v2::control::server::ControlServer;
@@ -16,6 +18,7 @@ use strimserver_v2::control::{
     apply_command, CommandError, ControlAction, ControlContext, ControlHandle, StatusBus,
 };
 use strimserver_v2::control::metrics::Metrics;
+use strimserver_v2::secret::SecretString;
 use strimserver_openssl::{TlsClientContext, TlsServerContext};
 
 mod test_tls;
@@ -28,6 +31,8 @@ use strimserver_v2::health::{
 const IO_WAIT: Duration = Duration::from_secs(5);
 
 const TEST_BUILD_VERSION: &str = "0.0.0";
+const TEST_SRT_PASSPHRASE: &str = "route-secret-passphrase-4d2c";
+const VALID_CREDENTIAL_BODY: &str = r#"{"schema_version":1,"probe":{"sent":5,"received":5,"min_rtt_us":18000,"median_rtt_us":22000,"max_rtt_us":25000}}"#;
 
 fn read_over_tcp(raw: Vec<u8>) -> Result<http::ParsedRequest, RequestError> {
     match http::parse_buffered(&raw)? {
@@ -104,6 +109,7 @@ fn route_table_is_exact_and_distinguishes_405_from_404() {
         ("GET", "/subscribe", Route::Subscribe),
         ("GET", "/healthz", Route::Healthz),
         ("GET", "/metrics", Route::Metrics),
+        ("POST", "/ingest/credentials", Route::IngestCredentials),
     ] {
         assert_eq!(
             routes::resolve(method, path),
@@ -112,7 +118,12 @@ fn route_table_is_exact_and_distinguishes_405_from_404() {
         );
     }
 
-    for (method, path) in [("POST", "/status"), ("GET", "/control"), ("GET", "/event")] {
+    for (method, path) in [
+        ("POST", "/status"),
+        ("GET", "/control"),
+        ("GET", "/event"),
+        ("GET", "/ingest/credentials"),
+    ] {
         assert_eq!(
             routes::resolve(method, path),
             Resolution::MethodNotAllowed,
@@ -120,7 +131,7 @@ fn route_table_is_exact_and_distinguishes_405_from_404() {
         );
     }
 
-    for path in ["/", "/status/", "/events", "/Status"] {
+    for path in ["/", "/status/", "/events", "/Status", "/ingest/credentials/"] {
         assert_eq!(routes::resolve("GET", path), Resolution::NotFound, "{path}");
     }
 }
@@ -356,7 +367,9 @@ fn response_reason_phrases_are_frozen() {
         (204, "No Content"),
         (400, "Bad Request"),
         (401, "Unauthorized"),
+        (403, "Forbidden"),
         (404, "Not Found"),
+        (422, "Unprocessable Entity"),
         (405, "Method Not Allowed"),
         (413, "Payload Too Large"),
         (414, "URI Too Long"),
@@ -482,7 +495,22 @@ fn ef1_restrictive_umask_makes_new_files_private() {
     assert_eq!(mode & 0o020, 0, "created file {mode:o} is group-writable");
 }
 
-fn test_context(tls: Arc<TlsServerContext>, token: Option<&str>) -> Arc<ControlContext> {
+fn test_ingest_settings(allowed_cns: &[&str]) -> IngestSettings {
+    let mut config = Config::default();
+    config.ingest_credential_client_cns = allowed_cns.iter().map(|cn| (*cn).to_owned()).collect();
+    config.srt_publish_passphrase = SecretString::new(TEST_SRT_PASSPHRASE);
+    IngestSettings::from_config(&config)
+}
+
+fn default_ingest_settings() -> IngestSettings {
+    test_ingest_settings(&["streamer-mac"])
+}
+
+fn test_context_with_ingest(
+    tls: Arc<TlsServerContext>,
+    token: Option<&str>,
+    ingest: IngestSettings,
+) -> Arc<ControlContext> {
     let bus = Arc::new(StatusBus::new(
         ControllerState::new(Duration::ZERO).snapshot(),
     ));
@@ -494,9 +522,14 @@ fn test_context(tls: Arc<TlsServerContext>, token: Option<&str>) -> Arc<ControlC
         health: Arc::new(RwLock::new(HealthSnapshot::starting())),
         telemetry: Arc::new(strimserver_v2::control::telemetry::TelemetryBus::new(16, 8)),
         tls,
+        ingest,
         version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     })
+}
+
+fn test_context(tls: Arc<TlsServerContext>, token: Option<&str>) -> Arc<ControlContext> {
+    test_context_with_ingest(tls, token, default_ingest_settings())
 }
 
 fn start_server(context: Arc<ControlContext>) -> ControlServer {
@@ -714,6 +747,7 @@ fn control_server_e2e_serves_the_frozen_wire_contract() {
             strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
         ),
         tls: pki.server_context(),
+        ingest: default_ingest_settings(),
         version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
@@ -854,6 +888,7 @@ fn subscribe_initial_and_update_frames_carry_exact_instance_idle_shape() {
             strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
         ),
         tls: pki.server_context(),
+        ingest: default_ingest_settings(),
         version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
@@ -971,6 +1006,7 @@ fn ws_slow_reader_receives_latest_snapshot_after_flush_would_block() {
             strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
         ),
         tls: pki.server_context(),
+        ingest: default_ingest_settings(),
         version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
@@ -1074,6 +1110,7 @@ fn telemetry_sse_streams_a_framed_event_over_loopback() {
         health: Arc::new(RwLock::new(HealthSnapshot::starting())),
         telemetry: telemetry.clone(),
         tls: pki.server_context(),
+        ingest: default_ingest_settings(),
         version: TEST_BUILD_VERSION.to_owned(),
         commit: "e2e".to_owned(),
     });
@@ -1301,6 +1338,168 @@ fn stalled_tls_handshakes_are_closed_at_the_io_timeout() {
     let client_ctx = pki.client_context();
     let (headers, _) = get(addr, "/status", &client_ctx);
     assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
+
+    server.shutdown();
+    drop(server);
+}
+
+#[test]
+fn ingest_credentials_returns_server_descriptor_with_no_store_header() {
+    let pki = TestPki::new();
+    let client_ctx = pki.client_context();
+    let context = test_context_with_ingest(
+        pki.server_context(),
+        None,
+        test_ingest_settings(&["test-controller"]),
+    );
+    let mut server = start_server(context);
+    let addr = server.local_addr();
+
+    let (headers, body) = post(addr, "/ingest/credentials", VALID_CREDENTIAL_BODY, &client_ctx);
+    assert!(headers.starts_with("HTTP/1.1 200 OK"), "headers: {headers}");
+    assert_build_headers(&headers);
+    assert!(
+        headers.contains("Content-Type: application/json\r\n"),
+        "headers: {headers}"
+    );
+    assert!(
+        headers.contains("Cache-Control: no-store\r\n"),
+        "headers: {headers}"
+    );
+    let descriptor: serde_json::Value = serde_json::from_str(&body).expect("descriptor json");
+    assert_eq!(descriptor["schema_version"], 1);
+    let srt = descriptor["srt"].as_object().expect("srt object");
+    let mut keys: Vec<&str> = srt.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "latency_ms",
+            "packet_size",
+            "passphrase",
+            "pbkeylen",
+            "port",
+            "streamid",
+        ]
+    );
+    assert_eq!(srt["port"], 9000);
+    assert_eq!(srt["streamid"], "publish:ingress0");
+    assert_eq!(srt["passphrase"], TEST_SRT_PASSPHRASE);
+    assert_eq!(srt["pbkeylen"], 16);
+    assert_eq!(srt["latency_ms"], 120);
+    assert_eq!(srt["packet_size"], 1316);
+
+    server.shutdown();
+    drop(server);
+}
+
+#[test]
+fn ingest_credentials_rejects_malformed_requests_and_all_loss_probes() {
+    let pki = TestPki::new();
+    let client_ctx = pki.client_context();
+    let context = test_context_with_ingest(
+        pki.server_context(),
+        None,
+        test_ingest_settings(&["test-controller"]),
+    );
+    let mut server = start_server(context);
+    let addr = server.local_addr();
+
+    for body in [
+        "{not json",
+        r#"{"schema_version":2,"probe":{"sent":5,"received":5,"min_rtt_us":1,"median_rtt_us":2,"max_rtt_us":3}}"#,
+        r#"{"schema_version":1}"#,
+        r#"{"schema_version":1,"probe":{"sent":4,"received":5,"min_rtt_us":1,"median_rtt_us":2,"max_rtt_us":3}}"#,
+        r#"{"schema_version":1,"probe":{"sent":5,"received":5,"min_rtt_us":9,"median_rtt_us":2,"max_rtt_us":3}}"#,
+    ] {
+        let (headers, response_body) = post(addr, "/ingest/credentials", body, &client_ctx);
+        assert!(
+            headers.starts_with("HTTP/1.1 400 Bad Request"),
+            "body {body} headers: {headers}"
+        );
+        assert!(!response_body.contains(TEST_SRT_PASSPHRASE));
+    }
+
+    let lost = r#"{"schema_version":1,"probe":{"sent":5,"received":0,"min_rtt_us":0,"median_rtt_us":0,"max_rtt_us":0}}"#;
+    let (headers, response_body) = post(addr, "/ingest/credentials", lost, &client_ctx);
+    assert!(
+        headers.starts_with("HTTP/1.1 422 Unprocessable Entity"),
+        "headers: {headers}"
+    );
+    assert!(
+        response_body.contains("probe received must be nonzero"),
+        "body: {response_body}"
+    );
+    assert!(!response_body.contains(TEST_SRT_PASSPHRASE));
+
+    server.shutdown();
+    drop(server);
+}
+
+#[test]
+fn ingest_credentials_enforces_the_client_common_name_allowlist() {
+    let pki = TestPki::new();
+    let client_ctx = pki.client_context();
+    let context = test_context_with_ingest(
+        pki.server_context(),
+        None,
+        test_ingest_settings(&["streamer-mac"]),
+    );
+    let mut server = start_server(context);
+    let addr = server.local_addr();
+
+    let (headers, response_body) = post(addr, "/ingest/credentials", VALID_CREDENTIAL_BODY, &client_ctx);
+    assert!(
+        headers.starts_with("HTTP/1.1 403 Forbidden"),
+        "headers: {headers}"
+    );
+    assert!(!response_body.contains(TEST_SRT_PASSPHRASE));
+    server.shutdown();
+    drop(server);
+
+    let empty_context = test_context_with_ingest(
+        pki.server_context(),
+        None,
+        test_ingest_settings(&[]),
+    );
+    let mut empty_server = start_server(empty_context);
+    let empty_addr = empty_server.local_addr();
+    let (headers, _) = post(empty_addr, "/ingest/credentials", VALID_CREDENTIAL_BODY, &client_ctx);
+    assert!(
+        headers.starts_with("HTTP/1.1 403 Forbidden"),
+        "empty allowlist headers: {headers}"
+    );
+    empty_server.shutdown();
+    drop(empty_server);
+}
+
+#[test]
+fn ingest_credentials_descriptor_redacts_the_passphrase_in_debug_output() {
+    let settings = test_ingest_settings(&["test-controller"]);
+    let descriptor = settings.descriptor(120);
+    let debug = format!("{descriptor:?}");
+    assert!(!debug.contains(TEST_SRT_PASSPHRASE));
+    assert!(debug.contains("<redacted>"));
+    let settings_debug = format!("{settings:?}");
+    assert!(!settings_debug.contains(TEST_SRT_PASSPHRASE));
+}
+
+#[test]
+fn ingest_credentials_authorizes_through_mtls_cn_not_a_bearer_token() {
+    let pki = TestPki::new();
+    let client_ctx = pki.client_context();
+    let context = test_context_with_ingest(
+        pki.server_context(),
+        Some("sekret"),
+        test_ingest_settings(&["test-controller"]),
+    );
+    let mut server = start_server(context);
+    let addr = server.local_addr();
+
+    let (headers, _) = get(addr, "/status", &client_ctx);
+    assert!(headers.starts_with("HTTP/1.1 401"), "headers: {headers}");
+    let (headers, _) = post(addr, "/ingest/credentials", VALID_CREDENTIAL_BODY, &client_ctx);
+    assert!(headers.starts_with("HTTP/1.1 200 OK"), "headers: {headers}");
 
     server.shutdown();
     drop(server);
