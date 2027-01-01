@@ -1,6 +1,6 @@
 # libobs
 
-This package pins the OBS Studio 33.1.0 source archive and exposes only the
+This package pins the OBS Studio source archive and exposes only the
 `libobs` public headers needed to compile an OBS output plugin. Nothing in
 `libobs` is compiled or linked here, and the package does not expose or link
 the FFmpeg libraries bundled with the OBS source tree.
