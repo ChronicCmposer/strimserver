@@ -1011,6 +1011,8 @@ _CRYPTO_SRCS = [
     "ssl/record/methods/tls_pad.c",
 ]
 
+_CRYPTO_SRCS_DARWIN = [src for src in _CRYPTO_SRCS if src != "engines/e_afalg.c"]
+
 _SSL_SRCS = [
     "ssl/bio_ssl.c",
     "ssl/d1_lib.c",
@@ -1147,9 +1149,18 @@ cc_library(
 
 cc_library(
     name = "crypto",
-    srcs = _CRYPTO_SRCS,
+    srcs = select({
+        "@//tools/bazel:is_macos_target": _CRYPTO_SRCS_DARWIN,
+        "//conditions:default": _CRYPTO_SRCS,
+    }),
     copts = _COPTS,
-    local_defines = _DEFINES,
+    local_defines = _DEFINES + select({
+        "@//tools/bazel:is_macos_target": [
+            "OPENSSL_NO_AFALGENG",
+            "OPENSSL_NO_APPLE_CRYPTO_RANDOM",
+        ],
+        "//conditions:default": [],
+    }),
     linkopts = ["-pthread"],
     linkstatic = True,
     features = ["-supports_dynamic_linker"],
@@ -1161,7 +1172,13 @@ cc_library(
     name = "ssl",
     srcs = _SSL_SRCS,
     copts = _COPTS,
-    local_defines = _DEFINES,
+    local_defines = _DEFINES + select({
+        "@//tools/bazel:is_macos_target": [
+            "OPENSSL_NO_AFALGENG",
+            "OPENSSL_NO_APPLE_CRYPTO_RANDOM",
+        ],
+        "//conditions:default": [],
+    }),
     linkopts = ["-pthread"],
     linkstatic = True,
     features = ["-supports_dynamic_linker"],

@@ -87,6 +87,10 @@ build:hermetic_llvm --use_target_platform_for_tests=true
 build:hermetic_llvm --@llvm//config:nostdincxx=True
 build:hermetic_llvm --@llvm//config:nostdlibxx=True
 
+build:macos_arm64 --platforms=//tools/bazel:macos_arm64
+build:macos_arm64 --copt=-fno-sanitize=undefined
+build:macos_arm64 --linkopt=-fno-sanitize=undefined
+
 # =============================================================================
 # Build provenance: workspace status
 # =============================================================================

@@ -49,7 +49,10 @@ cc_library(
     srcs = ["openssl_bridge.c"],
     hdrs = ["openssl_bridge.h"],
     linkstatic = True,
-    linkopts = ["-Wl,--strip-debug"],
+    linkopts = select({
+        "//tools/bazel:is_macos_target": ["-Wl,-S"],
+        "//conditions:default": ["-Wl,--strip-debug"],
+    }),
     deps = [
         "@openssl//:crypto",
         "@openssl//:ssl",

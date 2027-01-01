@@ -1,0 +1,11 @@
+PureDarwin is licensed under MPL-2.0 OR BSD-2-Clause. The pinned files come
+from PureDarwin commit 98171a8289b8ded2a52f7ffebe0f8f68ce372f11 and the
+PureDarwin v2026.12.1 arm64 x13s disk image.
+
+Project:  https://github.com/PureDarwin/PureDarwin
+Release:  https://github.com/PureDarwin/PureDarwin/releases/tag/v2026.12.1
+Image:    https://github.com/PureDarwin/PureDarwin/releases/download/v2026.12.1/puredarwin-arm64-x13s-2026.12.1.20261218.1115.111aea1-arm64.img.zst
+SHA-256:  636609b13e47163986e9f0e21297aa0772e689e21e2e5ac4b03c7931f748770a
+
+The image and repository files are fetched and verified at build time and are
+not committed to this repository.

@@ -357,6 +357,14 @@ openssl = use_extension("//third_party/openssl:openssl-module-extension.bzl", "o
 openssl.archive(name = "openssl", pin = "//third_party/openssl:pin.json")
 use_repo(openssl, "openssl")
 
+puredarwin = use_extension("//third_party/puredarwin:puredarwin-module-extension.bzl", "puredarwin")
+puredarwin.archive(name = "puredarwin")
+use_repo(puredarwin, "puredarwin")
+
+libobs = use_extension("//third_party/libobs:libobs-module-extension.bzl", "libobs")
+libobs.archive(name = "libobs", pin = "//third_party/libobs:pin.json")
+use_repo(libobs, "libobs")
+
 # Rust crates pinned by //third_party/rust:pins.json. Each call supplies only
 # the repository name; the repo rule looks up every pin datum in the manifest.
 # Transitive crates are listed here too because their archives are fetched as
@@ -606,6 +614,7 @@ register_toolchains(
     "@default_rust_toolchains//rustc:default_linux_aarch64_to_non_bpf_targets_1_92_0",
     "@default_rust_toolchains//rustc:default_linux_x86_64_to_non_bpf_targets_1_92_0",
     "@llvm//toolchain:linux_aarch64_to_linux_aarch64",
+    "@zig_sdk//toolchain:aarch64-macos-none",
 )
 
 # --- stackctl (deploy pipeline migration, pilot) ---------------------------

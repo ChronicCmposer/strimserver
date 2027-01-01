@@ -742,3 +742,49 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: The plan specifies the `gpu` summary block and filter/encode GPU enter-to-exit durations but does not fix a nested key shape or explain the elapsed-only event encoding.
 - Fix or disposition: Accepted. The shape follows existing summary stage conventions, omits zero-count or absent GPU samples, and leaves existing summary fields intact.
 - Regression test: `core/v2/src/telemetry_test.rs` (`summary_serializes_residence_and_gpu_blocks_with_percentiles`, `summary_residence_and_gpu_ignore_missing_values`).
+
+## Phase 13 — macOS arm64 cross-build foundation and OBS plugin skeleton
+
+### D-13-01 — PureDarwin SDK lacks CommonCrypto headers; OpenSSL macOS build excludes Apple RNG and Linux AFALG engine
+
+- Severity: Minor
+- Category: Compatibility
+- Phase: 13
+- Date: 2027-01-01
+- Evidence: `bazel build @openssl//:crypto --config=macos_arm64 --jobs=1` failed at `include/crypto/rand.h` with `'CommonCrypto/CommonCryptoError.h' file not found`; the PureDarwin image contains no `CommonCrypto` headers. After adding `OPENSSL_NO_APPLE_CRYPTO_RANDOM`, the same build failed at `engines/e_afalg.c` with `'linux/version.h' file not found`, and linking `//third_party/openssl:openssl_bridge_test --config=macos_arm64 --jobs=1` then failed with `undefined symbol: _engine_load_afalg_int`.
+- Root cause: The shared pinned OpenSSL source list and generated configuration include Linux-only AFALG and Apple CommonCrypto sources that the PureDarwin SDK cannot compile; Linux also needs `e_afalg.c` and `engine_load_afalg_int`.
+- Fix or disposition: Closed. `third_party/openssl/BUILD.openssl` now uses a macOS-only `srcs` list excluding `engines/e_afalg.c` and adds the macOS-only `local_defines` `OPENSSL_NO_AFALGENG` and `OPENSSL_NO_APPLE_CRYPTO_RANDOM`; the default Linux source list and defines are unchanged. `@openssl//:crypto` and `@openssl//:ssl` build for `--config=macos_arm64`, and `//third_party/openssl:openssl_bridge_test` links as an arm64 Mach-O executable. Accepted trade-off: macOS OpenSSL uses the generic Unix RNG path instead of CommonCrypto RNG, and has no AFALG engine; Phase 13 only needs the cross-build foundation, not Apple RNG acceleration.
+- Regression test: `bazel build @openssl//:crypto @openssl//:ssl //third_party/openssl:openssl_bridge //third_party/openssl:openssl_bridge_test --config=macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed (1087 total actions).
+
+### D-13-02 — OBS release source archive omits SIMDe headers required by libobs public headers on arm64
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 13
+- Date: 2027-01-01
+- Evidence: `bazel build //tools/obs-plugin:strimserver_output_plugin --jobs=1` failed while compiling `strimserver_output.c`: `libobs/util/sse-intrin.h` includes `<simde/x86/sse2.h>`, and the OBS Studio 33.1.0 sources tarball has no `simde` headers. `cmake/finders/FindSIMDe.cmake` confirms OBS expects an external SIMDe include tree.
+- Root cause: The pinned OBS source archive excludes the separately distributed SIMDe header dependency; the libobs package needs it as a header-only build interface on non-x86 targets.
+- Fix or disposition: Closed. `third_party/libobs/pin.json` pins SIMDe 0.8.4 alongside libobs, and `libobs-module-extension.bzl` downloads it into the fetched repository's `_simde` tree. `BUILD.libobs` exposes only `libobs/**/*.h` and `_simde/simde/**/*.h`; no libobs/FFmpeg library is compiled or linked. Updated `third_party/libobs/NOTICE` and `README.md`.
+- Regression test: `bazel test //tools/obs-plugin:all //tools/darwin_sdk:all //tools/obs-plugin/bundle_tree:all --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed (3/3 tests).
+
+### D-13-03 — Phase 2 OpenSSL bridge used GNU `--strip-debug` linker flag for macOS
+
+- Severity: Minor
+- Category: Compatibility
+- Phase: 13
+- Date: 2027-01-01
+- Evidence: Phase 2 left `third_party/openssl/BUILD.bazel` with `linkopts = ["-Wl,--strip-debug"]` on `openssl_bridge` and noted that Phase 13 should revisit it for the Apple linker. With the macOS config, that flag is not a Darwin `ld64.lld` option.
+- Root cause: The Phase 2 debug-strip workaround (D-02-02) was written for the Linux linker and needed a target-platform select.
+- Fix or disposition: Closed. `openssl_bridge` now selects `-Wl,-S` for `//tools/bazel:is_macos_target` and keeps `-Wl,--strip-debug` elsewhere. `//third_party/openssl:openssl_bridge_test --config=macos_arm64` links successfully, `file` reports `Mach-O 64-bit arm64 executable`, and `strings` finds no embedded `/var/lib/nativelink` or `/cache/bazel` working-directory paths. Linux linkopts are unchanged.
+- Regression test: `bazel build //third_party/openssl:openssl_bridge //third_party/openssl:openssl_bridge_test --config=macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `file bazel-bin/third_party/openssl/openssl_bridge_test` reports `Mach-O 64-bit arm64 executable`.
+
+### D-13-04 — Local verification required bypassing the full remote store and host glibc prevents default OpenSSL runtime tests
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 13
+- Date: 2027-01-01
+- Evidence: Default Bazel invocation attempted NativeLink remote execution/cache and failed with `No space left on device (os error 28)` while storing the PureDarwin SDK tree. With local execution, the new macOS plugin build and tests pass; default host Rust/C++ test execution fails before tests with `process_wrapper: /lib/aarch64-linux-gnu/libc.so.6: version 'GLIBC_2.39' not found` and `openssl_bridge_test`/`openssl_smoke_test` with `GLIBC_2.38 not found`, while the host glibc is 2.36. The `--config=arm64` fallback for OpenSSL C tests hit Zig `ProcessFdQuotaExceeded` in this sandbox.
+- Root cause: Pre-existing environment limits: the shared NativeLink store was full during the large PureDarwin SDK action, and the host glibc is older than the registered zig glibc toolchain baseline. Phase 13 code does not change host toolchain selection.
+- Fix or disposition: Deferred environment limitation. Phase 13 verification used `--remote_executor= --remote_cache= --workspace_status_command=/bin/true` with `--jobs=1` for local builds/tests and cross-build checks; the new `//tools/obs-plugin:all`, `//tools/darwin_sdk:all`, and `//tools/obs-plugin/bundle_tree:all` tests pass. Linux `openssl_bridge`/`openssl_smoke_test` build outputs were produced, but runtime execution remains blocked by the host-glibc/remote-store issue; no Phase 13 change was made to hide or alter that.
+- Regression test: `bazel test //tools/obs-plugin:all //tools/darwin_sdk:all //tools/obs-plugin/bundle_tree:all --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed (3/3); `bazel test //third_party/openssl:openssl_bridge_test //third_party/openssl:openssl_smoke_test --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` built the binaries but failed at runtime with the pre-existing GLIBC_2.38 mismatch.

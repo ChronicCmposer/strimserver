@@ -1,0 +1,15 @@
+{
+  "name": "libobs",
+  "version": "33.1.0",
+  "upstream": "https://github.com/obsproject/obs-studio/releases/download/33.1.0/OBS-Studio-33.1.0-Sources.tar.gz",
+  "sha256": "857a7b297dc812718f0116cb07329e6fead64ad0a06114f2265626cf2660fa5b",
+  "owner_repo": "obsproject/obs-studio",
+  "strip_prefix": "obs-studio-33.1.0-sources",
+  "simde": {
+    "name": "simde",
+    "version": "0.8.4",
+    "upstream": "https://github.com/simd-everywhere/simde/archive/refs/tags/v0.8.4.tar.gz",
+    "sha256": "922bd25ef695f5e518418170c9b91f14255eee9216447d63bc2bb61d92d39cd0",
+    "strip_prefix": "simde-0.8.4"
+  }
+}

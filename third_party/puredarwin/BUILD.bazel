@@ -1,0 +1,27 @@
+load("//rules:darwin.bzl", "darwin_sdk")
+
+package(default_visibility = ["//third_party:__pkg__"])
+
+exports_files(
+    [
+        "pin.json",
+        "puredarwin-module-extension.bzl",
+    ],
+    visibility = ["//third_party:__pkg__"],
+)
+
+exports_files(
+    [
+        "NOTICE",
+        "README.md",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+darwin_sdk(
+    name = "sdk",
+    image = "@puredarwin//:image",
+    repo_files = "@puredarwin//:repo_files",
+    root_marker = "@puredarwin//:root_marker",
+    visibility = ["//visibility:public"],
+)
