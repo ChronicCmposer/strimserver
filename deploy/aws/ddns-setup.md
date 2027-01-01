@@ -127,9 +127,12 @@ IP (SSH bootstrap; `launch --wait` prints it). After deploy completes, all
 access uses the hostname:
 
 - SSH — `ssh ec2-user@strim.example.com`
-- Local encoder — `STRIMSERVER_HOST=strim.example.com` (see
-  `tools/local-encoder/local-encoder.env.example`)
-- Stream Deck control plugin — `http://strim.example.com:4000`
+- OBS plugin — `"server": {"host": "strim.example.com", "controller_port": 4000}`
+  in `~/.config/strimserver/streamer.json` (the installer writes the default
+  `strim.cmposer.cc`; edit `server.host` when the box uses another name)
+- Stream Deck plugin and other mTLS clients — HTTPS to
+  `https://strim.example.com:4000` with the client PKI under
+  `~/.config/strimserver/pki`
 
 ## 5. Verify after deploy
 

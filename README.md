@@ -13,14 +13,14 @@ contribution feed, demuxes the MPEG-TS input, decodes HEVC
 on CUDA, scales and re-times to 60 fps, encodes H.264/AAC,
 and muxes FLV over RTMP to Twitch — all in-process, with no
 MediaMTX, no RTSP loopback, no shell transcode stage, and no
-separate controller process. The binary exposes the same
-HTTP/WebSocket control surface the Stream Deck plugin
-already uses, plus a Prometheus `/metrics` endpoint and a
-structured `health` object.
+separate controller process. The binary exposes an HTTPS/WebSocket control surface with
+mutual TLS used by the Stream Deck plugin, the OBS plugin, and
+the CLI, plus a Prometheus `/metrics` endpoint and a structured
+`health` object.
 
-The project is designed around a local encoder plus an AWS
-GPU instance. A local OBS/FFmpeg workflow sends MPEG-TS over
-SRT to the EC2 host; the host uses NVIDIA
+The project is designed around a macOS OBS plugin plus an AWS
+GPU instance. The OBS plugin encodes HEVC/AAC locally and sends
+MPEG-TS over SRT to the EC2 host; the host uses NVIDIA
 CUDA/NVENC/NVDEC to decode, scale, and re-encode the input
 into H.264/AAC and forwards the result to Twitch. Deployment
 scripts package one OCI image, the configuration, the
@@ -128,8 +128,18 @@ to verify the stage before any drain or install; exporting it locally before
 ### Control API and behavior
 
 The binary listens on `CONTROLLER_HTTP_PORT` (default `4000`,
-bound to `CONTROLLER_BIND_ADDR`, default `0.0.0.0`) and exposes
-the plugin-compatible wire contract:
+bound to `CONTROLLER_BIND_ADDR`, default `0.0.0.0`) with HTTPS
+and mutual TLS, using `CONTROLLER_TLS_CERT_FILE`,
+`CONTROLLER_TLS_KEY_FILE`, and `CONTROLLER_TLS_CA_FILE`
+(defaults `/run/secrets/tls/server.crt`, `server.key`, and
+`ca.crt`). Every route below, including `/healthz`, `/metrics`,
+`/telemetry`, and `/subscribe`, requires a client certificate
+signed by that CA; plaintext connections are rejected before
+HTTP processing begins. When `CONTROLLER_AUTH_TOKEN` is set it
+is an additional `Authorization: Bearer` check after mTLS,
+never a substitute for the client certificate.
+
+The wire contract:
 
 - `POST /event` — legacy path-readiness events
   (`ingress0`/`normalized` becoming `ready`/`not-ready`). v2
@@ -140,6 +150,21 @@ the plugin-compatible wire contract:
   `arm`/`clear`, with an optional `durationSec` on egress
   `start` (see *Egress stream timer* below). Success is `204`
   with an empty body.
+- `POST /ingest/credentials` — returns the server-owned SRT
+  publisher descriptor. The body is `{schema_version: 1,
+  probe: {sent, received, min_rtt_us, median_rtt_us,
+  max_rtt_us}}`: malformed input returns `400`, a probe with
+  `received == 0` returns `422`, and a valid client certificate
+  whose CN is not in `INGEST_CREDENTIAL_CLIENT_CNS` (default
+  `streamer-mac`, empty denies all) returns `403`. The response
+  carries `Cache-Control: no-store` and `{schema_version: 1,
+  srt: {port, streamid, passphrase, pbkeylen, latency_ms,
+  packet_size}}`. `latency_ms` is
+  `clamp(ceil(max_rtt_ms * 4 + 20), 60, 1000)`, built from
+  `LATENCY_FORMULA_MULTIPLIER`, `LATENCY_FORMULA_OFFSET_MS`,
+  `LATENCY_FORMULA_MIN_MS`, and `LATENCY_FORMULA_MAX_MS`; the
+  SRT listener never runs below `SRT_LATENCY_FLOOR_MS` (default
+  `20`, valid `1..8000`). The passphrase is never logged.
 - `GET /status` — the frozen legacy `paths`/`stages`/`timer`
   shape plus additive fields (see below).
 - `GET /subscribe` — WebSocket stream of the same status,
@@ -151,13 +176,17 @@ the plugin-compatible wire contract:
 - `GET /metrics` — Prometheus text metrics.
 - `GET /telemetry` — always-on Server-Sent Events stream of per-frame
   traces (`event: trace`) and 5 s summaries (`event: summary`). It is
-  unauthenticated on the same control port and is close-delimited (no
-  `Content-Length`). Every trace is also appended losslessly to
+  close-delimited (no `Content-Length`). Every trace is also appended losslessly to
   `TELEMETRY_DIR/telemetry.ndjson`; rotated files use literal UTC ISO-8601
   start stamps (e.g. `telemetry-2026-12-11T18:00:00Z.ndjson.gz`) and are
   gzipped in-process. Each 5 s summary is appended to
   `TELEMETRY_DIR/telemetry-summary.log` (rotated at 64 MiB to
   `telemetry-summary-<UTC>.log`). `/status` is unchanged.
+
+The stateless UDP latency probe listens on `UDP_PROBE_PORT`
+(default `9001`). It echoes each valid datagram back to its sender
+with the same payload, preserving the fixed magic header, nonce, and
+sequence number, within bounded datagram size and rate limits.
 
 Every response carries `X-Strimserver-Version` and
 `X-Strimserver-Commit`.
@@ -189,23 +218,53 @@ tail allowance, plus the SRT receive timeout. v2 no longer reads
 still requires the variable for compatibility, so the deployment
 templates keep it.
 
+#### Telemetry fields
+
+Every trace keeps its existing fields and stage list and adds
+optional fields: per-trace `unix_ns`; per-stage `wait_ns` and
+`gpu_enter_ns`/`gpu_exit_ns`; the SRT stage transport fields
+`first_srctime`, `last_srctime`, `first_pktseq`, `last_pktseq`,
+`first_msgno`, `last_msgno`, `recv_msgs`, `recv_start_ns`, and
+`recv_end_ns` from `SRT_MSGCTRL`; and per-frame `encode_output_ns`,
+`encode_latency_ns`, `encode_wait_ns`, and `residence_ns`. A trace
+whose video frame carried the OBS HEVC SEI `user_data_unregistered`
+payload (UUID `OBS_SEI_UUID`, default
+`73747269-6d73-6572-7665-720000000001`) also carries
+`obs_session_id`, `obs_frame_id`, `obs_timeline_ns`, `obs_unix_ns`,
+and `obs_clock_offset_ns`; malformed or missing SEI data never
+interrupts media processing. A periodic
+`{"schema_version":1,"type":"clock_anchor","unix_ns":...,
+"mono_ns":...}` record is written every
+`TELEMETRY_CLOCK_ANCHOR_SECONDS` (default 10 s), and
+`TELEMETRY_CLOCK_STEP_WARN_MS` (default 500) logs a warning when a
+clock step exceeds it. Each 5 s summary keeps the existing `stages`
+block and adds `window_start_unix_ns`, `residence` and `gpu`
+statistic blocks, and the `srt` and `rtmp_tcp` timing blocks.
+
 #### Egress stream timer
 
 The controller can bound an egress run with a timer whose
 deadline it enforces itself. Three `/control` commands drive
-it:
+it. Every request uses HTTPS with the mTLS client credentials
+installed under `$HOME/.config/strimserver/pki` (see *Client PKI,
+OBS plugin, and macOS installer*):
 
 ```bash
+PKI="$HOME/.config/strimserver/pki"
+
 # Arm a 2-hour target (durationSec is 1..604800 seconds).
-curl -sS -X POST http://strim.example.com:4000/control \
+curl -sS --cert "$PKI/client.crt" --key "$PKI/client.key" \
+  --cacert "$PKI/ca.crt" -X POST https://strim.example.com:4000/control \
   -d '{"component":"timer","action":"arm","durationSec":7200}'
 
 # Clear the timer (idempotent; durationSec is ignored).
-curl -sS -X POST http://strim.example.com:4000/control \
+curl -sS --cert "$PKI/client.crt" --key "$PKI/client.key" \
+  --cacert "$PKI/ca.crt" -X POST https://strim.example.com:4000/control \
   -d '{"component":"timer","action":"clear"}'
 
 # Arm and start egress in one request.
-curl -sS -X POST http://strim.example.com:4000/control \
+curl -sS --cert "$PKI/client.crt" --key "$PKI/client.key" \
+  --cacert "$PKI/ca.crt" -X POST https://strim.example.com:4000/control \
   -d '{"component":"egress","action":"start","durationSec":7200}'
 ```
 
@@ -310,7 +369,9 @@ A manual termination uses the same worker and retry path without waiting for
 the idle thresholds, and is not cancelled by egress:
 
 ```bash
-curl -sS -X POST http://strim.example.com:4000/control \
+PKI="$HOME/.config/strimserver/pki"
+curl -sS --cert "$PKI/client.crt" --key "$PKI/client.key" \
+  --cacert "$PKI/ca.crt" -X POST https://strim.example.com:4000/control \
   -d '{"component":"instance","action":"terminate"}'
 ```
 
@@ -349,9 +410,11 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
   `strimserver-offline-2160p60.mp4` while no live publisher is
   present. A live publisher preempts it; publisher loss
   restores it without stopping egress.
-- HTTP/WebSocket control surface for live status, manual egress
-  start/stop, `/healthz` readiness, `/metrics`, and legacy
-  path-readiness eventing.
+- HTTPS/WebSocket control surface with mutual TLS for live status,
+  manual egress start/stop, `/healthz` readiness, `/metrics`,
+  `/telemetry`, `/ingest/credentials` SRT credential delivery,
+  latency-probe echo on UDP `9001`, and legacy path-readiness
+  eventing.
 - Stream Deck plugin providing a "Toggle Egress" button
   backed by the status stream.
 - Optional bounded egress: an in-process timer stops egress at
@@ -380,7 +443,10 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
   `bazel run //:publish_strimserver` (build and upload a single-tenant
   bundle to S3). The Stream Deck plugin is published alongside the
   deployment tar as its own distributable and is never included inside
-  the deployment tar.
+  the server deployment tar. A separate arm64 macOS bundle
+  (`bazel build //:strimserver_deployment_tar_macos_arm64`) carries the
+  `strimserver-deploy` installer, the OBS plugin, and the Stream Deck
+  plugin for the operator Mac.
 - EC2 setup automation that selects the NVMe ephemeral device by
   model (`Amazon EC2 NVMe Instance Storage`; numeric first match
   when several exist), refuses root/mounted/partitioned/swap
@@ -392,16 +458,23 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
   reboot; see `deploy/aws/lib/nvidia.sh`), installing the systemd
   unit, generating the CDI device spec, importing the
   `strimserver` OCI image into containerd, generating the
-  SRT passphrase (`0600`; printed only in the final encoder command),
-  and preparing
+  SRT passphrase (`0600`; never printed — the OBS plugin fetches it over
+  mTLS), and preparing
   config/log/video directories (logs `0755`/`0640` root:root). The
   on-box `deploy.sh` sources pure helpers from `lib/deploy.sh` for
   the passphrase, containerd root/state, and log-directory work.
-- Local encoder helper scripts for pointing the encoder at
-  the `strim.example.com` Dynamic DNS hostname (no `/etc/hosts`
-  edits), writing the SRT passphrase into a local env file,
-  and streaming an OBS-provided Unix socket to the EC2 ingest
-  endpoint.
+- macOS arm64 OBS output plugin (`strimserver-output.plugin`,
+  output `strimserver_output`, display name `Strimserver Output`)
+  that captures OBS video/audio directly, encodes HEVC Main10 with
+  VideoToolbox and AAC-LC with AudioToolbox, injects the per-frame
+  timing SEI, muxes MPEG-TS in-process, probes the server's UDP echo
+  port, fetches SRT credentials over mTLS, and publishes to SRT.
+- `strimserver-deploy` operator tool: `pki init`, `pki issue-client`,
+  `pki publish-server` (SSM SecureString), and the macOS `install`
+  command that installs the OBS and Stream Deck plugins, validates and
+  installs client PKI, maintains `streamer.json`, migrates Stream Deck
+  profiles, retires the legacy local-encoder artifacts, and offers to
+  restart OBS and Stream Deck.
 - Offline "be right back" screen generation helpers for
   1080p60, 1440p60, and 2160p60 HEVC files.
 - Optional `iperf3` bandwidth-test container and deployment
@@ -692,7 +765,7 @@ the deployment tars — never inside them:
 - `bazel run --config=release //:release` attaches the four deployment tars
   (`strimserver-deployment-rust-{amd64,arm64}.tar` and
   `strimserver-deployment-cli-{amd64,arm64}.tar`), their `.sha256` files, and
-  the Stream Deck plugin bundles (`com.chroniccmposer.strimserver.sdPlugin.zip`
+  the Stream Deck plugin bundles (`cc.cmposer.strimserver.sdPlugin.zip`
   + `.tar.gz`) to the GitHub release.
 - `bazel run //:publish_strimserver` uploads the same tars and the plugin
   bundles to `$S3_BUCKET/strimserver-streamdeck-plugin.{zip,tar.gz}` and the
@@ -706,6 +779,16 @@ the deployment tars — never inside them:
   plugin bundles are produced separately by
   `bazel build //tools/streamdeck-plugin:streamdeck_plugin_bundle` and
   `//tools/streamdeck-plugin:streamdeck_plugin_tar_gz`.
+- `bazel build //:strimserver_deployment_tar_macos_arm64` builds
+  `strimserver-deployment-macos-arm64.tar.gz` (+ `.sha256` from
+  `//:strimserver_deployment_sha256_macos_arm64`). The archive has one
+  top-level directory, `strimserver-deploy-macos-arm64/`, holding the
+  ad-hoc-signed arm64 `strimserver-deploy` binary, the arm64
+  `strimserver-output.plugin` bundle, and the
+  `cc.cmposer.strimserver.sdPlugin` bundle. Modes are `0755` for the
+  deploy binary, OBS binary, and directories, `0644` otherwise; owner
+  is `0:0` and mtimes are pinned to `2000-01-01`. No certificates,
+  keys, `.env`, or `streamer.json` files are included.
 
 Every deployment path builds the same single v2 image, `strimserver:latest`,
 from `//core/v2:strimserver_image_tar_file` (the `oci_load` raw tar, not the
@@ -1069,10 +1152,11 @@ Expected target characteristics:
 - Network access:
   - inbound SSH from the operator machine;
   - inbound SRT ingest, default UDP port `9000`, from the
-    local encoder;
-  - inbound controller HTTP/WebSocket, default TCP port
-    `4000`, from the operator machine (used by `/control`,
-    `/status`, and the Stream Deck `/subscribe` stream);
+    OBS plugin on the operator Mac;
+  - inbound controller HTTPS/WebSocket with mTLS, default TCP
+    port `4000`, from the operator machine (used by `/control`,
+    `/status`, `/telemetry`, `/ingest/credentials`, and the
+    Stream Deck `/subscribe` stream);
   - inbound UDP latency probe, default UDP port `9001`, from
     the operator machine only;
   - outbound access to wherever the bundle is hosted (a
@@ -1089,6 +1173,9 @@ Expected target characteristics:
   `/strimserver/twitch-stream-key` and `/strimserver/tls/{server-cert,server-key,ca-cert}`
   (scoped to those parameters only) and writes them into `/mnt/nvme/` with
   private permissions before server start; no TLS keys are shipped in a bundle.
+  The three TLS parameters are published by the operator with
+  `strimserver-deploy pki publish-server` (see *Operator PKI and SSM
+  publishing*).
 
 Durable infrastructure — a security group and an IAM
 instance profile, with an optional self-contained
@@ -1169,8 +1256,8 @@ same way: set `ENABLE_DDNS` / `DDNS_HOST` / `DDNS_DOMAIN` in
 it runs. The redistributable bundle ships DDNS disabled, so
 these operator settings are what enable it.
 
-Once deployed, the box is exposed for SSH, the local encoder,
-and the Stream Deck plugin as `strim.example.com`, kept current
+Once deployed, the box is exposed for SSH, the OBS plugin, and
+the Stream Deck plugin as `strim.example.com`, kept current
 by Namecheap Dynamic DNS (`deploy/aws/ddns-setup.md` covers
 the one-time setup). Supply the DDNS password via
 `DDNS_PASSWORD` (or `DDNS_PASSWORD_FILE`) in `.env`; `launch`
@@ -1209,8 +1296,9 @@ Only `--format` prompts and is destructive. See `deploy/aws/README.md`
 `/mnt/nvme` is instance-store scratch: containerd root/state,
 `video-files`, logs, the staged `nvidia-rpm` closure, the bundle, and
 the SRT passphrase are lost when the instance is stopped or
-terminated. A new host generates a new passphrase, so the encoder
-must be reconfigured. The auto path never migrates: a mounted
+terminated. A new host generates a new passphrase and re-fetches the
+server TLS material from SSM, so the OBS plugin fetches fresh
+credentials over mTLS on its next start. The auto path never migrates: a mounted
 EBS-backed `/mnt/nvme` is kept unless you explicitly migrate it.
 `setup_strimserver` is obtained from the git tag, not a deployment
 tar.
@@ -1242,9 +1330,9 @@ deploy holds the lock; `129`/`130`/`143` signalled; `255` ssh connection lost
 `/mnt/nvme/logs/deploy-<UTC>.log` and `/mnt/nvme/logs/deploy-last.rc`; see
 `deploy/aws/README.md` for recovery.
 
-When setup completes, it prints the generated SRT passphrase
-inside a ready-to-run local encoder configuration command. The
-same value remains on the host in `/mnt/nvme/srt-passphrase`
+When setup completes, it prints on stderr a notice that the OBS
+plugin fetches SRT credentials over mTLS. The generated passphrase
+is never printed; it stays on the host in `/mnt/nvme/srt-passphrase`
 (`0600`) for re-runs and backups. Start
 and stop the systemd service with:
 
@@ -1272,57 +1360,158 @@ imports `strimserver-container.tar` and installs the v2 unit. The v2 deploy
 does not prune unrelated images. See the rollback procedure in
 `deploy/aws/README.md`.
 
-## Local encoder setup
+## Client PKI, OBS plugin, and macOS installer
 
-Create a local encoder env file:
+The macOS operator clients are the OBS plugin, the Stream Deck plugin,
+the OpenCode plugin, and the standalone CLI. They share two locations:
 
-```bash
-cp tools/local-encoder/local-encoder.env.example ~/.strimserver-local-encoder.env
-$EDITOR ~/.strimserver-local-encoder.env
-export LOCAL_ENCODER_ENV="$HOME/.strimserver-local-encoder.env"
-```
+- `$XDG_CONFIG_HOME/strimserver/streamer.json` (fallback
+  `~/.config/strimserver/streamer.json`) for non-secret settings;
+- `$XDG_CONFIG_HOME/strimserver/pki/` (fallback
+  `~/.config/strimserver/pki/`) for `client.crt`, `client.key`, and
+  `ca.crt`.
 
-Make sure the env file contains valid `FFMPEG_CMD`,
-`INPUT_SOCKET`, `SRT_PASSPHRASE`, and `FFMPEG_NICE` values,
-along with the SRT tuning and bitrate settings shown in the
-example (`SRT_LATENCY_US`, `SRT_INPUT_BW_BYTES_PER_SEC`,
-`SRT_PB_KEY_LEN`, `VIDEO_BITRATE`, `AUDIO_BITRATE`, and so
-on). The local encoder script validates these and fails fast
-if any are missing.
+`STRIMSERVER_PKI_DIR` overrides the client PKI directory for every
+client. The controller URL is `https://<server.host>:<controller_port>`
+(default `https://strim.cmposer.cc:4000`), and plaintext URLs are
+rejected by every client.
 
-Use the command printed by the EC2 deploy script to set the
-remote host and generated passphrase:
+### Operator PKI and SSM publishing
 
-```bash
-configure-local-encoder.zsh --strimserver-host strim.example.com --passphrase <generated-passphrase>
-```
-
-`--strimserver-host` is required — pass the operator's Dynamic
-DNS hostname (e.g. `strim.example.com`), which resolves the box
-through public DNS — nothing edits `/etc/hosts`, and the former
-`set-strimserver-host.zsh` helper is gone. The script writes
-`STRIMSERVER_HOST` into the local env file, derives
-`STRIMSERVER_URL` as `http://$STRIMSERVER_HOST:4000` (the
-controller HTTP port, `CONTROLLER_HTTP_PORT` — not the SRT
-ingest port, 9000), and invokes `set-srt-passphrase.zsh` for
-the passphrase. After writing the env file it offers an
-interactive relaunch prompt: press **Enter** to relaunch the
-Elgato Stream Deck app (launching it directly if it isn't
-already running), or **skip** to print the manual relaunch
-command. The one-time Namecheap setup for the `strim` Dynamic
-DNS host is documented in `deploy/aws/ddns-setup.md`.
-
-Run the local encoder:
+`tools/strimserver-deploy` is the single operator binary. Its operator
+PKI directory defaults to `$XDG_CONFIG_HOME/strimserver/operator-pki`,
+falling back to `~/.config/strimserver/operator-pki`; `--pki-dir PATH`
+overrides it on every `pki` subcommand. Directories are `0700` and
+certificate/key files are `0600`.
 
 ```bash
-tools/local-encoder/local-encoder.zsh
+strimserver-deploy pki init --hostname strim.cmposer.cc
+strimserver-deploy pki issue-client streamer-mac --out ./client-pki
+strimserver-deploy pki publish-server --profile strimserver --region us-east-2
 ```
 
-The local encoder reads the OBS-provided Unix socket at
-`INPUT_SOCKET` (for example `obs.nut.sock`), copies video
-and audio without local re-encoding, wraps them as MPEG-TS,
-and publishes to `srt://<host>:9000` in caller mode with
-`streamid=publish:ingress0`.
+- `pki init` creates the operator CA (`ca.crt`, `ca.key`) and the server
+  certificate and key (`server.crt`, `server.key`). The hostname defaults
+  to `strim.cmposer.cc`, validity defaults to 3650 days for the CA and
+  825 days for the server certificate, and an existing CA is never
+  overwritten.
+- `pki issue-client NAME --out DIR` writes `client.crt`, `client.key`,
+  and `ca.crt` into `DIR` with a `0700` directory and `0600` files, using
+  `NAME` as the certificate CN. The server allowlist
+  `INGEST_CREDENTIAL_CLIENT_CNS` defaults to `streamer-mac`: an empty
+  list denies every client, and a valid certificate with an unlisted CN
+  receives HTTP `403` from `/ingest/credentials`.
+- `pki publish-server` writes `/strimserver/tls/server-cert`,
+  `/strimserver/tls/server-key`, and `/strimserver/tls/ca-cert` as SSM
+  `SecureString` parameters. The profile defaults to `strimserver`; the
+  region comes from `--region`, `AWS_REGION`, or `AWS_DEFAULT_REGION`;
+  the credentials file comes from `AWS_SHARED_CREDENTIALS_FILE` or
+  `~/.aws/credentials`. Existing parameters are never replaced without
+  `--overwrite`, and no key or certificate contents are printed.
+
+### macOS deployment tar and install
+
+```bash
+bazel build //:strimserver_deployment_tar_macos_arm64 --jobs=1
+tar -xzf bazel-bin/strimserver-deployment-macos-arm64.tar.gz
+./strimserver-deploy-macos-arm64/strimserver-deploy install --pki-dir ./client-pki
+```
+
+`install` runs on arm64 macOS only and fails on any other host with
+`install is only supported on macOS`. It:
+
+- verifies form, architecture, and the ad-hoc signature of the OBS
+  bundle beside the deploy binary, and rejects a wrong-architecture or
+  incompatible bundle before writing anything;
+- validates the client PKI (`client.crt` matches `client.key`, chains to
+  `ca.crt`, and carries the clientAuth EKU). `--pki-dir DIR` supplies
+  `client.crt`, `client.key`, and `ca.crt` from `DIR`; without it the
+  installed `~/.config/strimserver/pki` is reused. Installed PKI is
+  written `0600` inside a `0700` directory;
+- creates or updates `~/.config/strimserver/streamer.json` (`0600`),
+  adding only missing keys with their defaults and preserving existing
+  values. On a first install (no `streamer.json`), a valid
+  `STRIMSERVER_HOST` from a legacy `local-encoder.env` or
+  `.strimserver-local-encoder.env` becomes `server.host`;
+- installs `strimserver-output.plugin` under
+  `~/Library/Application Support/obs-studio/plugins/` and
+  `cc.cmposer.strimserver.sdPlugin` under
+  `~/Library/Application Support/com.elgato.StreamDeck/Plugins/`, and
+  removes the old `com.chroniccmposer.strimserver.sdPlugin` bundle;
+- rewrites Stream Deck profiles (`ProfilesV3`, `ProfilesV2`, `Profiles`)
+  from the old plugin and action IDs to `cc.cmposer.strimserver` and
+  `cc.cmposer.strimserver.egress`, writing a `0600` `<file>.bak` copy
+  beside each changed file and warning about files it cannot parse;
+- retires the legacy `com.chroniccmposer.strimserver.streamdeck.plist`
+  LaunchAgent, the `launch-streamdeck.zsh` wrapper, both legacy env
+  files, and the empty `~/.config/local-encoder` directory. OBS profile
+  and scene files are never modified;
+- strips the `com.apple.quarantine` attribute from both installed
+  bundles;
+- offers an interactive restart: OBS is quit and relaunched, Stream Deck
+  is stopped (including orphaned `com.elgato.StreamDeck/Plugins/`
+  processes) and relaunched. Non-interactive runs and declined prompts
+  print the exact manual commands instead.
+
+### OBS plugin
+
+The plugin is `tools/obs-plugin/strimserver-output.plugin`: bundle ID
+`cc.cmposer.strimserver.output`, installed binary
+`Contents/MacOS/strimserver-output` (arm64), output ID
+`strimserver_output`, display name `Strimserver Output`. After OBS loads
+the plugin it creates the configured output and starts it; unloading the
+plugin stops and releases it. OBS built-in streaming is not used.
+
+The plugin reads `streamer.json` and the client PKI (`client.crt`,
+`client.key`, `ca.crt`). Defaults:
+
+| key | default |
+|---|---|
+| `schema_version` | `1` |
+| `server.host`, `server.controller_port`, `server.request_timeout_ms` | `strim.cmposer.cc`, `4000`, `5000` |
+| `video.codec`, `profile`, `pixel_format` | `hevc`, `main10`, `p010le` |
+| `video.width`, `height`, `fps`, `bitrate_kbps` | `3840`, `2160`, `60`, `40000` |
+| `video.constant_bit_rate`, `gop_size`, `bframes`, `realtime` | `true`, `120`, `0`, `true` |
+| `video.colorspace`, `color_primaries`, `color_trc`, `color_range` | `bt709`, `bt709`, `bt709`, `tv` |
+| `audio.codec`, `sample_rate`, `channels`, `bitrate_kbps` | `aac-lc`, `48000`, `2`, `320` |
+| `mux.program_number`, `transport_stream_id`, `pmt_pid`, `video_pid`, `audio_pid` | `1`, `1`, `4096`, `256`, `257` |
+| `sei.uuid`, `sei.flags` | `73747269-6d73-6572-7665-720000000001`, `0` |
+| `probe.port`, `probe.count`, `probe.timeout_ms` | `9001`, `5`, `500` |
+| `srt.input_bw_bytes_per_sec`, `max_bw_bytes_per_sec`, `overhead_bw_percent`, `timeout_ms`, `tlpktdrop` | `5040000`, `0`, `25`, `320`, `true` |
+| `egress_interface` | `auto` |
+| `reconnect.initial_backoff_ms`, `max_backoff_ms`, `multiplier`, `max_retries` | `500`, `8000`, `2`, unset |
+
+Values are validated on load; an invalid `streamer.json` fails the
+plugin load with a clear error. Behavior:
+
+- Captured OBS video is encoded as HEVC Main10 at the configured size,
+  fps, and constant bitrate with VideoToolbox, and audio as 48 kHz
+  stereo AAC-LC anchored to video with AudioToolbox.
+- Each video frame carries one 50-byte SEI `user_data_unregistered`
+  payload with the session ID, frame ID, OBS timeline, and Unix time
+  that appears in the telemetry `obs_*` fields (see *Telemetry fields*).
+- MPEG-TS is muxed in-process and published over SRT with stream ID
+  `publish:ingress0` to the server's ingest port from the credential
+  descriptor.
+- Before publishing, the plugin sends `probe.count` UDP probes to
+  `probe.port` and posts the RTT summary to `POST /ingest/credentials`
+  over mTLS. SRT publishing starts only after a successful credential
+  response; the passphrase stays in memory and is never written to
+  `streamer.json` or logs.
+- `egress_interface` `auto` prefers wired Ethernet over Wi-Fi and skips
+  loopback and helper interfaces; an explicit interface that is missing
+  or has no address is an error. Probe, credential, and SRT sockets bind
+  to the selected interface and rebind when its address changes.
+- Probe and credential failures retry indefinitely with backoff from
+  500 ms to 8 s, report through the OBS output last-error text, and
+  reconnects force a fresh IDR keyframe.
+
+Build and test the plugin from Linux:
+
+```bash
+bazel build --config=macos_arm64 //tools/obs-plugin:strimserver_output_plugin --jobs=1
+bazel test //tools/obs-plugin:all --jobs=1
+```
 
 ## Stream Deck control
 

@@ -365,8 +365,7 @@ var (
 	m1OverrunPattern    = regexp.MustCompile(`^M1: service ready \(\d+s, over 60s target\)$`)
 	m2LinePattern       = regexp.MustCompile(`^M2: DDNS verified, deploy complete \(\d+s\)$`)
 	m2DisabledPattern   = regexp.MustCompile(`^M2: deploy complete \(DDNS disabled\)$`)
-	encoderPattern      = regexp.MustCompile(`(?m)^configure-local-encoder\.zsh --strimserver-host ` + regexp.QuoteMeta(ddnsTestFQDN) + ` --passphrase ([A-Za-z0-9]{70})$`)
-	encoderIPPattern    = regexp.MustCompile(`(?m)^configure-local-encoder\.zsh --strimserver-host ` + regexp.QuoteMeta(ddnsTestIP) + ` --passphrase ([A-Za-z0-9]{70})$`)
+	credentialNoticePattern = regexp.MustCompile(`(?m)^SRT credentials are fetched by the OBS plugin over mTLS; the passphrase stays on the host at .+ \(0600\)$`)
 	boundedSystemctlSrc = regexp.MustCompile(`sudo timeout -k 5 [0-9]+ systemctl (start|stop|disable)`)
 	sleepCommandSource  = regexp.MustCompile(`(?:^|[;&|\s])sleep[ \t]`)
 )
@@ -388,16 +387,12 @@ func TestDDNSBlockingEnabledHappyPath(t *testing.T) {
 		t.Fatalf("M1 index=%d M2 index=%d, want M1 before M2:\n%s", m1Index, m2Index, result.Stdout)
 	}
 
-	encoderMatch := encoderPattern.FindStringSubmatch(result.Stderr)
-	if encoderMatch == nil {
-		t.Fatalf("stderr missing DDNS encoder command:\n%s", result.Stderr)
+	if len(credentialNoticePattern.FindAllString(result.Stderr, -1)) != 1 {
+		t.Fatalf("stderr missing single SRT credential notice:\n%s", result.Stderr)
 	}
-	passphrase := encoderMatch[1]
-	if strings.Contains(result.Stdout, passphrase) || strings.Contains(result.Stdout, "configure-local-encoder") {
-		t.Fatalf("stdout leaked encoder command/passphrase:\n%s", result.Stdout)
-	}
-	if len(encoderPattern.FindAllString(result.Stderr, -1)) != 1 {
-		t.Fatalf("encoder command count != 1:\n%s", result.Stderr)
+	passphrase := readDeployPassphrase(t, fixture)
+	if strings.Contains(result.Stdout, passphrase) || strings.Contains(result.Stderr, passphrase) {
+		t.Fatalf("deploy output leaked the SRT passphrase:\n%s", result.Stdout)
 	}
 	logPath := fixture.latestLog(t)
 	logData, err := os.ReadFile(logPath)
@@ -406,7 +401,7 @@ func TestDDNSBlockingEnabledHappyPath(t *testing.T) {
 	}
 	logText := string(logData)
 	if strings.Contains(logText, passphrase) || strings.Contains(logText, "configure-local-encoder") {
-		t.Fatalf("deploy log leaked encoder passphrase:\n%s", logText)
+		t.Fatalf("deploy log leaked the SRT passphrase:\n%s", logText)
 	}
 	if !m2LinePattern.MatchString(lastNonEmptyLine(logText)) {
 		t.Fatalf("deploy log does not end with M2:\n%s", logText)
@@ -773,12 +768,12 @@ func TestDDNSDisabledDisablePath(t *testing.T) {
 	if !m2DisabledPattern.MatchString(lastNonEmptyLine(result.Stdout)) {
 		t.Fatalf("disabled M2 is not the last stdout line:\n%s", result.Stdout)
 	}
-	encoderMatch := encoderIPPattern.FindStringSubmatch(result.Stderr)
-	if encoderMatch == nil {
-		t.Fatalf("disabled stderr missing IP encoder command:\n%s", result.Stderr)
+	if len(credentialNoticePattern.FindAllString(result.Stderr, -1)) != 1 {
+		t.Fatalf("disabled stderr missing single SRT credential notice:\n%s", result.Stderr)
 	}
-	if strings.Contains(result.Stdout, encoderMatch[1]) || strings.Contains(result.Stdout, "configure-local-encoder") {
-		t.Fatalf("disabled stdout leaked passphrase/encoder:\n%s", result.Stdout)
+	passphrase := readDeployPassphrase(t, fixture)
+	if strings.Contains(result.Stdout, passphrase) || strings.Contains(result.Stderr, passphrase) {
+		t.Fatalf("disabled deploy output leaked the SRT passphrase:\n%s", result.Stdout)
 	}
 	calls := fixture.calls(t)
 	for _, want := range []func(deploytest.CallRecord) bool{
@@ -1228,7 +1223,7 @@ func TestDDNSJournalFollowerIsCursorScoped(t *testing.T) {
 	}
 }
 
-func TestDDNSEncoderPrecedesFinalM2Output(t *testing.T) {
+func TestDDNSCredentialNoticePrecedesFinalM2Output(t *testing.T) {
 	fixture := newDDNSFixture(t, deploytest.Scenario{}, func(fixture *ddnsFixture) {
 		fixture.enableDDNS(t)
 	})
@@ -1248,11 +1243,24 @@ func TestDDNSEncoderPrecedesFinalM2Output(t *testing.T) {
 		t.Fatalf("M2 is not the last combined output line:\n%s", result.Stdout)
 	}
 	m1Index := lineIndex(lines, func(line string) bool { return m1LinePattern.MatchString(line) })
-	encoderIndex := lineIndex(lines, func(line string) bool { return encoderPattern.MatchString(line) })
+	noticeIndex := lineIndex(lines, func(line string) bool { return credentialNoticePattern.MatchString(line) })
 	m2Index := lineIndex(lines, func(line string) bool { return m2LinePattern.MatchString(line) })
-	if m1Index < 0 || encoderIndex < 0 || m2Index < 0 || !(m1Index < encoderIndex && encoderIndex < m2Index) {
-		t.Fatalf("combined output order M1=%d encoder=%d M2=%d, want M1 < encoder < M2:\n%s", m1Index, encoderIndex, m2Index, result.Stdout)
+	if m1Index < 0 || noticeIndex < 0 || m2Index < 0 || !(m1Index < noticeIndex && noticeIndex < m2Index) {
+		t.Fatalf("combined output order M1=%d notice=%d M2=%d, want M1 < notice < M2:\n%s", m1Index, noticeIndex, m2Index, result.Stdout)
 	}
+}
+
+func readDeployPassphrase(t *testing.T, fixture ddnsFixture) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(fixture.deployRoot, "srt-passphrase"))
+	if err != nil {
+		t.Fatalf("read deploy passphrase file: %v", err)
+	}
+	value := strings.TrimSpace(string(data))
+	if value == "" {
+		t.Fatal("deploy passphrase file is empty")
+	}
+	return value
 }
 
 func writeDDNSFileForTest(t *testing.T, dir string, name string, content string) string {

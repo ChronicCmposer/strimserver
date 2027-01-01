@@ -21,7 +21,8 @@ tools/stream-mode/stream-mode.zsh off [--none-heard]   # stop, revert priorities
 (`--force` overrides; `--no-quit` keeps Zoom for dry runs). Since round 3 preflight
 **fails** on Wi-Fi power on / `awdl0` active (every Universal Control reconnect over
 AWDL is a DVS re-scan storm) and warns on an iPad/iPhone on the USB tree, a global
-IPv6 address on `en8`, and a missing local-encoder socket. Everything a session
+IPv6 address on `en8`, and the absence of the legacy local-encoder socket (the
+encoder now runs inside the OBS plugin, so this is expected). Everything a session
 produces lands in `~/stream-logs/<YYYY-MM-DD>/` (`-HHMM` suffixed when a second session
 starts the same day); `~/stream-logs/current` points at the active one. End a session
 with `off --none-heard` (or `mark none-heard` any time) when no dropout was audible —
@@ -98,7 +99,7 @@ the snapshots and the live tail are the only durable copies.
 | Process | Action | How |
 |---------|--------|-----|
 | OBS main process (not the CEF helpers) | nice −10 | `sudo -n renice` |
-| local-encoder ffmpeg | nice −10 | launchd `Nice=-10` + `local-encoder.zsh` + loop (no-op when already −10) |
+| legacy local-encoder ffmpeg (retired) | nice −10 | pattern kept for old setups; the OBS plugin encodes in-process |
 | Spotify main process | nice −5 | `sudo -n renice` |
 | `dvsd`, `ptp`, `conmon_server`, `apec` | per `DVS_METHOD` | `renice -20` / `taskpolicy -t 0 -l 0` / plist (persistent) |
 | Obsidian, Parallels Toolbox | background band | `taskpolicy -b` (own processes, no sudo); `-B` on revert |
@@ -219,7 +220,7 @@ A replay of an un-instrumented stream can be built by hand — `dvs-logs-end/`, 
   `multi_cycle_io_page_faults_duration`) are nanoseconds: the 512-frame client's budget is
   reported as 11,354,166 = 11.35 ms, so the page-fault figures are microseconds, not ms.
 - zsh nices background jobs by +5 by default (`BG_NICE`); every script here sets
-  `NO_BG_NICE`, and `local-encoder.zsh` does too.
+  `NO_BG_NICE`, and the retired `local-encoder.zsh` did too.
 - `log` is a zsh builtin — the scripts call `/usr/bin/log`.
 - macOS `renice -n N` is an *increment*, not an absolute value (BSD semantics; `renice -n 0`
   is a no-op). Every renice here uses the absolute form `renice N -p pid`.
