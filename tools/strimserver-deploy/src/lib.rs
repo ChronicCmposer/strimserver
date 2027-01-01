@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod install;
 pub mod pki;
 pub mod publish;
 

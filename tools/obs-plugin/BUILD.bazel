@@ -60,6 +60,22 @@ go_test(
 )
 
 rust_library(
+    name = "streamer_config",
+    srcs = [
+        "src/config.rs",
+        "src/config_lib.rs",
+        "src/sei.rs",
+    ],
+    crate_name = "strimserver_obs_config",
+    crate_root = "src/config_lib.rs",
+    edition = "2024",
+    deps = [
+        "//third_party/serde:serde",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_library(
     name = "strimserver_obs",
     srcs = [
         "src/apple.rs",

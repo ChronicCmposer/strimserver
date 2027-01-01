@@ -19,8 +19,8 @@ pub(crate) const CA_CERT_FILE: &str = "ca.crt";
 const CA_KEY_FILE: &str = "ca.key";
 pub(crate) const SERVER_CERT_FILE: &str = "server.crt";
 pub(crate) const SERVER_KEY_FILE: &str = "server.key";
-const CLIENT_CERT_FILE: &str = "client.crt";
-const CLIENT_KEY_FILE: &str = "client.key";
+pub(crate) const CLIENT_CERT_FILE: &str = "client.crt";
+pub(crate) const CLIENT_KEY_FILE: &str = "client.key";
 
 pub struct InitOptions {
     pub pki_dir: Option<PathBuf>,

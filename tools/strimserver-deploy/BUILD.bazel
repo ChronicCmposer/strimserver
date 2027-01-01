@@ -8,6 +8,7 @@ rust_library(
     name = "strimserver_deploy",
     srcs = [
         "src/cli.rs",
+        "src/install.rs",
         "src/lib.rs",
         "src/pki.rs",
         "src/publish.rs",
@@ -17,7 +18,9 @@ rust_library(
     deps = [
         "//third_party/libaws:libaws_rs",
         "//third_party/openssl:strimserver_openssl",
+        "//third_party/serde_json:serde_json",
         "//third_party/zeroize:zeroize",
+        "//tools/obs-plugin:streamer_config",
     ],
 )
 
@@ -46,5 +49,16 @@ rust_test(
     deps = [
         ":strimserver_deploy",
         "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_test(
+    name = "install_test",
+    srcs = ["tests/install_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_deploy",
+        "//third_party/serde_json:serde_json",
+        "//tools/obs-plugin:streamer_config",
     ],
 )
