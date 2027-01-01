@@ -4,7 +4,7 @@ Format: `D-<phase>-NN` entries with severity (Critical/Major/Minor/Nitpick), cat
 
 Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Risk/Privacy/Security**, **Process/Usability**, **Consistency**.
 
-## Phase 1 — OpenSSL 3.5 LTS third-party package (Linux)
+## Phase 1 — OpenSSL third-party package (Linux)
 
 ### D-01-01 — OpenSSL configure outputs are absent from the release tarball and need a committed overlay
 
@@ -12,9 +12,9 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Category: Missing/Underspecified
 - Phase: 1
 - Date: 2027-01-01
-- Evidence: The pinned `openssl-3.5.10.tar.gz` ships `.in` templates but not `include/openssl/configuration.h`, the configured public headers such as `include/openssl/ssl.h`, `crypto/params_idx.c`, `crypto/buildinf.h`, or `providers/common/der/der_*_gen.{c,h}`. `third_party/openssl/patches/openssl_generated_config.patch` now carries the 51 generated files and the `http_archive` `patches` list applies them into the fetched `@openssl` repository.
+- Evidence: The pinned OpenSSL release tarball ships `.in` templates but not `include/openssl/configuration.h`, the configured public headers such as `include/openssl/ssl.h`, `crypto/params_idx.c`, `crypto/buildinf.h`, or `providers/common/der/der_*_gen.{c,h}`. `third_party/openssl/patches/openssl_generated_config.patch` now carries the 51 generated files and the module extension applies them into the fetched `@openssl` repository.
 - Root cause: OpenSSL generates those files during its configure/build phase from `configdata.pm` and Perl templates; a plain Bazel source fetch has no configure action, so the generated tree must be committed as a deterministic overlay.
-- Fix or disposition: Closed. Generated the overlay from the pinned tarball with `no-shared no-asm no-tests no-docs no-apps` and a fixed `SOURCE_DATE_EPOCH`, added the committed generated-files patch and its `http_archive` `patches` entry in `MODULE.bazel`, and documented regeneration in `third_party/openssl/README.md`.
+- Fix or disposition: Closed. Generated the overlay from the pinned tarball with `no-shared no-asm no-tests no-docs no-apps` and a fixed `SOURCE_DATE_EPOCH`, added the committed generated-files patch and wired it into the OpenSSL module extension, and documented regeneration in `third_party/openssl/README.md`.
 - Regression test: `bazel test //third_party/openssl:all --jobs=1` passes; `--config=amd64` and `--config=arm64` OpenSSL library builds pass.
 
 ### D-01-02 — OpenSSL textually included `.c` and `.inc` fragments need `textual_hdrs`
@@ -91,7 +91,7 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Date: 2027-01-01
 - Evidence: PR #45 review comment on `MODULE.bazel` line 353: "this is wrong - fix it to look like the other dependencies per repo convention please". Phase 1 shipped `third_party/openssl/overlays.bzl` with a custom `openssl_archive` repo rule, while every other archive in `MODULE.bazel` is a plain `http_archive` (libsrt already supplies its committed overlay through the built-in `files` label map). The custom rule also forced `openssl_archive` special cases into `tools/check-deps` and `tools/deps-pins`.
 - Root cause: The 51 configure-generated files were wired through a per-package wrapper repo rule instead of the built-in `http_archive` `files` overlay map, adding a non-standard repo rule and matching extractor/test special cases.
-- Fix or disposition: Superseded by D-01-09. Replaced `openssl_archive` with a standard `http_archive`, deleted `third_party/openssl/overlays.bzl`, dropped the `openssl_archive` cases from the check-deps extractor and deps-pins test, and updated `third_party/openssl/BUILD.bazel`, `third_party/openssl/README.md`, and `deps-ignore.json`; review then rejected the inline `files` map in favor of the committed `patches` convention.
+- Fix or disposition: Superseded by D-01-09, then D-01-10. Replaced `openssl_archive` with a standard `http_archive`, deleted `third_party/openssl/overlays.bzl`, dropped the `openssl_archive` cases from the check-deps extractor and deps-pins test, and updated `third_party/openssl/BUILD.bazel`, `third_party/openssl/README.md`, and `deps-ignore.json`; review then rejected the inline `files` map in favor of the committed `patches` convention.
 - Regression test: `bazel test //third_party/openssl:all //tools/deps-pins:all //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test --workspace_status_command=/bin/true --strategy=TestRunner=local --test_env=BUILD_WORKSPACE_DIRECTORY=$PWD --jobs=1 --test_output=errors` passes; Linux native/amd64/arm64 OpenSSL builds pass.
 
 ### D-01-09 — OpenSSL overlay was inlined as a 51-entry `files` map instead of the repository's patch convention
@@ -102,5 +102,16 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Date: 2027-01-01
 - Evidence: PR #45 review comment on `MODULE.bazel` line 353 asked for the dependency to look like the others per repo convention. PR #45 head `d19e942` still inlined a 51-entry `files` map into `MODULE.bazel`, while the repository convention is a standard `http_archive` with `patches`/`patch_strip` for generated file sets (`cares`), a `files` map only for one tiny generated file (`libsrt`), and a documented custom wrapper only for `libav`'s large per-arch overlay map.
 - Root cause: The 51 configure-generated OpenSSL files were committed under `third_party/openssl/overlay/` and wired through the built-in `http_archive` `files` map, which bloated `MODULE.bazel` instead of following the committed-patch pattern used by `cares`.
-- Fix or disposition: Closed. Added `third_party/openssl/patches/openssl_generated_config.patch` with all 51 generated files relative to the archive root, switched `@openssl` in `MODULE.bazel` to a plain `http_archive` with `build_file`, `patch_strip = 1`, `patches`, `sha256`, `strip_prefix`, and `url`, deleted `third_party/openssl/overlay/`, exported `patches/**` from `third_party/openssl/BUILD.bazel`, and updated `third_party/openssl/README.md`; no `openssl_archive` symbol or OpenSSL special case remains.
+- Fix or disposition: Superseded by D-01-10. Added `third_party/openssl/patches/openssl_generated_config.patch` with all 51 generated files relative to the archive root, switched `@openssl` in `MODULE.bazel` to a plain `http_archive` with `build_file`, `patch_strip = 1`, `patches`, `sha256`, `strip_prefix`, and `url` (later superseded by the module extension in D-01-10), deleted `third_party/openssl/overlay/`, exported `patches/**` from `third_party/openssl/BUILD.bazel`, and updated `third_party/openssl/README.md`; no `openssl_archive` symbol or OpenSSL special case remains.
 - Regression test: `bazel test //third_party/openssl:all --jobs=1 --test_output=errors` passes; native, `--config=amd64`, and `--config=arm64` OpenSSL library builds pass; focused `//tools/deps-pins:all` and check-deps tests pass.
+
+### D-01-10 — OpenSSL archive bypassed the repository's module-extension pin convention
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: PR #45 review required OpenSSL to follow the libaws/workspace-tools module-extension pattern (`use_extension` with an `.archive` tag carrying `name` and `pin`, plus `use_repo`) with the archive pin in `third_party/openssl/pin.json`; the branch still wired `@openssl` as a direct `http_archive` in `MODULE.bazel`.
+- Root cause: The generated-config patch was applied through the built-in `http_archive` rule, leaving OpenSSL as the only third-party archive outside the per-package pin extension convention and duplicating pin fields in `MODULE.bazel`.
+- Fix or disposition: Closed. Added `third_party/openssl/openssl-module-extension.bzl` with the `openssl` module extension, the `archive` tag class, and a private repository rule that validates every `pin.json` field, downloads with sha256 and strip prefix, applies the committed generated-config patch through `ctx.patch` at strip level 1, and writes the fetched repository root BUILD from `BUILD.openssl`. Added `strip_prefix` to `pin.json`, replaced the `http_archive` block in `MODULE.bazel` with the extension call, exported the extension file, removed the stale MODULE ignore entry, scrubbed dependency version numbers from the README and this log, and updated `tools/deps-pins`. Supersedes D-01-08 and D-01-09.
+- Regression test: `bazel test //third_party/openssl:all //tools/deps-pins:all //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test --workspace_status_command=/bin/true --strategy=TestRunner=local --test_env=BUILD_WORKSPACE_DIRECTORY=$PWD --jobs=1 --test_output=errors` passes; native, `--config=amd64`, and `--config=arm64` OpenSSL library builds pass; `//third_party/openssl:all` runs the smoke test.

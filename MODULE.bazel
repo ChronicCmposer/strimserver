@@ -349,19 +349,13 @@ libav_archive(
     url = "https://github.com/FFmpeg/FFmpeg/archive/1a748fe2cd43e3ead22fafb1b5b7d77f153898a8.tar.gz",
 )
 
-# OpenSSL 3.5.10 (Apache-2.0). Static libcrypto/libssl for the mTLS control
-# listener and client bridge, built by third_party/openssl/BUILD.openssl.
-# OpenSSL normally generates headers and DER tables during configure; the
-# committed patch supplies them for both target arches.
-http_archive(
-    name = "openssl",
-    build_file = "//third_party/openssl:BUILD.openssl",
-    patch_strip = 1,
-    patches = ["//third_party/openssl:patches/openssl_generated_config.patch"],
-    sha256 = "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
-    strip_prefix = "openssl-3.5.10",
-    url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
-)
+# OpenSSL static libcrypto/libssl for the mTLS control listener and client
+# bridge. third_party/openssl/pin.json is the single source of truth for the
+# archive pin; the extension applies the committed generated-config patch and
+# BUILD.openssl.
+openssl = use_extension("//third_party/openssl:openssl-module-extension.bzl", "openssl")
+openssl.archive(name = "openssl", pin = "//third_party/openssl:pin.json")
+use_repo(openssl, "openssl")
 
 # Rust crates pinned by //third_party/rust:pins.json. Each call supplies only
 # the repository name; the repo rule looks up every pin datum in the manifest.

@@ -48,17 +48,17 @@ var thisThirdPartyArchiveLibs = []thisThirdPartyArchiveLib{
 	{name: "libsrt", header: "version.h"},
 	{name: "libfdk_aac"},
 	{name: "libav", rule: "libav_archive"},
-	{name: "openssl"},
 	{name: "nv-codec-headers", archive: "nv_codec_headers"},
 }
 
 // thisThirdPartyArchivePin mirrors the subset of third_party/<lib>/pin.json
 // that MODULE.bazel duplicates.
 type thisThirdPartyArchivePin struct {
-	Name     string `json:"name"`
-	Version  string `json:"version"`
-	Upstream string `json:"upstream"`
-	Sha256   string `json:"sha256"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Upstream    string `json:"upstream"`
+	Sha256      string `json:"sha256"`
+	StripPrefix string `json:"strip_prefix"`
 }
 
 // TestThirdPartyArchivePins is the offline drift guard between MODULE.bazel's
@@ -129,6 +129,64 @@ func TestThirdPartyArchivePins(t *testing.T) {
 				t.Errorf("http_archive(%q) files[%q] = %q, want %q", lib.name, lib.header, got, wantLabel)
 			}
 		})
+	}
+}
+
+func TestOpenSSLModuleExtension(t *testing.T) {
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatalf("resolve repository root: %v", err)
+	}
+
+	moduleData, err := os.ReadFile(filepath.Join(root, "MODULE.bazel"))
+	if err != nil {
+		t.Fatalf("read MODULE.bazel: %v", err)
+	}
+	module := string(moduleData)
+
+	pin, err := thisReadArchivePin(filepath.Join(root, "third_party", "openssl", "pin.json"))
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if pin.Name != "openssl" {
+		t.Errorf("third_party/openssl/pin.json name = %q, want openssl", pin.Name)
+	}
+	if !strings.HasPrefix(pin.Upstream, "https://") {
+		t.Errorf("third_party/openssl/pin.json upstream = %q, want https URL", pin.Upstream)
+	}
+	if !isLowerHex64(pin.Sha256) {
+		t.Errorf("third_party/openssl/pin.json sha256 = %q, want 64 lowercase hex digits", pin.Sha256)
+	}
+	if want := fmt.Sprintf("%s-%s", pin.Name, pin.Version); pin.StripPrefix != want {
+		t.Errorf("third_party/openssl/pin.json strip_prefix = %q, want %q", pin.StripPrefix, want)
+	}
+
+	for _, want := range []string{
+		`openssl = use_extension("//third_party/openssl:openssl-module-extension.bzl", "openssl")`,
+		`openssl.archive(name = "openssl", pin = "//third_party/openssl:pin.json")`,
+		`use_repo(openssl, "openssl")`,
+	} {
+		if !strings.Contains(module, want) {
+			t.Errorf("MODULE.bazel is missing OpenSSL extension wiring %q", want)
+		}
+	}
+	if _, err := thisFindRuleBlock(module, "http_archive", "openssl"); err == nil {
+		t.Errorf("MODULE.bazel still has an http_archive named openssl")
+	}
+	for _, value := range []string{pin.Version, pin.Upstream, pin.Sha256, pin.StripPrefix} {
+		if strings.Contains(module, value) {
+			t.Errorf("MODULE.bazel repeats OpenSSL pin value %q; it belongs in third_party/openssl/pin.json", value)
+		}
+	}
+
+	for _, rel := range []string{
+		"third_party/openssl/openssl-module-extension.bzl",
+		"third_party/openssl/BUILD.openssl",
+		"third_party/openssl/patches/openssl_generated_config.patch",
+	} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("missing OpenSSL file %s: %v", rel, err)
+		}
 	}
 }
 

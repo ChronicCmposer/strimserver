@@ -438,6 +438,21 @@
         }
       }
     },
+    "//third_party/openssl:openssl-module-extension.bzl%openssl": {
+      "general": {
+        "bzlTransitiveDigest": "U9uxDe+yLinFaimt44LYS+Cndl45GEAcpOy1J2beIy0=",
+        "usagesDigest": "li7ZwD9FQdpE2g4IcCu1bhzysTLA6qaNFYFh4xQWnXg=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "openssl": {
+            "repoRuleId": "@@//third_party/openssl:openssl-module-extension.bzl%_openssl_archive",
+            "attributes": {
+              "pin": "@@//third_party/openssl:pin.json"
+            }
+          }
+        }
+      }
+    },
     "//third_party/shell-userland:shell_userland.bzl%shell_userland": {
       "general": {
         "bzlTransitiveDigest": "RpKn1PRwOQstTloHCZFyfpBJzLofrkZ5DCh1IElHxM4=",

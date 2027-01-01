@@ -4,6 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "BUILD.openssl",
+    "openssl-module-extension.bzl",
     "pin.json",
 ])
 

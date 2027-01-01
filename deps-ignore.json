@@ -182,13 +182,7 @@
   {
     "id": "tool-binary/openssl",
     "file": "third_party/openssl/pin.json",
-    "reason": "Vendored OpenSSL source pinned by third_party/openssl/pin.json (openssl/openssl 3.5 LTS); no automated upstream resolver is wired for this project. Re-evaluate when an OpenSSL resolver is added.",
-    "until": "2027-06-30"
-  },
-  {
-    "id": "tool-binary/openssl",
-    "file": "MODULE.bazel",
-    "reason": "OpenSSL source archive fetched by MODULE.bazel's http_archive; the same pin is audited through third_party/openssl/pin.json, and no automated upstream resolver is wired. Re-evaluate when an OpenSSL resolver is added.",
+    "reason": "Vendored OpenSSL source pinned by third_party/openssl/pin.json (openssl/openssl); no automated upstream resolver is wired for this project. Re-evaluate when an OpenSSL resolver is added.",
     "until": "2027-06-30"
   },
   {
