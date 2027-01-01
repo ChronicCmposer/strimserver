@@ -1063,9 +1063,9 @@ Expected target characteristics:
 - Runtime: containerd with its root and state directories
   moved under `/mnt/nvme`. `/mnt/nvme` is instance-store scratch:
   containerd state, `video-files`, logs, the staged `nvidia-rpm`
-  closure, the bundle, and the SRT passphrase are lost on
-  stop/terminate; a new host generates a new passphrase and the
-  encoder must be reconfigured.
+  closure, the bundle, the SRT passphrase, and `/mnt/nvme/tls` are lost on
+  stop/terminate; a new host generates a new passphrase, re-fetches the
+  server TLS material from SSM, and the encoder must be reconfigured.
 - Network access:
   - inbound SSH from the operator machine;
   - inbound SRT ingest, default UDP port `9000`, from the
@@ -1073,6 +1073,8 @@ Expected target characteristics:
   - inbound controller HTTP/WebSocket, default TCP port
     `4000`, from the operator machine (used by `/control`,
     `/status`, and the Stream Deck `/subscribe` stream);
+  - inbound UDP latency probe, default UDP port `9001`, from
+    the operator machine only;
   - outbound access to wherever the bundle is hosted (a
     GitHub release over HTTPS, or S3) for artifact
     retrieval;
@@ -1083,6 +1085,10 @@ Expected target characteristics:
   instance IAM for retrieval. The machine used for
   `bazel run //:publish_strimserver` needs S3 write permission;
   `bazel build //:package` / `bazel run --config=release //:release` do not.
+  The instance role also reads SSM SecureStrings
+  `/strimserver/twitch-stream-key` and `/strimserver/tls/{server-cert,server-key,ca-cert}`
+  (scoped to those parameters only) and writes them into `/mnt/nvme/` with
+  private permissions before server start; no TLS keys are shipped in a bundle.
 
 Durable infrastructure — a security group and an IAM
 instance profile, with an optional self-contained
@@ -1255,7 +1261,9 @@ installs the unit to `/etc/systemd/system/strimserver.service`, runs
 defers the first start to the operator. The unit runs the imported
 `strimserver:latest` image through `ctr` in the `strimserver` namespace, with
 host networking and `CAP_SYS_NICE`, the CDI GPU device (`nvidia.com/gpu=0`),
-and bind-mounts `strimserver.env` and the read-only SRT passphrase. It has no
+and bind-mounts `strimserver.env`, the read-only SRT passphrase, and the
+read-only `/mnt/nvme/tls` directory at `/run/secrets/tls` (the
+`CONTROLLER_TLS_*_FILE` defaults). It has no
 `CAP_SYS_ADMIN`, no containerd socket, no `/tmp`, and no `/dev` mount; the
 single process owns the media pipeline and control plane.
 

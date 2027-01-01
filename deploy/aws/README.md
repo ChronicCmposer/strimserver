@@ -408,8 +408,20 @@ A fresh stamped deploy/release build requires the strict provenance contract:
 Each bundle carries the same generated `strimserver.service` systemd unit
 (expanded by Bazel from `deploy/aws/strimserver.service.template`). The unit
 runs the image `strimserver:latest` as container `strimserver`, with
-`--cap-add CAP_SYS_NICE`, the CDI GPU device, and read-only SRT passphrase and
-env-file bind mounts.
+`--cap-add CAP_SYS_NICE`, the CDI GPU device, and read-only SRT passphrase,
+TLS, and env-file bind mounts.
+
+`stackctl-setup.sh` fetches `/strimserver/tls/server-cert`,
+`/strimserver/tls/server-key`, and `/strimserver/tls/ca-cert` from SSM as
+decrypted SecureStrings before rendering the runtime env and handing off to
+`deploy.sh`. It stages them in `/mnt/nvme/tls/` as root-owned `0600` files
+(directory `0700`) and fails closed, without starting `deploy.sh`, when any
+parameter is missing, empty, or unreadable. The v2 unit bind-mounts
+`/mnt/nvme/tls` read-only at `/run/secrets/tls`, matching the
+`CONTROLLER_TLS_*_FILE` defaults in `core/strimserver.env.example`. No
+certificate or private key material is stored in the repository, image, or
+deployment bundle; publish the three parameters with `strimserver-deploy pki
+publish-server` (never by committing PEM files).
 
 ## 3. Infrastructure (CloudFormation)
 
@@ -452,6 +464,10 @@ inventoried operator surface:
   (the action has no resource-level support);
 * both DLAMI SSM parameters, so the check-deps AMI resolver can float the arm64
   AMI in any region where it exists;
+* project-scoped SSM TLS parameter access: the operator policy may read and
+  write `${ProjectName}/tls/*` (`pki publish-server`), while the instance role
+  can read (with decryption) only `${ProjectName}/twitch-stream-key` and
+  `${ProjectName}/tls/*`;
 * self access-key rotation, the Image Builder pipeline trigger + reads, the
   Image Builder component/recipe/infrastructure/distribution/pipeline lifecycle,
   and `iam:PassRole` on the operator-owned roles.
@@ -614,6 +630,15 @@ to the split with this one-time sequence:
 The row Defaults above are authoritative: `deploy-infra` never re-passes a live
 value you did not set, so changing a template Default and re-deploying takes
 effect for every parameter you have not overridden.
+
+Under the stackctl flow, ingress is controlled by `INGRESS_TCP` and
+`INGRESS_UDP` in `deploy/aws/.env`, expanded into the indexed
+`IngressTcpPort<N>`/`IngressTcpCidr<N>` and
+`IngressUdpPort<N>`/`IngressUdpCidr<N>` template parameters.
+`deploy/aws/.env.example` opens
+`INGRESS_UDP=9000:<operator-cidr>,9001:<operator-cidr>` for SRT ingest and the
+UDP latency probe (`UDP_PROBE_PORT=9001` in `strimserver.env`). Keep both rules
+restricted to `OPERATOR_CIDR`; do not widen the probe to `0.0.0.0/0`.
 
 Every strimserver tool that talks to AWS — including `deploy-infra` — selects
 this account through the `[strimserver]` profile by pinning
@@ -1043,6 +1068,7 @@ bazel test //core/v2:all --platforms=//tools/bazel:linux_arm64
 | Host GPU | driver, temps, strimserver attach | `nvidia-smi`; `sudo systemctl status nvidia-persistenced` |
 | Containerd | container / task in the namespace | `sudo ctr -n strimserver containers list`; `sudo ctr -n strimserver tasks list` |
 | NVMe scratch | mount source, free space | `findmnt -n -o SOURCE,FSTYPE /mnt/nvme`; `df -h /mnt/nvme` |
+| TLS material | `/mnt/nvme/tls` root:root `0700`, files `0600`; mounted read-only at `/run/secrets/tls` | `sudo stat -c '%a %U:%G' /mnt/nvme/tls /mnt/nvme/tls/*`; `sudo systemctl show strimserver -p ExecStart` |
 | Driver stage | leaf/parent readable and traversable | `sudo namei -l /mnt/nvme/nvidia-rpm`; `sudo stat -c '%a %U:%G' /mnt/nvme/nvidia-rpm` |
 | Driver version | staged validator contract (`%{VERSION}` = `620.70.06`; `kmod-nvidia-open*` covered; `nvidia-driver-selinux` exempt) | `rpm -q nvidia-open`; `rpm -qa 'kmod-nvidia-open*' 'nvidia-driver-selinux'` |
 

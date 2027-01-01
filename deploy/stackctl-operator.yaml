@@ -75,7 +75,9 @@ Resources:
                 Action:
                   - ssm:GetParameter
                   - ssm:GetParameters
-                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/*
+                Resource:
+                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/twitch-stream-key
+                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/tls/*
         - PolicyName: InstanceSelfTerminate
           PolicyDocument:
             Version: "2012-10-17"
@@ -236,7 +238,13 @@ Resources:
             Action:
               - ssm:GetParameter
               - ssm:GetParameters
-            Resource: !Sub arn:aws:ssm:*:${AWS::AccountId}:parameter/${ProjectName}/*
+            Resource: !Sub arn:aws:ssm:*:${AWS::AccountId}:parameter/${ProjectName}/ddns/password
+          - Sid: TlsSecretManage
+            Effect: Allow
+            Action:
+              - ssm:GetParameter
+              - ssm:PutParameter
+            Resource: !Sub arn:aws:ssm:*:${AWS::AccountId}:parameter/${ProjectName}/tls/*
           # Read-only access to the public AWS DLAMI SSM parameters the
           # check-deps freshness resolver queries. Like public AMIs, the
           # /aws/service/deeplearning/ami/* parameters live in the
