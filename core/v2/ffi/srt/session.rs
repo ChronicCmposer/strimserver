@@ -14,9 +14,9 @@ use crate::media::ingest_srt::{
 use super::{
     srt_accept, srt_bind, srt_close, srt_create_socket, srt_epoll_add_usock, srt_epoll_create,
     srt_epoll_release, srt_epoll_wait, srt_getlasterror, srt_getsockflag, srt_getlasterror_str,
-    srt_listen, srt_recvmsg2, srt_setsockflag, srt_startup, sockaddr_in, SRT_ECONNLOST,
-    SRT_EASYNCRCV, SRT_EPOLL_IN, SRT_ESCLOSED, SRT_ETIMEOUT, SRT_INVALID_SOCK, SRTSOCKET,
-    SRTO_STREAMID,
+    srt_listen, srt_msgctrl_init, srt_recvmsg2, srt_setsockflag, srt_startup, sockaddr_in,
+    SRT_ECONNLOST, SRT_EASYNCRCV, SRT_EPOLL_IN, SRT_ESCLOSED, SRT_ETIMEOUT, SRT_INVALID_SOCK,
+    SRTSOCKET, SRTO_STREAMID, SRT_MSGCTRL, SrtRecvTiming,
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -79,6 +79,7 @@ pub enum SrtRead {
 pub struct SrtSession {
     socket: SRTSOCKET,
     epoll: c_int,
+    last_recv: Option<SrtRecvTiming>,
     _not_sync: PhantomData<Cell<()>>,
 }
 
@@ -101,8 +102,13 @@ impl SrtSession {
         Ok(Self {
             socket,
             epoll,
+            last_recv: None,
             _not_sync: PhantomData,
         })
+    }
+
+    pub fn last_recv_timing(&self) -> Option<SrtRecvTiming> {
+        self.last_recv
     }
 
     pub fn stats(&self) -> Option<super::SrtStats> {
@@ -112,7 +118,18 @@ impl SrtSession {
     }
 
     pub fn recv(&mut self, buf: &mut [u8], cancelled: &AtomicBool) -> SrtRead {
-        let deadline = Instant::now() + Duration::from_millis(RECV_TIMEOUT_MS as u64);
+        let timeout = Duration::from_millis(RECV_TIMEOUT_MS as u64);
+        self.recv_with_timeout(buf, cancelled, timeout)
+    }
+
+    pub fn recv_with_timeout(
+        &mut self,
+        buf: &mut [u8],
+        cancelled: &AtomicBool,
+        timeout: Duration,
+    ) -> SrtRead {
+        self.last_recv = None;
+        let deadline = Instant::now() + timeout;
         loop {
             if cancelled.load(Ordering::Acquire) {
                 return SrtRead::Cancelled;
@@ -153,15 +170,26 @@ impl SrtSession {
                 continue;
             }
 
+            let mut mctrl = SRT_MSGCTRL::default();
+            unsafe { srt_msgctrl_init(&mut mctrl) };
+            let recv_start_ns = crate::ffi::av::monotonic_ns();
             let received = unsafe {
                 srt_recvmsg2(
                     self.socket,
                     buf.as_mut_ptr().cast(),
                     buf.len().min(i32::MAX as usize) as c_int,
-                    core::ptr::null_mut(),
+                    &mut mctrl,
                 )
             };
+            let recv_end_ns = crate::ffi::av::monotonic_ns();
             if received >= 0 {
+                self.last_recv = Some(SrtRecvTiming::single(
+                    recv_start_ns,
+                    recv_end_ns,
+                    mctrl.srctime,
+                    mctrl.pktseq,
+                    mctrl.msgno,
+                ));
                 return SrtRead::Bytes(received as usize);
             }
             let err = unsafe { srt_getlasterror(core::ptr::null_mut()) };

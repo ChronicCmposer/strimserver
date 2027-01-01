@@ -296,6 +296,21 @@ impl Packet {
         unsafe { (*self.0.as_ptr()).time_base }
     }
 
+    pub fn payload(&self) -> &[u8] {
+        unsafe {
+            let raw = self.0.as_ptr();
+            if raw.is_null() {
+                return &[];
+            }
+            let data = (*raw).data;
+            let size = (*raw).size;
+            if data.is_null() || size <= 0 {
+                return &[];
+            }
+            core::slice::from_raw_parts(data, size as usize)
+        }
+    }
+
     pub fn set_dts(&mut self, dts: i64) {
         unsafe { (*self.0.as_ptr()).dts = dts };
     }

@@ -775,3 +775,83 @@ fn env_example_lists_tls_and_latency_probe_configuration() {
     assert!(example.contains("LATENCY_FORMULA_MIN_MS=\"60\""));
     assert!(example.contains("LATENCY_FORMULA_MAX_MS=\"1000\""));
 }
+
+#[test]
+fn telemetry_clock_anchoring_and_obs_sei_uuid_defaults_are_configured() {
+    let config = Config::from_map(&base_with(&[])).expect("valid config parses");
+    config.validate().expect("valid config validates");
+    assert_eq!(config.telemetry_clock_anchor_seconds, 10);
+    assert_eq!(config.telemetry_clock_step_warn_ms, 500);
+    assert_eq!(
+        config.obs_sei_uuid,
+        strimserver_v2::config::DEFAULT_OBS_SEI_UUID
+    );
+    assert_eq!(
+        strimserver_v2::media::sei::parse_uuid(&config.obs_sei_uuid),
+        Some(strimserver_v2::media::sei::DEFAULT_OBS_SEI_UUID)
+    );
+    let example = env_example();
+    assert!(example.contains("TELEMETRY_CLOCK_ANCHOR_SECONDS=\"10\""));
+    assert!(example.contains("TELEMETRY_CLOCK_STEP_WARN_MS=\"500\""));
+    assert!(example.contains(&format!(
+        "OBS_SEI_UUID=\"{}\"",
+        strimserver_v2::config::DEFAULT_OBS_SEI_UUID
+    )));
+
+    let custom = Config::from_map(&base_with(&[
+        ("TELEMETRY_CLOCK_ANCHOR_SECONDS", "30"),
+        ("TELEMETRY_CLOCK_STEP_WARN_MS", "1500"),
+        (
+            "OBS_SEI_UUID",
+            "00112233445566778899aabbccddeeff",
+        ),
+    ]))
+    .expect("custom values parse");
+    custom.validate().expect("custom values validate");
+    assert_eq!(custom.telemetry_clock_anchor_seconds, 30);
+    assert_eq!(custom.telemetry_clock_step_warn_ms, 1500);
+    assert_eq!(
+        strimserver_v2::media::sei::parse_uuid(&custom.obs_sei_uuid),
+        Some([
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ])
+    );
+}
+
+#[test]
+fn telemetry_clock_anchor_validation_rejects_boundary_violations() {
+    for (key, value) in [
+        ("TELEMETRY_CLOCK_ANCHOR_SECONDS", "0"),
+        ("TELEMETRY_CLOCK_ANCHOR_SECONDS", "3601"),
+        ("TELEMETRY_CLOCK_STEP_WARN_MS", "0"),
+        ("TELEMETRY_CLOCK_STEP_WARN_MS", "600001"),
+        ("OBS_SEI_UUID", "not-a-uuid"),
+        ("OBS_SEI_UUID", "73747269-6d73-6572-7665-72000000000"),
+    ] {
+        let config = Config::from_map(&base_with(&[(key, value)]))
+            .expect("value parses before validation");
+        let errors = config.validate().expect_err("out-of-range value is rejected");
+        assert!(
+            errors
+                .errors()
+                .iter()
+                .any(|error| error.variable.as_deref() == Some(key)),
+            "missing validation error for {key}={value}: {errors}"
+        );
+    }
+    for (key, value) in [
+        ("TELEMETRY_CLOCK_ANCHOR_SECONDS", "ten"),
+        ("TELEMETRY_CLOCK_STEP_WARN_MS", "-5"),
+    ] {
+        let errors = Config::from_map(&base_with(&[(key, value)]))
+            .expect_err("malformed numeric value is rejected");
+        assert!(
+            errors
+                .errors()
+                .iter()
+                .any(|error| error.variable.as_deref() == Some(key)),
+            "missing parse error for {key}={value}: {errors}"
+        );
+    }
+}

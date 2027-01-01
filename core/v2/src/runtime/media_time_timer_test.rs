@@ -502,3 +502,57 @@ fn audio_segment_flush_emits_pending_audio_traces() {
         .iter()
         .all(|trace| trace.stages[STAGE_RTMP].present == 0));
 }
+
+#[test]
+fn trace_base_attaches_srt_transport_and_obs_sei_fields() {
+    let packet = Packet::new_with_payload(16, 10, 9, true).expect("packet alloc");
+    let transport = strimserver_v2::ffi::srt::SrtRecvTiming {
+        first_srctime: 100,
+        last_srctime: 200,
+        first_pktseq: 3,
+        last_pktseq: 4,
+        first_msgno: 5,
+        last_msgno: 6,
+        recv_msgs: 2,
+        recv_start_ns: 7,
+        recv_end_ns: 8,
+    };
+    let timing = PacketTiming {
+        srt_enter_ns: 1,
+        srt_exit_ns: 2,
+        srt_wait_ns: 3,
+        srt_bytes: 4,
+        srt_recv: transport,
+        read_enter_ns: 5,
+        read_exit_ns: 6,
+    };
+    let obs = ObsSei {
+        session_id: 11,
+        frame_id: 22,
+        timeline_ns: 33,
+        unix_ns: 44,
+    };
+    let trace = trace_base(
+        timing,
+        MEDIA_VIDEO,
+        SOURCE_LIVE,
+        7,
+        &packet,
+        Some(obs),
+    );
+    assert_eq!(trace.stages[STAGE_SRT].transport, transport);
+    assert_eq!(trace.stages[STAGE_SRT].bytes, 4);
+    let fields = trace.obs.expect("obs fields attached");
+    assert_eq!(fields.session_id, 11);
+    assert_eq!(fields.frame_id, 22);
+    assert_eq!(fields.timeline_ns, 33);
+    assert_eq!(fields.unix_ns, 44);
+    let unix_ns = trace.unix_ns.expect("trace unix anchor present");
+    let expected = (i128::from(44u64) - i128::from(unix_ns))
+        .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+    assert_eq!(fields.clock_offset_ns, expected);
+
+    let without_obs = trace_base(timing, MEDIA_VIDEO, SOURCE_LIVE, 7, &packet, None);
+    assert!(without_obs.obs.is_none());
+    assert_eq!(without_obs.stages[STAGE_SRT].transport, transport);
+}

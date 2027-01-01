@@ -38,6 +38,7 @@ use strimserver_v2::media::mux_rtmp::{
     IngestUrl, MuxConfig, RtmpSession, WriteDeadline,
 };
 use strimserver_v2::media::pacing::PaceResult;
+use strimserver_v2::media::sei::ObsSei;
 use strimserver_v2::media::output_timeline::{AudioPacketClock, OutputTimeline, OUTPUT_TIME_BASE};
 use strimserver_v2::media::silence::{
     AudioPresence, SilenceGenerator, AAC_FRAME_SAMPLES, MAX_SILENCE_FRAMES_PER_OBSERVATION,

@@ -7,7 +7,7 @@ use crate::ffi::av::{
     av_free, av_malloc, avio_alloc_context, avio_context_free, AVIOContext, AVERROR_EINVAL,
     AVERROR_EIO, AVERROR_ENOMEM,
 };
-use crate::ffi::srt::{SrtRead, SrtSession, SrtStats};
+use crate::ffi::srt::{SrtRead, SrtRecvTiming, SrtSession, SrtStats};
 use crate::media::av::AvError;
 use crate::media::source::RawTiming;
 
@@ -20,6 +20,7 @@ pub struct SrtAvio {
     bytes: AtomicU64,
     enter_ns: AtomicU64,
     exit_ns: AtomicU64,
+    recv_timing: SrtRecvTiming,
 }
 
 impl SrtAvio {
@@ -31,6 +32,7 @@ impl SrtAvio {
             bytes: AtomicU64::new(0),
             enter_ns: AtomicU64::new(0),
             exit_ns: AtomicU64::new(0),
+            recv_timing: SrtRecvTiming::default(),
         }
     }
 
@@ -58,11 +60,12 @@ impl SrtAvio {
         Ok(RawAvio { avio, opaque })
     }
 
-    fn reset_timing(&self) {
+    fn reset_timing(&mut self) {
         self.wait_ns.store(0, Ordering::Relaxed);
         self.bytes.store(0, Ordering::Relaxed);
         self.enter_ns.store(0, Ordering::Relaxed);
         self.exit_ns.store(0, Ordering::Relaxed);
+        self.recv_timing = SrtRecvTiming::default();
     }
 
     fn snapshot(&self, read_enter_ns: u64, read_exit_ns: u64) -> RawTiming {
@@ -71,6 +74,7 @@ impl SrtAvio {
             srt_exit_ns: self.exit_ns.load(Ordering::Relaxed),
             srt_wait_ns: self.wait_ns.load(Ordering::Relaxed),
             srt_bytes: self.bytes.load(Ordering::Relaxed),
+            srt_recv: self.recv_timing,
             read_enter_ns,
             read_exit_ns,
         }
@@ -91,7 +95,7 @@ impl RawAvio {
         self.avio.as_ptr()
     }
 
-    pub(crate) fn reset_timing(&self) {
+    pub(crate) fn reset_timing(&mut self) {
         self.opaque.reset_timing();
     }
 
@@ -136,6 +140,9 @@ unsafe extern "C" fn srt_read_packet(opaque: *mut c_void, buf: *mut u8, size: c_
     io.exit_ns.store(exit, Ordering::Relaxed);
     match read {
         SrtRead::Bytes(n) => {
+            if let Some(recv) = io.session.last_recv_timing() {
+                io.recv_timing.merge(recv);
+            }
             io.bytes.fetch_add(n.max(0) as u64, Ordering::Relaxed);
             n as c_int
         }

@@ -177,6 +177,7 @@ fn real_stream_startup_resources(video_encoder: Encoder) -> MediaTaskResources {
             pending_encode: BTreeMap::new(),
             pending_audio_encode: BTreeMap::new(),
             gpu_timing_queue: GpuTimingQueue::new(),
+            obs_sei_uuid: strimserver_v2::media::sei::DEFAULT_OBS_SEI_UUID,
         },
         offline: Some(offline),
     }
@@ -332,6 +333,7 @@ fn software_startup_resources(video_encoder: Encoder) -> MediaTaskResources {
             pending_encode: BTreeMap::new(),
             pending_audio_encode: BTreeMap::new(),
             gpu_timing_queue: GpuTimingQueue::new(),
+            obs_sei_uuid: strimserver_v2::media::sei::DEFAULT_OBS_SEI_UUID,
         },
         offline: Some(offline),
     }

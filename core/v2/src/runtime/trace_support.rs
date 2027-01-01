@@ -192,6 +192,7 @@ pub(super) fn trace_base(
     source: u8,
     generation: u64,
     packet: &Packet,
+    obs: Option<ObsSei>,
 ) -> FrameTrace {
     let mut trace = FrameTrace::new(media, source, generation);
     trace.pts_us = packet.pts();
@@ -202,9 +203,26 @@ pub(super) fn trace_base(
         srt.mark(timing.srt_enter_ns, timing.srt_exit_ns);
         srt.bytes = timing.srt_bytes;
         srt.wait_ns = timing.srt_wait_ns;
+        srt.transport = timing.srt_recv;
         let demux = trace.stage_mut(STAGE_DEMUX);
         demux.mark(timing.read_enter_ns, timing.read_exit_ns);
         demux.bytes = packet.size() as u64;
+    }
+    if let Some(obs) = obs {
+        let clock_offset_ns = match trace.unix_ns {
+            Some(unix_ns) => {
+                let delta = i128::from(obs.unix_ns) - i128::from(unix_ns);
+                delta.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+            }
+            None => 0,
+        };
+        trace.obs = Some(trace::ObsSeiFields {
+            session_id: obs.session_id,
+            frame_id: obs.frame_id,
+            timeline_ns: obs.timeline_ns,
+            unix_ns: obs.unix_ns,
+            clock_offset_ns,
+        });
     }
     trace
 }

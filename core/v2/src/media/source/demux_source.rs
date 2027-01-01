@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ffi::av::AVRational;
+use crate::ffi::srt::SrtRecvTiming;
 use crate::media::av::Packet;
 use crate::media::demux::{
     DemuxError, DemuxedPacket, PacketKind, PacketTiming, StreamDescriptor,
@@ -24,6 +25,7 @@ pub struct RawTiming {
     pub srt_exit_ns: u64,
     pub srt_wait_ns: u64,
     pub srt_bytes: u64,
+    pub srt_recv: SrtRecvTiming,
     pub read_enter_ns: u64,
     pub read_exit_ns: u64,
 }
@@ -35,6 +37,7 @@ impl From<RawTiming> for PacketTiming {
             srt_exit_ns: raw.srt_exit_ns,
             srt_wait_ns: raw.srt_wait_ns,
             srt_bytes: raw.srt_bytes,
+            srt_recv: raw.srt_recv,
             read_enter_ns: raw.read_enter_ns,
             read_exit_ns: raw.read_exit_ns,
         }
