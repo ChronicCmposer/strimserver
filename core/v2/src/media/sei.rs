@@ -102,7 +102,27 @@ fn parse_nal(nal: &[u8], expected_uuid: &[u8; 16]) -> Option<ObsSei> {
     if nal_type != HEVC_NAL_TYPE_PREFIX_SEI && nal_type != HEVC_NAL_TYPE_SUFFIX_SEI {
         return None;
     }
-    parse_sei_messages(&nal[2..], expected_uuid)
+    let rbsp = unescape_rbsp(&nal[2..]);
+    parse_sei_messages(&rbsp, expected_uuid)
+}
+
+fn unescape_rbsp(bytes: &[u8]) -> Vec<u8> {
+    let mut rbsp = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if index + 2 < bytes.len()
+            && bytes[index] == 0
+            && bytes[index + 1] == 0
+            && bytes[index + 2] == 3
+        {
+            rbsp.extend_from_slice(&bytes[index..index + 2]);
+            index += 3;
+        } else {
+            rbsp.push(bytes[index]);
+            index += 1;
+        }
+    }
+    rbsp
 }
 
 fn parse_sei_messages(mut body: &[u8], expected_uuid: &[u8; 16]) -> Option<ObsSei> {

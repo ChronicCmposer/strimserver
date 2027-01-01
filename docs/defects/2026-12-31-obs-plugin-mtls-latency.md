@@ -834,3 +834,71 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: Phase 11's parser and its tests assume unescaped RBSP bytes and do not test the default UUID through the HEVC NAL path; Phase 14's writer correctly applies HEVC RBSP byte stuffing. The two layers need an agreement on whether the parser de-escapes RBSP or the writer path is supplied unescaped payload.
 - Fix or disposition: Open cross-phase finding, deferred to Phase 15/16 SEI injection integration. Phase 14 keeps the standard RBSP escaping in the HEVC NAL writer and preserves the raw 50-byte payload writer for layout/unit tests; Phase 11 was not modified because it is out of this phase's scope.
 - Regression test: `sei_test` verifies the 50-byte little-endian layout, configurable UUID, prefix/suffix NAL framing, Annex-B start code, payload-type/size/trailing bits, and prevention-byte insertion for the default UUID; all passed in the 40-test host run.
+
+## Phase 15
+
+### D-15-01 — HEVC SEI RBSP emulation-prevention mismatch resolved across the plugin writer and Phase 11 parser
+
+- Severity: Major
+- Category: Compatibility
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: Phase 14 left D-14-04 open because `tools/obs-plugin/src/sei.rs::HevcSeiWriter` escapes the default UUID payload with standard HEVC RBSP emulation-prevention bytes, while `core/v2/src/media/sei.rs::parse_obs_sei_from_hevc_payload` passed raw NAL bytes directly to `parse_sei_messages`. With Phase 15 SEI injection active per video frame, the server parser could not read the default-UUID prefix SEI.
+- Root cause: The writer correctly performs RBSP byte stuffing; the existing parser assumed the NAL payload was already unescaped RBSP.
+- Fix or disposition: Closed. `core/v2/src/media/sei.rs` now removes `00 00 03` prevention bytes before parsing SEI messages. Added parser regression coverage for the default UUID through an escaped prefix SEI NAL, while the plugin writer tests retain prevention-byte insertion and prefix/suffix framing coverage. D-14-04 is resolved by this change.
+- Regression test: `rustc --test core/v2/src/media/sei.rs` -> `8 passed; 0 failed`; `bazel test //tools/obs-plugin:obs_components_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `1 test passes` (56 tests including `sei_test` and `runtime_test`).
+
+### D-15-02 — macOS arm64 plugin link required PIC staticlib selection and macOS-specific libsrt defines
+
+- Severity: Minor
+- Category: Compatibility
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: The Phase 15 runtime path links `strimserver_obs_static` and `@libsrt//:srt` into the macOS bundle. `rules/darwin.bzl` originally consumed only `library.static_library` and ignored `pic_static_library`; the Rust staticlib on this toolchain supplies the PIC archive. `third_party/libsrt/BUILD.srt` also defined Linux-only `LINUX=1`, `SRT_ENABLE_BINDTODEVICE`, and `HAVE_PTHREAD_CONDATTR_SETCLOCK` for all targets, which do not apply to the PureDarwin arm64 build.
+- Root cause: The Phase 13/14 cross-build foundation had not linked a Rust static library plus libsrt into the macOS bundle; the new Phase 15 dependency exposed those generic assumptions.
+- Fix or disposition: Closed. `rules/darwin.bzl` selects `pic_static_library` when present, falling back to `static_library`, for both normal archives and `force_load`. `third_party/libsrt/BUILD.srt` now selects a macOS define set that keeps `USE_OPENSSL_EVP=1`, `CRYSPR2`, `SRT_ENABLE_ENCRYPTION`, and the POSIX platform defines while omitting `LINUX=1`, `SRT_ENABLE_BINDTODEVICE`, and `HAVE_PTHREAD_CONDATTR_SETCLOCK`; Linux defines remain unchanged.
+- Regression test: `bazel build //tools/obs-plugin:strimserver_output_plugin //tools/obs-plugin:strimserver_output_plugin_repro --config=macos_arm64 --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; both arm64 Mach-O bundles built. `file` and the Mach-O bundle test verified arm64 `MH_BUNDLE`, plugin symbols, ad-hoc code signature, only `/usr/lib/libSystem.B.dylib` in `LC_LOAD_DYLIB`, no FFmpeg symbols, and byte-identical independent link outputs.
+
+### D-15-03 — Bazel host test execution and macOS Rust compilation require the glibc 2.36 host platform workaround; Go plugin test cannot execute on Linux
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: `bazel test //tools/obs-plugin:obs_components_test --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` failed before tests with `process_wrapper: /lib/aarch64-linux-gnu/libc.so.6: version 'GLIBC_2.39' not found` (D-13-04/D-14-01). The macos Rust staticlib build likewise failed on the host `process_wrapper` without the workaround. Adding `--host_platform=//tools/bazel:linux_arm64_glibc236` made both pass: the 56-test host suite passed and the arm64 plugin rebuilt with the Rust staticlib. The `go_test` target `obs_plugin_test` cannot execute on Linux for a macOS target bundle (`No matching toolchain found for @bazel_tools//tools/test:default_test_toolchain_type`), so its pure-Go Mach-O checks were run directly with the Bazel Go toolchain on the built bundles and passed.
+- Root cause: The host image has glibc 2.36 while the default rules_rs host `process_wrapper` is linked against glibc 2.39; macOS bundle `go_test` data requires a macOS execution platform.
+- Fix or disposition: Closed with environment workaround. Added `//tools/bazel:linux_arm64_glibc236` as the documented host platform. Verification commands use `--host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true`; the direct Go test command is recorded in the verification log. No product code hides or changes the toolchain issue.
+- Regression test: `bazel test //tools/obs-plugin:obs_components_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `1 test passes`; `GO111MODULE=off GOFLAGS= go test macho_test.go reproducibility_test.go -args ../../bazel-bin/tools/obs-plugin/strimserver-output.plugin ../../bazel-bin/tools/obs-plugin/strimserver-output-repro.plugin` -> `ok`.
+
+### D-15-04 — Mach-O FFmpeg symbol guard falsely matched OpenSSL `coeff_` symbols
+
+- Severity: Minor
+- Category: Test reliability
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: After Phase 15 linked libsrt/OpenSSL into the arm64 plugin, `go test macho_test.go reproducibility_test.go` failed with `plugin contains forbidden FFmpeg symbol _coeff_from_three_bytes` and `_coeff_from_nibble_2`. Both symbols come from OpenSSL's ML-DSA code (`crypto/ml_dsa/ml_dsa_sample.c`); the test's `"ff_"` substring guard also matched the `coff_` in `coeff_`.
+- Root cause: The Phase 14 forbidden-symbol check used substring matching for `"ff_"` instead of matching FFmpeg symbol prefixes.
+- Fix or disposition: Closed. `tools/obs-plugin/macho_test.go` now checks forbidden symbol prefixes (`_avcodec`, `_avformat`, `_avutil`, `_swscale`, `_swresample`, `_libav`, `_ff_`) with `strings.HasPrefix`, which still rejects linked libav/FFmpeg symbols without matching legitimate OpenSSL symbols.
+- Regression test: `GO111MODULE=off GOFLAGS= go test macho_test.go reproducibility_test.go -args ../../bazel-bin/tools/obs-plugin/strimserver-output.plugin ../../bazel-bin/tools/obs-plugin/strimserver-output-repro.plugin` -> `ok`.
+
+### D-15-05 — Final OBS runtime pipeline validation remains the manual Mac smoke test
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: The Linux host has no OBS Studio process, VideoToolbox/AudioToolbox runtime frameworks, or live SRT peer, so Phase 15 verified lifecycle, queue bounds, drop accounting, forced IDR, timestamps, SEI injection, MPEG-TS muxing, SRT configuration, and error surfacing through deterministic host tests (56 tests) plus arm64 cross-build and Mach-O checks. Actual OBS raw-video/raw-audio callbacks, VideoToolbox HEVC Main10 encoding, AudioToolbox AAC-LC output, and libsrt publishing cannot be executed on this host.
+- Root cause: Platform-only runtime dependencies are available only on macOS; the plan explicitly identifies final pipeline runtime validation as the manual Mac smoke test.
+- Fix or disposition: Deferred to the manual Mac smoke test (Phase 22 acceptance). No product code claims runtime Mac validation was executed here.
+- Regression test: Host deterministic tests and arm64 bundle checks above passed; manual Mac smoke test remains to be recorded in the final phase.
+
+### D-15-06 — VideoToolbox runtime contract emits one encoded access unit per input; bframes > 0 is property-only configuration
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: `tools/obs-plugin/src/apple.rs::VtVideoEncoder` sets `AllowFrameReordering` when `video.bframes > 0` and sets `MaxFrameDelayCount`, but calls `VTCompressionSessionCompleteFrames` after each input and requires exactly one sample buffer in the callback (`VideoToolbox produced N frames for one input frame` otherwise). The Phase 15 runtime pipeline contract and SEI injection process one `EncodedVideo` per input video frame; the live-OBS default `video.bframes` is 0.
+- Root cause: The Phase 14 pure component trait returns one `EncodedVideo` per input and the runtime pipeline is built around one access unit per input; true B-frame reordering requires delaying output and mapping SEI/frame IDs to reordered output access units.
+- Fix or disposition: Accepted as a documented configuration limit for this phase. `video.bframes` remains configurable and wired to the VideoToolbox reordering property; the default live-OBS setting of 0 is verified by tests. Any nonzero B-frame configuration should be treated as unsupported until the trait/runtime scheduling contract changes.
+- Regression test: `runtime_test::video_and_audio_errors_fault_the_pipeline_and_close_the_publisher`, `runtime_test::b_frame_timestamps_are_muxed_in_decode_order_and_invalid_order_faults`, and `config_test::defaults_mirror_live_obs_settings` passed in the 56-test host run.

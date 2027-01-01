@@ -1,0 +1,1466 @@
+use std::collections::VecDeque;
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::ptr;
+use std::sync::OnceLock;
+
+use crate::config::{AudioConfig, ColorRange, PixelFormat, SrtConfig, StreamerConfig, VideoConfig};
+use crate::credentials::{CredentialError, CredentialResponse, SrtDescriptor};
+use crate::engine::RuntimePlatform;
+use crate::runtime::{
+    AudioEncoder, AudioFrame, CredentialProvider, EncodedAudio, EncodedVideo, Publisher,
+    RuntimePipeline, VideoEncoder, VideoFrame,
+};
+
+type OSStatus = i32;
+type CFTypeRef = *const c_void;
+type CFAllocatorRef = *const c_void;
+type CFStringRef = *const c_void;
+type CFNumberRef = *const c_void;
+type CFDictionaryRef = *const c_void;
+type CFArrayRef = *const c_void;
+type VTCompressionSessionRef = *mut c_void;
+type CVPixelBufferRef = *mut c_void;
+type CMSampleBufferRef = *mut c_void;
+type CMBlockBufferRef = *mut c_void;
+type CMFormatDescriptionRef = *const c_void;
+type AudioConverterRef = *mut c_void;
+type SRTSOCKET = i32;
+
+const K_CF_NUMBER_SINT64_TYPE: c_int = 4;
+const K_CF_NUMBER_FLOAT64_TYPE: c_int = 6;
+const PIXEL_FORMAT_P010_VIDEO_RANGE: u32 = 0x7834_3230;
+const PIXEL_FORMAT_P010_FULL_RANGE: u32 = 0x7866_3230;
+const PIXEL_FORMAT_NV12_VIDEO_RANGE: u32 = 0x3432_3076;
+const PIXEL_FORMAT_NV12_FULL_RANGE: u32 = 0x3432_3066;
+const HEVC_CODEC_TYPE: u32 = 0x6876_6331;
+const VT_ENCODE_INFO_FRAME_DROPPED: u32 = 1 << 1;
+const AUDIO_FORMAT_LINEAR_PCM: u32 = 0x6c70_636d;
+const AUDIO_FORMAT_MPEG4_AAC: u32 = 0x6161_6320;
+const AUDIO_FORMAT_FLAG_IS_FLOAT: u32 = 1 << 0;
+const AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
+const AUDIO_FORMAT_FLAG_NATIVE_FLOAT_PACKED: u32 =
+    AUDIO_FORMAT_FLAG_IS_FLOAT | AUDIO_FORMAT_FLAG_IS_PACKED;
+const AUDIO_FORMAT_PROPERTY_FORMAT_INFO: u32 = 0x666d_7469;
+const AUDIO_CODEC_PROPERTY_BIT_RATE_CONTROL_MODE: u32 = 0x6163_6266;
+const AUDIO_CONVERTER_ENCODE_BIT_RATE: u32 = 0x6272_6174;
+const AUDIO_CONVERTER_CURRENT_OUTPUT_STREAM_DESCRIPTION: u32 = 0x6163_6f64;
+const AUDIO_CONVERTER_CODEC_QUALITY: u32 = 0x6364_7175;
+const AUDIO_CONVERTER_QUALITY_MAX: u32 = 0x7f;
+const AUDIO_CONVERTER_NO_ERROR: OSStatus = 0;
+const AUDIO_CONVERTER_NOT_ENOUGH_DATA: OSStatus = 1;
+const SRT_OPT_TRANSTYPE: c_int = 50;
+const SRT_TRANSTYPE_LIVE: c_int = 0;
+const SRT_OPT_LATENCY: c_int = 23;
+const SRT_OPT_PEER_LATENCY: c_int = 44;
+const SRT_OPT_PAYLOAD_SIZE: c_int = 49;
+const SRT_OPT_STREAM_ID: c_int = 46;
+const SRT_OPT_PASSPHRASE: c_int = 26;
+const SRT_OPT_PBKEYLEN: c_int = 27;
+const SRT_OPT_MAXBW: c_int = 16;
+const SRT_OPT_INPUTBW: c_int = 24;
+const SRT_OPT_OHEADBW: c_int = 25;
+const SRT_OPT_TLPKTDROP: c_int = 31;
+const SRT_OPT_CONNECT_TIMEOUT: c_int = 36;
+const SRT_OPT_SEND_TIMEOUT: c_int = 13;
+const SRT_TS_PACKET_SIZE: usize = 188;
+
+#[repr(C)]
+struct CMTime {
+    value: i64,
+    timescale: i32,
+    flags: u32,
+    epoch: i64,
+}
+
+#[repr(C)]
+struct AudioStreamBasicDescription {
+    sample_rate: f64,
+    format_id: u32,
+    format_flags: u32,
+    bytes_per_packet: u32,
+    frames_per_packet: u32,
+    bytes_per_frame: u32,
+    channels_per_frame: u32,
+    bits_per_channel: u32,
+    reserved: u32,
+}
+
+#[repr(C)]
+struct AudioBuffer {
+    number_channels: u32,
+    data_byte_size: u32,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct AudioBufferList {
+    number_buffers: u32,
+    buffers: [AudioBuffer; 1],
+}
+
+#[repr(C)]
+struct AudioStreamPacketDescription {
+    start_offset: i64,
+    variable_frames_in_packet: u32,
+    data_byte_size: u32,
+}
+
+#[repr(C)]
+struct SockaddrIn {
+    sin_len: u8,
+    sin_family: u8,
+    sin_port: [u8; 2],
+    sin_addr: [u8; 4],
+    sin_zero: [u8; 8],
+}
+
+#[repr(C)]
+struct SockaddrIn6 {
+    sin6_len: u8,
+    sin6_family: u8,
+    sin6_port: [u8; 2],
+    sin6_flowinfo: u32,
+    sin6_addr: [u8; 16],
+    sin6_scope_id: u32,
+}
+
+unsafe extern "C" {
+    static kCFAllocatorDefault: CFAllocatorRef;
+    static kCFTypeDictionaryKeyCallBacks: u8;
+    static kCFTypeDictionaryValueCallBacks: u8;
+    static kCFTypeArrayCallBacks: u8;
+    static kCFBooleanTrue: CFTypeRef;
+    static kCFBooleanFalse: CFTypeRef;
+    static kVTCompressionPropertyKey_RealTime: CFStringRef;
+    static kVTCompressionPropertyKey_AverageBitRate: CFStringRef;
+    static kVTCompressionPropertyKey_ConstantBitRate: CFStringRef;
+    static kVTCompressionPropertyKey_DataRateLimits: CFStringRef;
+    static kVTCompressionPropertyKey_MaxKeyFrameInterval: CFStringRef;
+    static kVTCompressionPropertyKey_AllowFrameReordering: CFStringRef;
+    static kVTCompressionPropertyKey_ProfileLevel: CFStringRef;
+    static kVTCompressionPropertyKey_ExpectedFrameRate: CFStringRef;
+    static kVTCompressionPropertyKey_MaxFrameDelayCount: CFStringRef;
+    static kVTProfileLevel_HEVC_Main10_AutoLevel: CFStringRef;
+    static kVTProfileLevel_HEVC_Main_AutoLevel: CFStringRef;
+    static kVTEncodeFrameOptionKey_ForceKeyFrame: CFStringRef;
+    static kCVPixelBufferIOSurfacePropertiesKey: CFStringRef;
+    static kCMSampleAttachmentKey_NotSync: CFStringRef;
+
+    fn CFRelease(value: CFTypeRef);
+    fn CFNumberCreate(
+        allocator: CFAllocatorRef,
+        number_type: c_int,
+        value_ptr: *const c_void,
+    ) -> CFNumberRef;
+    fn CFDictionaryCreate(
+        allocator: CFAllocatorRef,
+        keys: *const *const c_void,
+        values: *const *const c_void,
+        num_values: isize,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> CFDictionaryRef;
+    fn CFArrayCreate(
+        allocator: CFAllocatorRef,
+        values: *const *const c_void,
+        num_values: isize,
+        callbacks: *const c_void,
+    ) -> CFArrayRef;
+    fn CFArrayGetCount(array: CFArrayRef) -> isize;
+    fn CFArrayGetValueAtIndex(array: CFArrayRef, index: isize) -> *const c_void;
+    fn CFDictionaryGetValue(dictionary: CFDictionaryRef, key: *const c_void) -> *const c_void;
+    fn CFBooleanGetValue(value: CFTypeRef) -> u8;
+
+    fn VTCompressionSessionCreate(
+        allocator: CFAllocatorRef,
+        width: i32,
+        height: i32,
+        codec_type: u32,
+        encoder_specification: CFDictionaryRef,
+        source_image_buffer_attributes: CFDictionaryRef,
+        compressed_data_allocator: CFAllocatorRef,
+        output_callback: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, OSStatus, u32, CMSampleBufferRef)>,
+        output_callback_ref_con: *mut c_void,
+        session_out: *mut VTCompressionSessionRef,
+    ) -> OSStatus;
+    fn VTCompressionSessionEncodeFrame(
+        session: VTCompressionSessionRef,
+        image_buffer: CVPixelBufferRef,
+        presentation_timestamp: CMTime,
+        duration: CMTime,
+        frame_properties: CFDictionaryRef,
+        source_frame_ref_con: *mut c_void,
+        info_flags_out: *mut u32,
+    ) -> OSStatus;
+    fn VTCompressionSessionCompleteFrames(
+        session: VTCompressionSessionRef,
+        complete_until_presentation_timestamp: CMTime,
+    ) -> OSStatus;
+    fn VTCompressionSessionInvalidate(session: VTCompressionSessionRef);
+    fn VTSessionSetProperty(
+        session: VTCompressionSessionRef,
+        key: CFStringRef,
+        value: CFTypeRef,
+    ) -> OSStatus;
+    fn CVPixelBufferCreate(
+        allocator: CFAllocatorRef,
+        width: usize,
+        height: usize,
+        pixel_format_type: u32,
+        pixel_buffer_attributes: CFDictionaryRef,
+        pixel_buffer_out: *mut CVPixelBufferRef,
+    ) -> OSStatus;
+    fn CVPixelBufferLockBaseAddress(buffer: CVPixelBufferRef, lock_flags: u64) -> OSStatus;
+    fn CVPixelBufferUnlockBaseAddress(buffer: CVPixelBufferRef, unlock_flags: u64) -> OSStatus;
+    fn CVPixelBufferGetBaseAddressOfPlane(buffer: CVPixelBufferRef, plane_index: usize) -> *mut c_void;
+    fn CVPixelBufferGetBytesPerRowOfPlane(buffer: CVPixelBufferRef, plane_index: usize) -> usize;
+    fn CVPixelBufferGetHeightOfPlane(buffer: CVPixelBufferRef, plane_index: usize) -> usize;
+    fn CVPixelBufferRelease(buffer: CVPixelBufferRef);
+    fn CMSampleBufferGetFormatDescription(sample_buffer: CMSampleBufferRef) -> CMFormatDescriptionRef;
+    fn CMSampleBufferGetDataBuffer(sample_buffer: CMSampleBufferRef) -> CMBlockBufferRef;
+    fn CMSampleBufferGetSampleAttachmentsArray(
+        sample_buffer: CMSampleBufferRef,
+        create_if_necessary: u8,
+    ) -> CFArrayRef;
+    fn CMSampleBufferGetPresentationTimeStamp(sample_buffer: CMSampleBufferRef) -> CMTime;
+    fn CMSampleBufferGetDecodeTimeStamp(sample_buffer: CMSampleBufferRef) -> CMTime;
+    fn CMBlockBufferGetDataLength(block_buffer: CMBlockBufferRef) -> usize;
+    fn CMBlockBufferCopyDataBytes(
+        source_buffer: CMBlockBufferRef,
+        offset_to_data: usize,
+        data_length: usize,
+        destination: *mut c_void,
+    ) -> OSStatus;
+    fn CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+        video_description: CMFormatDescriptionRef,
+        parameter_set_index: usize,
+        parameter_set_pointer_out: *mut *const u8,
+        parameter_set_size_out: *mut usize,
+        parameter_set_count_out: *mut usize,
+        nal_unit_header_length_out: *mut i32,
+    ) -> OSStatus;
+
+    fn AudioConverterNew(
+        in_format: *const AudioStreamBasicDescription,
+        out_format: *const AudioStreamBasicDescription,
+        out_converter: *mut AudioConverterRef,
+    ) -> OSStatus;
+    fn AudioConverterDispose(converter: AudioConverterRef) -> OSStatus;
+    fn AudioConverterSetProperty(
+        converter: AudioConverterRef,
+        property_id: u32,
+        property_size: u32,
+        property_data: *const c_void,
+    ) -> OSStatus;
+    fn AudioConverterGetProperty(
+        converter: AudioConverterRef,
+        property_id: u32,
+        property_size: *mut u32,
+        property_data: *mut c_void,
+    ) -> OSStatus;
+    fn AudioConverterReset(converter: AudioConverterRef) -> OSStatus;
+    fn AudioFormatGetProperty(
+        property_id: u32,
+        specifier_size: u32,
+        specifier: *const c_void,
+        property_data_size: *mut u32,
+        property_data: *mut c_void,
+    ) -> OSStatus;
+    fn AudioConverterFillComplexBuffer(
+        converter: AudioConverterRef,
+        input_proc: unsafe extern "C" fn(
+            AudioConverterRef,
+            *mut u32,
+            *mut AudioBufferList,
+            *mut *mut AudioStreamPacketDescription,
+            *mut c_void,
+        ) -> OSStatus,
+        input_proc_user_data: *mut c_void,
+        io_output_data_packet_size: *mut u32,
+        out_output_data: *mut AudioBufferList,
+        out_packet_description: *mut *mut AudioStreamPacketDescription,
+    ) -> OSStatus;
+
+    fn srt_startup() -> c_int;
+    fn srt_create_socket() -> SRTSOCKET;
+    fn srt_close(socket: SRTSOCKET) -> c_int;
+    fn srt_setsockflag(
+        socket: SRTSOCKET,
+        option: c_int,
+        option_value: *const c_void,
+        option_len: c_int,
+    ) -> c_int;
+    fn srt_connect(socket: SRTSOCKET, address: *const c_void, name_length: c_int) -> c_int;
+    fn srt_sendmsg(
+        socket: SRTSOCKET,
+        buffer: *const c_char,
+        length: c_int,
+        ttl: c_int,
+        in_order: c_int,
+    ) -> c_int;
+    fn srt_getlasterror_str() -> *const c_char;
+}
+
+struct VtOutputContext {
+    frames: Vec<EncodedVideo>,
+    error: Option<String>,
+}
+
+pub struct VtVideoEncoder {
+    session: Option<VTCompressionSessionRef>,
+    pixel_format: PixelFormat,
+    color_range: ColorRange,
+    fps: u32,
+}
+
+unsafe impl Send for VtVideoEncoder {}
+
+impl VtVideoEncoder {
+    pub fn new(config: &VideoConfig) -> Result<Self, String> {
+        let pixel_format = config.pixel_format;
+        let profile = match config.profile.as_str() {
+            "main10" => unsafe { kVTProfileLevel_HEVC_Main10_AutoLevel },
+            "main" => unsafe { kVTProfileLevel_HEVC_Main_AutoLevel },
+            other => return Err(format!("unsupported VideoToolbox HEVC profile: {other}")),
+        };
+        let mut session = ptr::null_mut();
+        let status = unsafe {
+            VTCompressionSessionCreate(
+                kCFAllocatorDefault,
+                config.width as i32,
+                config.height as i32,
+                HEVC_CODEC_TYPE,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                Some(vt_output_callback),
+                ptr::null_mut(),
+                &mut session,
+            )
+        };
+        if status != 0 || session.is_null() {
+            return Err(format!("VTCompressionSessionCreate failed with status {status}"));
+        }
+        let mut encoder = Self {
+            session: Some(session),
+            pixel_format,
+            color_range: config.color_range,
+            fps: config.fps,
+        };
+        encoder.set_bool_property(unsafe { kVTCompressionPropertyKey_RealTime }, config.realtime)?;
+        encoder.set_number_property(
+            unsafe { kVTCompressionPropertyKey_AverageBitRate },
+            i64::from(config.bitrate_kbps) * 1000,
+        )?;
+        if config.constant_bit_rate {
+            encoder.set_bool_property(unsafe { kVTCompressionPropertyKey_ConstantBitRate }, true)?;
+        }
+        encoder.set_number_property(
+            unsafe { kVTCompressionPropertyKey_MaxKeyFrameInterval },
+            i64::from(config.gop_size),
+        )?;
+        if config.bframes > 0 {
+            encoder.set_bool_property(unsafe { kVTCompressionPropertyKey_AllowFrameReordering }, true)?;
+        }
+        encoder.set_number_property(
+            unsafe { kVTCompressionPropertyKey_MaxFrameDelayCount },
+            i64::from(config.bframes.max(0) + 1),
+        )?;
+        encoder.set_number_property(
+            unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
+            i64::from(config.fps),
+        )?;
+        encoder.set_string_property(unsafe { kVTCompressionPropertyKey_ProfileLevel }, profile)?;
+        if config.constant_bit_rate {
+            encoder.set_data_rate_limit(config.bitrate_kbps)?;
+        }
+        Ok(encoder)
+    }
+
+    fn set_number_property(&mut self, key: CFStringRef, value: i64) -> Result<(), String> {
+        let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
+        let status = unsafe {
+            let number = cf_number_i64(value);
+            if number.is_null() {
+                return Err("CFNumberCreate failed".to_owned());
+            }
+            let result = VTSessionSetProperty(session, key, number);
+            CFRelease(number);
+            result
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(format!("VTSessionSetProperty failed with status {status}"))
+        }
+    }
+
+    fn set_bool_property(&mut self, key: CFStringRef, value: bool) -> Result<(), String> {
+        let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
+        let status = unsafe {
+            let cf_value = if value { kCFBooleanTrue } else { kCFBooleanFalse };
+            VTSessionSetProperty(session, key, cf_value)
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(format!("VTSessionSetProperty failed with status {status}"))
+        }
+    }
+
+    fn set_string_property(&mut self, key: CFStringRef, value: CFStringRef) -> Result<(), String> {
+        let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
+        let status = unsafe { VTSessionSetProperty(session, key, value) };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(format!("VTSessionSetProperty failed with status {status}"))
+        }
+    }
+
+    fn set_data_rate_limit(&mut self, bitrate_kbps: u32) -> Result<(), String> {
+        let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
+        let bytes_per_second = f64::from(bitrate_kbps) * 1000.0 / 8.0;
+        let window = 1.0f64;
+        let status = unsafe {
+            let rate = cf_number_f64(bytes_per_second);
+            let seconds = cf_number_f64(window);
+            if rate.is_null() || seconds.is_null() {
+                if !rate.is_null() {
+                    CFRelease(rate);
+                }
+                if !seconds.is_null() {
+                    CFRelease(seconds);
+                }
+                return Err("CFNumberCreate failed".to_owned());
+            }
+            let values: [*const c_void; 2] = [rate, seconds];
+            let array = CFArrayCreate(
+                kCFAllocatorDefault,
+                values.as_ptr(),
+                2,
+                &kCFTypeArrayCallBacks as *const u8 as *const c_void,
+            );
+            CFRelease(rate);
+            CFRelease(seconds);
+            if array.is_null() {
+                return Err("CFArrayCreate failed".to_owned());
+            }
+            let result = VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits, array);
+            CFRelease(array);
+            result
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(format!("VTSessionSetProperty data rate limit failed with status {status}"))
+        }
+    }
+
+    fn create_pixel_buffer(&self, frame: &VideoFrame) -> Result<CVPixelBufferRef, String> {
+        let pixel_format_type = pixel_format_type(self.pixel_format, self.color_range);
+        let mut pixel_buffer = ptr::null_mut();
+        let status = unsafe {
+            let empty = CFDictionaryCreate(
+                kCFAllocatorDefault,
+                ptr::null(),
+                ptr::null(),
+                0,
+                &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+            );
+            if empty.is_null() {
+                return Err("CFDictionaryCreate failed".to_owned());
+            }
+            let keys: [*const c_void; 1] = [kCVPixelBufferIOSurfacePropertiesKey];
+            let values: [*const c_void; 1] = [empty];
+            let attributes = CFDictionaryCreate(
+                kCFAllocatorDefault,
+                keys.as_ptr(),
+                values.as_ptr(),
+                1,
+                &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+            );
+            CFRelease(empty);
+            if attributes.is_null() {
+                return Err("CFDictionaryCreate failed".to_owned());
+            }
+            let result = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                frame.width as usize,
+                frame.height as usize,
+                pixel_format_type,
+                attributes,
+                &mut pixel_buffer,
+            );
+            CFRelease(attributes);
+            result
+        };
+        if status != 0 || pixel_buffer.is_null() {
+            return Err(format!("CVPixelBufferCreate failed with status {status}"));
+        }
+        let lock_status = unsafe { CVPixelBufferLockBaseAddress(pixel_buffer, 0) };
+        if lock_status != 0 {
+            unsafe { CVPixelBufferRelease(pixel_buffer) };
+            return Err(format!("CVPixelBufferLockBaseAddress failed with status {lock_status}"));
+        }
+        for plane_index in 0..2usize {
+            let result = copy_plane(
+                &frame.planes,
+                &frame.linesize,
+                frame.format,
+                frame.height,
+                pixel_buffer,
+                plane_index,
+            );
+            if let Err(message) = result {
+                unsafe {
+                    CVPixelBufferUnlockBaseAddress(pixel_buffer, 0);
+                    CVPixelBufferRelease(pixel_buffer);
+                }
+                return Err(message);
+            }
+        }
+        let unlock_status = unsafe { CVPixelBufferUnlockBaseAddress(pixel_buffer, 0) };
+        if unlock_status != 0 {
+            unsafe { CVPixelBufferRelease(pixel_buffer) };
+            return Err(format!("CVPixelBufferUnlockBaseAddress failed with status {unlock_status}"));
+        }
+        Ok(pixel_buffer)
+    }
+
+    fn close_session(&mut self) {
+        if let Some(session) = self.session.take() {
+            unsafe {
+                VTCompressionSessionCompleteFrames(session, CMTime { value: 0, timescale: 0, flags: 0, epoch: 0 });
+                VTCompressionSessionInvalidate(session);
+                CFRelease(session);
+            }
+        }
+    }
+}
+
+fn copy_plane(
+    planes: &[Vec<u8>],
+    linesizes: &[u32],
+    format: PixelFormat,
+    height: u32,
+    pixel_buffer: CVPixelBufferRef,
+    plane_index: usize,
+) -> Result<(), String> {
+    let Some(plane) = planes.get(plane_index) else {
+        return Err("video frame missing plane".to_owned());
+    };
+    let Some(&source_stride) = linesizes.get(plane_index) else {
+        return Err("video frame missing linesize".to_owned());
+    };
+    let destination = unsafe { CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, plane_index) };
+    let destination_stride = unsafe { CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, plane_index) };
+    let destination_height = unsafe { CVPixelBufferGetHeightOfPlane(pixel_buffer, plane_index) };
+    if destination.is_null() {
+        return Err("pixel buffer plane is unavailable".to_owned());
+    }
+    let source_height = plane_height(format, height, plane_index)
+        .ok_or_else(|| "video frame missing plane height".to_owned())?;
+    let copy_stride = (source_stride as usize).min(destination_stride);
+    let rows = (source_height as usize).min(destination_height);
+    if source_stride as usize * source_height as usize > plane.len() {
+        return Err("video frame plane is shorter than its declared geometry".to_owned());
+    }
+    for row in 0..rows {
+        let source_offset = row * source_stride as usize;
+        let destination_offset = row * destination_stride;
+        unsafe {
+            ptr::copy_nonoverlapping(
+                plane.as_ptr().add(source_offset),
+                (destination as *mut u8).add(destination_offset),
+                copy_stride,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn plane_height(format: PixelFormat, height: u32, plane_index: usize) -> Option<u32> {
+    match (format, plane_index) {
+        (_, 0) => Some(height),
+        (PixelFormat::P010Le | PixelFormat::Nv12, 1) => Some(height.div_ceil(2)),
+        _ => None,
+    }
+}
+
+impl Drop for VtVideoEncoder {
+    fn drop(&mut self) {
+        self.close_session();
+    }
+}
+
+impl VideoEncoder for VtVideoEncoder {
+    fn encode(&mut self, frame: &VideoFrame, force_idr: bool) -> Result<EncodedVideo, String> {
+        let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
+        let pixel_buffer = self.create_pixel_buffer(frame)?;
+        let mut context = VtOutputContext {
+            frames: Vec::new(),
+            error: None,
+        };
+        let duration = CMTime {
+            value: 1,
+            timescale: self.fps as i32,
+            flags: 1,
+            epoch: 0,
+        };
+        let pts = CMTime {
+            value: (frame.timestamp_ns as i128 * 1_000_000 / 1_000_000_000) as i64,
+            timescale: 1_000_000,
+            flags: 1,
+            epoch: 0,
+        };
+        let frame_properties = if force_idr {
+            unsafe {
+                let keys: [*const c_void; 1] = [kVTEncodeFrameOptionKey_ForceKeyFrame];
+                let values: [*const c_void; 1] = [kCFBooleanTrue];
+                CFDictionaryCreate(
+                    kCFAllocatorDefault,
+                    keys.as_ptr(),
+                    values.as_ptr(),
+                    1,
+                    &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+                    &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+                )
+            }
+        } else {
+            ptr::null()
+        };
+        let encode_status = unsafe {
+            VTCompressionSessionEncodeFrame(
+                session,
+                pixel_buffer,
+                pts,
+                duration,
+                frame_properties,
+                &mut context as *mut VtOutputContext as *mut c_void,
+                ptr::null_mut(),
+            )
+        };
+        if !frame_properties.is_null() {
+            unsafe { CFRelease(frame_properties) };
+        }
+        unsafe { CVPixelBufferRelease(pixel_buffer) };
+        if encode_status != 0 {
+            return Err(format!("VTCompressionSessionEncodeFrame failed with status {encode_status}"));
+        }
+        let complete_status = unsafe {
+            VTCompressionSessionCompleteFrames(
+                session,
+                CMTime { value: 0, timescale: 0, flags: 0, epoch: 0 },
+            )
+        };
+        if complete_status != 0 {
+            return Err(format!("VTCompressionSessionCompleteFrames failed with status {complete_status}"));
+        }
+        if let Some(error) = context.error {
+            return Err(error);
+        }
+        if context.frames.len() != 1 {
+            return Err(format!(
+                "VideoToolbox produced {} frames for one input frame",
+                context.frames.len()
+            ));
+        }
+        Ok(context.frames.remove(0))
+    }
+
+    fn close(&mut self) {
+        self.close_session();
+    }
+}
+
+unsafe extern "C" fn vt_output_callback(
+    _ref_con: *mut c_void,
+    source_frame: *mut c_void,
+    status: OSStatus,
+    info_flags: u32,
+    sample_buffer: CMSampleBufferRef,
+) {
+    unsafe {
+        let context = &mut *(source_frame as *mut VtOutputContext);
+        if status != 0 {
+            context.error = Some(format!("VideoToolbox encode callback failed with status {status}"));
+            return;
+        }
+        if info_flags & VT_ENCODE_INFO_FRAME_DROPPED != 0 {
+            context.error = Some("VideoToolbox dropped an encoded frame".to_owned());
+            return;
+        }
+        match parse_sample_buffer(sample_buffer) {
+            Ok(frame) => context.frames.push(frame),
+            Err(message) => context.error = Some(message),
+        }
+    }
+}
+
+fn parse_sample_buffer(sample_buffer: CMSampleBufferRef) -> Result<EncodedVideo, String> {
+    let format = unsafe { CMSampleBufferGetFormatDescription(sample_buffer) };
+    if format.is_null() {
+        return Err("VideoToolbox sample buffer has no format description".to_owned());
+    }
+    let keyframe = is_keyframe(sample_buffer);
+    let mut data = Vec::new();
+    let mut nal_unit_header_length = 4i32;
+    if keyframe {
+        let mut count = 0usize;
+        let mut ignored_pointer: *const u8 = ptr::null();
+        let mut ignored_size = 0usize;
+        let parameter_count_status = unsafe {
+            CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                format,
+                0,
+                &mut ignored_pointer,
+                &mut ignored_size,
+                &mut count,
+                &mut nal_unit_header_length,
+            )
+        };
+        if parameter_count_status != 0 {
+            return Err(format!(
+                "CMVideoFormatDescriptionGetHEVCParameterSetAtIndex failed with status {parameter_count_status}"
+            ));
+        }
+        for index in 0..count {
+            let mut pointer = ptr::null();
+            let mut size = 0usize;
+            let status = unsafe {
+                CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                    format,
+                    index,
+                    &mut pointer,
+                    &mut size,
+                    &mut count,
+                    &mut nal_unit_header_length,
+                )
+            };
+            if status != 0 || pointer.is_null() {
+                return Err(format!(
+                    "CMVideoFormatDescriptionGetHEVCParameterSetAtIndex failed with status {status}"
+                ));
+            }
+            let parameter_set = unsafe { std::slice::from_raw_parts(pointer, size) };
+            data.extend_from_slice(&[0, 0, 0, 1]);
+            data.extend_from_slice(parameter_set);
+        }
+    }
+    let block = unsafe { CMSampleBufferGetDataBuffer(sample_buffer) };
+    if block.is_null() {
+        return Err("VideoToolbox sample buffer has no data buffer".to_owned());
+    }
+    let length = unsafe { CMBlockBufferGetDataLength(block) };
+    let mut raw = vec![0u8; length];
+    let status = unsafe {
+        CMBlockBufferCopyDataBytes(block, 0, length, raw.as_mut_ptr() as *mut c_void)
+    };
+    if status != 0 {
+        return Err(format!("CMBlockBufferCopyDataBytes failed with status {status}"));
+    }
+    let prefix_length = match nal_unit_header_length {
+        1 | 2 | 4 => nal_unit_header_length as usize,
+        _ => 4usize,
+    };
+    let mut offset = 0usize;
+    while offset < raw.len() {
+        if offset + prefix_length > raw.len() {
+            return Err("VideoToolbox sample has a truncated NAL length prefix".to_owned());
+        }
+        let mut nal_length = 0usize;
+        for index in 0..prefix_length {
+            nal_length = (nal_length << 8) | raw[offset + index] as usize;
+        }
+        offset += prefix_length;
+        if nal_length == 0 || offset + nal_length > raw.len() {
+            return Err("VideoToolbox sample has an invalid NAL length".to_owned());
+        }
+        data.extend_from_slice(&[0, 0, 0, 1]);
+        data.extend_from_slice(&raw[offset..offset + nal_length]);
+        offset += nal_length;
+    }
+    if data.is_empty() {
+        return Err("VideoToolbox sample contains no NAL units".to_owned());
+    }
+    let presentation_time = unsafe { CMSampleBufferGetPresentationTimeStamp(sample_buffer) };
+    let decode_time = unsafe { CMSampleBufferGetDecodeTimeStamp(sample_buffer) };
+    let pts_ns = cmtime_to_ns(presentation_time).unwrap_or(0);
+    let dts_ns = cmtime_to_ns(decode_time).unwrap_or(pts_ns).min(pts_ns);
+    Ok(EncodedVideo {
+        data,
+        keyframe,
+        pts_ns,
+        dts_ns,
+    })
+}
+
+fn is_keyframe(sample_buffer: CMSampleBufferRef) -> bool {
+    let attachments = unsafe { CMSampleBufferGetSampleAttachmentsArray(sample_buffer, 0) };
+    if attachments.is_null() || unsafe { CFArrayGetCount(attachments) } <= 0 {
+        return true;
+    }
+    let dictionary = unsafe { CFArrayGetValueAtIndex(attachments, 0) };
+    if dictionary.is_null() {
+        return true;
+    }
+    let value = unsafe { CFDictionaryGetValue(dictionary, kCMSampleAttachmentKey_NotSync) };
+    if value.is_null() {
+        return true;
+    }
+    let not_sync = unsafe { CFBooleanGetValue(value) } != 0;
+    !not_sync
+}
+
+fn cmtime_to_ns(time: CMTime) -> Option<u64> {
+    if time.timescale <= 0 || time.value < 0 {
+        return None;
+    }
+    let nanos = u128::from(time.value as u64) * 1_000_000_000u128
+        / u128::from(time.timescale as u32);
+    Some(nanos as u64)
+}
+
+fn pixel_format_type(pixel_format: PixelFormat, color_range: ColorRange) -> u32 {
+    match (pixel_format, color_range) {
+        (PixelFormat::P010Le, ColorRange::Tv) => PIXEL_FORMAT_P010_VIDEO_RANGE,
+        (PixelFormat::P010Le, ColorRange::Full) => PIXEL_FORMAT_P010_FULL_RANGE,
+        (PixelFormat::Nv12, ColorRange::Tv) => PIXEL_FORMAT_NV12_VIDEO_RANGE,
+        (PixelFormat::Nv12, ColorRange::Full) => PIXEL_FORMAT_NV12_FULL_RANGE,
+    }
+}
+
+unsafe fn cf_number_i64(value: i64) -> CFNumberRef {
+    unsafe {
+        CFNumberCreate(
+            kCFAllocatorDefault,
+            K_CF_NUMBER_SINT64_TYPE,
+            &value as *const i64 as *const c_void,
+        )
+    }
+}
+
+unsafe fn cf_number_f64(value: f64) -> CFNumberRef {
+    unsafe {
+        CFNumberCreate(
+            kCFAllocatorDefault,
+            K_CF_NUMBER_FLOAT64_TYPE,
+            &value as *const f64 as *const c_void,
+        )
+    }
+}
+
+struct AudioInputContext {
+    samples: *const f32,
+    channels: usize,
+    frames_available: usize,
+}
+
+pub struct AudioToolboxEncoder {
+    converter: Option<AudioConverterRef>,
+    sample_rate: u32,
+    channels: u16,
+    frames_per_packet: usize,
+    pending: VecDeque<f32>,
+    pending_frames: usize,
+    pending_pts_ns: Option<u64>,
+    output_buffer: Vec<u8>,
+}
+
+unsafe impl Send for AudioToolboxEncoder {}
+
+impl AudioToolboxEncoder {
+    pub fn new(config: &AudioConfig) -> Result<Self, String> {
+        if config.aac_at_mode > 3 {
+            return Err(format!("unsupported aac_at_mode {}", config.aac_at_mode));
+        }
+        let channels = usize::from(config.channels);
+        let bytes_per_frame = (channels * 4) as u32;
+        let input = AudioStreamBasicDescription {
+            sample_rate: f64::from(config.sample_rate),
+            format_id: AUDIO_FORMAT_LINEAR_PCM,
+            format_flags: AUDIO_FORMAT_FLAG_NATIVE_FLOAT_PACKED,
+            bytes_per_packet: bytes_per_frame,
+            frames_per_packet: 1,
+            bytes_per_frame,
+            channels_per_frame: channels as u32,
+            bits_per_channel: 32,
+            reserved: 0,
+        };
+        let mut output = AudioStreamBasicDescription {
+            sample_rate: f64::from(config.sample_rate),
+            format_id: AUDIO_FORMAT_MPEG4_AAC,
+            format_flags: 0,
+            bytes_per_packet: 0,
+            frames_per_packet: 0,
+            bytes_per_frame: 0,
+            channels_per_frame: channels as u32,
+            bits_per_channel: 0,
+            reserved: 0,
+        };
+        let status = unsafe {
+            let mut size = std::mem::size_of::<AudioStreamBasicDescription>() as u32;
+            AudioFormatGetProperty(
+                AUDIO_FORMAT_PROPERTY_FORMAT_INFO,
+                0,
+                ptr::null(),
+                &mut size,
+                &mut output as *mut AudioStreamBasicDescription as *mut c_void,
+            )
+        };
+        if status != 0 {
+            return Err(format!("AudioFormatGetProperty FormatInfo failed with status {status}"));
+        }
+        let mut converter = ptr::null_mut();
+        let status = unsafe { AudioConverterNew(&input, &output, &mut converter) };
+        if status != 0 || converter.is_null() {
+            return Err(format!("AudioConverterNew failed with status {status}"));
+        }
+        let rate_control = config.aac_at_mode;
+        let status = unsafe {
+            AudioConverterSetProperty(
+                converter,
+                AUDIO_CODEC_PROPERTY_BIT_RATE_CONTROL_MODE,
+                std::mem::size_of::<u32>() as u32,
+                &rate_control as *const u32 as *const c_void,
+            )
+        };
+        if status != 0 {
+            unsafe { AudioConverterDispose(converter) };
+            return Err(format!(
+                "AudioConverterSetProperty bit rate control mode failed with status {status}"
+            ));
+        }
+        let quality = AUDIO_CONVERTER_QUALITY_MAX;
+        let status = unsafe {
+            AudioConverterSetProperty(
+                converter,
+                AUDIO_CONVERTER_CODEC_QUALITY,
+                std::mem::size_of::<u32>() as u32,
+                &quality as *const u32 as *const c_void,
+            )
+        };
+        if status != 0 {
+            unsafe { AudioConverterDispose(converter) };
+            return Err(format!("AudioConverterSetProperty quality failed with status {status}"));
+        }
+        let bitrate = config.bitrate_kbps * 1000;
+        let status = unsafe {
+            AudioConverterSetProperty(
+                converter,
+                AUDIO_CONVERTER_ENCODE_BIT_RATE,
+                std::mem::size_of::<u32>() as u32,
+                &bitrate as *const u32 as *const c_void,
+            )
+        };
+        if status != 0 {
+            unsafe { AudioConverterDispose(converter) };
+            return Err(format!("AudioConverterSetProperty bitrate failed with status {status}"));
+        }
+        let mut output = output;
+        let mut size = std::mem::size_of::<AudioStreamBasicDescription>() as u32;
+        let status = unsafe {
+            AudioConverterGetProperty(
+                converter,
+                AUDIO_CONVERTER_CURRENT_OUTPUT_STREAM_DESCRIPTION,
+                &mut size,
+                &mut output as *mut AudioStreamBasicDescription as *mut c_void,
+            )
+        };
+        if status != 0 {
+            unsafe { AudioConverterDispose(converter) };
+            return Err(format!("AudioConverterGetProperty output format failed with status {status}"));
+        }
+        let frames_per_packet = if output.frames_per_packet > 0 {
+            output.frames_per_packet as usize
+        } else {
+            1024
+        };
+        Ok(Self {
+            converter: Some(converter),
+            sample_rate: config.sample_rate,
+            channels: config.channels,
+            frames_per_packet,
+            pending: VecDeque::new(),
+            pending_frames: 0,
+            pending_pts_ns: None,
+            output_buffer: vec![0u8; 16_384],
+        })
+    }
+
+    fn dispose_converter(&mut self) {
+        if let Some(converter) = self.converter.take() {
+            unsafe { AudioConverterDispose(converter) };
+        }
+    }
+
+    fn encode_pending(&mut self, timestamp_ns: u64) -> Result<Option<EncodedAudio>, String> {
+        let converter = self
+            .converter
+            .ok_or_else(|| "audio encoder converter is closed".to_owned())?;
+        let channels = usize::from(self.channels);
+        let frames_needed = self.frames_per_packet;
+        if self.pending_frames < frames_needed {
+            return Ok(None);
+        }
+        if self.pending_pts_ns.is_none() {
+            self.pending_pts_ns = Some(timestamp_ns);
+        }
+        let available_frames = self.pending_frames.min(frames_needed);
+        let samples: Vec<f32> = self.pending.iter().take(available_frames * channels).copied().collect();
+        let mut input = AudioInputContext {
+            samples: samples.as_ptr(),
+            channels,
+            frames_available: available_frames,
+        };
+        let mut output_list = AudioBufferList {
+            number_buffers: 1,
+            buffers: [AudioBuffer {
+                number_channels: self.channels as u32,
+                data_byte_size: self.output_buffer.len() as u32,
+                data: self.output_buffer.as_mut_ptr() as *mut c_void,
+            }],
+        };
+        let mut packet_description_pointer: *mut AudioStreamPacketDescription = ptr::null_mut();
+        let mut packets = 1u32;
+        let status = unsafe {
+            AudioConverterFillComplexBuffer(
+                converter,
+                audio_input_callback,
+                &mut input as *mut AudioInputContext as *mut c_void,
+                &mut packets,
+                &mut output_list,
+                &mut packet_description_pointer,
+            )
+        };
+        if status != AUDIO_CONVERTER_NO_ERROR && status != AUDIO_CONVERTER_NOT_ENOUGH_DATA {
+            return Err(format!("AudioConverterFillComplexBuffer failed with status {status}"));
+        }
+        for _ in 0..(frames_needed * channels).min(self.pending.len()) {
+            self.pending.pop_front();
+        }
+        self.pending_frames = self.pending_frames.saturating_sub(frames_needed);
+        let pts_ns = self.pending_pts_ns.take().unwrap_or(timestamp_ns);
+        let next_pts = pts_ns.saturating_add(
+            (u128::from(frames_needed as u64) * 1_000_000_000u128 / u128::from(self.sample_rate)) as u64,
+        );
+        self.pending_pts_ns = Some(next_pts);
+        if packets == 0 || packet_description_pointer.is_null() {
+            return Ok(None);
+        }
+        let packet_description = unsafe { &*packet_description_pointer };
+        if packet_description.data_byte_size == 0 {
+            return Ok(None);
+        }
+        let start = packet_description.start_offset as usize;
+        let size = packet_description.data_byte_size as usize;
+        if start + size > self.output_buffer.len() {
+            return Err("AudioToolbox returned an invalid packet range".to_owned());
+        }
+        let payload = &self.output_buffer[start..start + size];
+        let mut data = adts_header(payload.len(), self.sample_rate, self.channels)?;
+        data.extend_from_slice(payload);
+        Ok(Some(EncodedAudio { data, pts_ns }))
+    }
+}
+
+impl Drop for AudioToolboxEncoder {
+    fn drop(&mut self) {
+        self.dispose_converter();
+    }
+}
+
+impl AudioEncoder for AudioToolboxEncoder {
+    fn encode(&mut self, frame: &AudioFrame) -> Result<Vec<EncodedAudio>, String> {
+        if frame.sample_rate != self.sample_rate || frame.channels != self.channels {
+            return Err("audio frame format does not match the configured AudioToolbox format".to_owned());
+        }
+        let expected = usize::try_from(frame.frames)
+            .ok()
+            .and_then(|frames| frames.checked_mul(usize::from(self.channels)))
+            .ok_or_else(|| "audio frame sample count overflow".to_owned())?;
+        if expected != frame.interleaved.len() {
+            return Err("audio frame sample count does not match its declared frames".to_owned());
+        }
+        if self.pending_pts_ns.is_none() {
+            self.pending_pts_ns = Some(frame.timestamp_ns);
+        }
+        self.pending.extend(frame.interleaved.iter().copied());
+        self.pending_frames += frame.frames as usize;
+        let mut packets = Vec::new();
+        while self.pending_frames >= self.frames_per_packet {
+            let packet = self.encode_pending(frame.timestamp_ns)?;
+            match packet {
+                Some(packet) => packets.push(packet),
+                None => break,
+            }
+        }
+        Ok(packets)
+    }
+
+    fn reset(&mut self) {
+        self.pending.clear();
+        self.pending_frames = 0;
+        self.pending_pts_ns = None;
+        if let Some(converter) = self.converter {
+            unsafe { AudioConverterReset(converter) };
+        }
+    }
+
+    fn close(&mut self) {
+        self.dispose_converter();
+    }
+}
+
+unsafe extern "C" fn audio_input_callback(
+    _converter: AudioConverterRef,
+    io_number_data_packets: *mut u32,
+    io_data: *mut AudioBufferList,
+    out_data_packet_description: *mut *mut AudioStreamPacketDescription,
+    user_data: *mut c_void,
+) -> OSStatus {
+    unsafe {
+        let context = &mut *(user_data as *mut AudioInputContext);
+        if context.frames_available == 0 {
+            *io_number_data_packets = 0;
+            (*io_data).number_buffers = 1;
+            (*io_data).buffers[0].data = ptr::null_mut();
+            (*io_data).buffers[0].data_byte_size = 0;
+            return AUDIO_CONVERTER_NOT_ENOUGH_DATA;
+        }
+        let requested = (*io_number_data_packets as usize).min(context.frames_available);
+        *io_number_data_packets = requested as u32;
+        (*io_data).number_buffers = 1;
+        (*io_data).buffers[0].number_channels = context.channels as u32;
+        (*io_data).buffers[0].data_byte_size = (requested * context.channels * 4) as u32;
+        (*io_data).buffers[0].data = context.samples as *mut f32 as *mut c_void;
+        if !out_data_packet_description.is_null() {
+            *out_data_packet_description = ptr::null_mut();
+        }
+        AUDIO_CONVERTER_NO_ERROR
+    }
+}
+
+fn adts_header(payload_length: usize, sample_rate: u32, channels: u16) -> Result<Vec<u8>, String> {
+    let sample_rate_index = match sample_rate {
+        96_000 => 0u8,
+        88_200 => 1,
+        64_000 => 2,
+        48_000 => 3,
+        44_100 => 4,
+        32_000 => 5,
+        24_000 => 6,
+        22_050 => 7,
+        16_000 => 8,
+        12_000 => 9,
+        11_025 => 10,
+        8_000 => 11,
+        7_350 => 12,
+        other => return Err(format!("unsupported AAC sample rate {other}")),
+    };
+    let channel_configuration = match channels {
+        1..=7 => channels as u8,
+        8 => 7,
+        other => return Err(format!("unsupported AAC channel count {other}")),
+    };
+    let frame_length = payload_length + 7;
+    if frame_length > 0x1fff {
+        return Err("AAC ADTS frame is too large".to_owned());
+    }
+    let profile = 1u8;
+    let mut header = vec![0u8; 7];
+    header[0] = 0xff;
+    header[1] = 0xf1;
+    header[2] = (profile << 6) | (sample_rate_index << 2) | ((channel_configuration >> 2) & 1);
+    header[3] = ((channel_configuration & 3) << 6) | ((frame_length >> 11) as u8 & 3);
+    header[4] = (frame_length >> 3) as u8;
+    header[5] = ((frame_length as u8 & 7) << 5) | 0x1f;
+    header[6] = 0xfc;
+    Ok(header)
+}
+
+pub struct SrtPublisher {
+    host: String,
+    config: SrtConfig,
+    socket: Option<SRTSOCKET>,
+    packet_size: usize,
+    descriptor: Option<SrtDescriptor>,
+}
+
+unsafe impl Send for SrtPublisher {}
+
+impl SrtPublisher {
+    pub fn new(host: String, config: SrtConfig) -> Self {
+        Self {
+            host,
+            config,
+            socket: None,
+            packet_size: 1316,
+            descriptor: None,
+        }
+    }
+
+    fn ensure_startup() -> Result<(), String> {
+        static STARTUP: OnceLock<Result<(), String>> = OnceLock::new();
+        STARTUP
+            .get_or_init(|| {
+                let status = unsafe { srt_startup() };
+                if status == 0 {
+                    Ok(())
+                } else {
+                    Err(srt_last_error("srt_startup"))
+                }
+            })
+            .clone()
+    }
+
+    fn set_i32(socket: SRTSOCKET, option: c_int, value: i32) -> Result<(), String> {
+        let status = unsafe {
+            srt_setsockflag(
+                socket,
+                option,
+                &value as *const i32 as *const c_void,
+                std::mem::size_of::<i32>() as c_int,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(srt_last_error("srt_setsockflag"))
+        }
+    }
+
+    fn set_i64(socket: SRTSOCKET, option: c_int, value: i64) -> Result<(), String> {
+        let status = unsafe {
+            srt_setsockflag(
+                socket,
+                option,
+                &value as *const i64 as *const c_void,
+                std::mem::size_of::<i64>() as c_int,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(srt_last_error("srt_setsockflag"))
+        }
+    }
+
+    fn set_bytes(socket: SRTSOCKET, option: c_int, value: &[u8]) -> Result<(), String> {
+        let status = unsafe {
+            srt_setsockflag(
+                socket,
+                option,
+                value.as_ptr() as *const c_void,
+                value.len() as c_int,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(srt_last_error("srt_setsockflag"))
+        }
+    }
+
+    fn configure_socket(&self, socket: SRTSOCKET, descriptor: &SrtDescriptor) -> Result<(), String> {
+        Self::set_i32(socket, SRT_OPT_TRANSTYPE, SRT_TRANSTYPE_LIVE)?;
+        Self::set_i32(socket, SRT_OPT_LATENCY, descriptor.latency_ms as i32)?;
+        Self::set_i32(socket, SRT_OPT_PEER_LATENCY, descriptor.latency_ms as i32)?;
+        Self::set_i32(socket, SRT_OPT_PAYLOAD_SIZE, descriptor.packet_size as i32)?;
+        Self::set_i32(socket, SRT_OPT_CONNECT_TIMEOUT, self.config.timeout_ms as i32)?;
+        Self::set_i32(socket, SRT_OPT_SEND_TIMEOUT, self.config.timeout_ms as i32)?;
+        Self::set_bytes(socket, SRT_OPT_STREAM_ID, descriptor.streamid.as_bytes())?;
+        if !descriptor.passphrase.is_empty() {
+            Self::set_bytes(socket, SRT_OPT_PASSPHRASE, descriptor.passphrase.as_bytes())?;
+            Self::set_i32(socket, SRT_OPT_PBKEYLEN, descriptor.pbkeylen as i32)?;
+        }
+        Self::set_i64(
+            socket,
+            SRT_OPT_INPUTBW,
+            self.config.input_bw_bytes_per_sec.min(i64::MAX as u64) as i64,
+        )?;
+        Self::set_i64(
+            socket,
+            SRT_OPT_MAXBW,
+            self.config.max_bw_bytes_per_sec.min(i64::MAX as u64) as i64,
+        )?;
+        Self::set_i32(socket, SRT_OPT_OHEADBW, i32::from(self.config.overhead_bw_percent))?;
+        Self::set_i32(socket, SRT_OPT_TLPKTDROP, i32::from(self.config.tlpktdrop))?;
+        Ok(())
+    }
+
+    fn resolve_address(&self, port: u16) -> Result<SocketAddr, String> {
+        let mut addrs = (self.host.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|error| format!("failed to resolve SRT host {}: {error}", self.host))?;
+        addrs
+            .next()
+            .ok_or_else(|| format!("SRT host {} resolved to no address", self.host))
+    }
+}
+
+impl Publisher for SrtPublisher {
+    fn connect(&mut self, descriptor: &SrtDescriptor) -> Result<(), String> {
+        self.close();
+        Self::ensure_startup()?;
+        let socket = unsafe { srt_create_socket() };
+        if socket == -1 {
+            return Err(srt_last_error("srt_create_socket"));
+        }
+        self.socket = Some(socket);
+        if let Err(message) = self.configure_socket(socket, descriptor) {
+            self.close();
+            return Err(message);
+        }
+        let address = match self.resolve_address(descriptor.port) {
+            Ok(address) => address,
+            Err(message) => {
+                self.close();
+                return Err(message);
+            }
+        };
+        let status = match address.ip() {
+            IpAddr::V4(ip) => {
+                let sockaddr = SockaddrIn {
+                    sin_len: 16,
+                    sin_family: 2,
+                    sin_port: descriptor.port.to_be_bytes(),
+                    sin_addr: ip.octets(),
+                    sin_zero: [0; 8],
+                };
+                unsafe {
+                    srt_connect(
+                        socket,
+                        &sockaddr as *const SockaddrIn as *const c_void,
+                        std::mem::size_of::<SockaddrIn>() as c_int,
+                    )
+                }
+            }
+            IpAddr::V6(ip) => {
+                let sockaddr = SockaddrIn6 {
+                    sin6_len: 28,
+                    sin6_family: 30,
+                    sin6_port: descriptor.port.to_be_bytes(),
+                    sin6_flowinfo: 0,
+                    sin6_addr: ip.octets(),
+                    sin6_scope_id: 0,
+                };
+                unsafe {
+                    srt_connect(
+                        socket,
+                        &sockaddr as *const SockaddrIn6 as *const c_void,
+                        std::mem::size_of::<SockaddrIn6>() as c_int,
+                    )
+                }
+            }
+        };
+        if status == -1 {
+            let message = srt_last_error("srt_connect");
+            self.close();
+            return Err(message);
+        }
+        self.packet_size = usize::try_from(descriptor.packet_size)
+            .ok()
+            .filter(|size| *size > 0)
+            .ok_or_else(|| "SRT packet_size must be nonzero".to_owned())?;
+        self.descriptor = Some(descriptor.clone());
+        Ok(())
+    }
+
+    fn send(&mut self, message: &[u8]) -> Result<(), String> {
+        let socket = self.socket.ok_or_else(|| "SRT socket is not connected".to_owned())?;
+        if message.is_empty() {
+            return Ok(());
+        }
+        let chunk_size = if self.packet_size >= SRT_TS_PACKET_SIZE {
+            (self.packet_size / SRT_TS_PACKET_SIZE) * SRT_TS_PACKET_SIZE
+        } else {
+            self.packet_size
+        };
+        if chunk_size == 0 {
+            return Err("SRT packet size cannot carry data".to_owned());
+        }
+        for chunk in message.chunks(chunk_size) {
+            let sent = unsafe {
+                srt_sendmsg(
+                    socket,
+                    chunk.as_ptr() as *const c_char,
+                    chunk.len() as c_int,
+                    -1,
+                    0,
+                )
+            };
+            if sent != chunk.len() as c_int {
+                return Err(srt_last_error("srt_sendmsg"));
+            }
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        if let Some(socket) = self.socket.take() {
+            unsafe { srt_close(socket) };
+        }
+        self.descriptor = None;
+    }
+}
+
+impl Drop for SrtPublisher {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn srt_last_error(context: &str) -> String {
+    let pointer = unsafe { srt_getlasterror_str() };
+    let detail = if pointer.is_null() {
+        "unknown error".to_owned()
+    } else {
+        unsafe { CStr::from_ptr(pointer) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    format!("{context}: {detail}")
+}
+
+pub struct StubCredentialProvider;
+
+impl CredentialProvider for StubCredentialProvider {
+    fn fetch(&mut self) -> Result<CredentialResponse, CredentialError> {
+        Err(CredentialError::Unavailable(
+            "phase 16 credential provider is not installed".to_owned(),
+        ))
+    }
+}
+
+pub struct ApplePlatform;
+
+impl RuntimePlatform for ApplePlatform {
+    type Video = VtVideoEncoder;
+    type Audio = AudioToolboxEncoder;
+    type Publisher = SrtPublisher;
+    type Credentials = StubCredentialProvider;
+
+    fn create_pipeline(
+        config: StreamerConfig,
+        session_id: u64,
+    ) -> Result<RuntimePipeline<Self::Video, Self::Audio, Self::Publisher, Self::Credentials>, String>
+    {
+        let video_encoder = VtVideoEncoder::new(&config.video)?;
+        let audio_encoder = AudioToolboxEncoder::new(&config.audio)?;
+        let publisher = SrtPublisher::new(config.server.host.clone(), config.srt.clone());
+        RuntimePipeline::new(
+            config,
+            session_id,
+            video_encoder,
+            audio_encoder,
+            publisher,
+            StubCredentialProvider,
+        )
+        .map_err(|error| error.to_string())
+    }
+}

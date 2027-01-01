@@ -81,11 +81,12 @@ def _darwin_bundle_impl(ctx):
             for library in linker_input.libraries:
                 if library.dynamic_library != None:
                     fail("darwin_bundle only links static libraries: %s" % library.dynamic_library.path)
-                if library.static_library != None:
+                static_library = library.pic_static_library or library.static_library
+                if static_library != None:
                     if library.alwayslink:
-                        force_loads.append(library.static_library)
+                        force_loads.append(static_library)
                     else:
-                        archives.append(library.static_library)
+                        archives.append(static_library)
     link_out = ctx.actions.declare_file(ctx.label.name + "/strimserver-output")
     args = ctx.actions.args()
     args.add("-flavor", "darwin")

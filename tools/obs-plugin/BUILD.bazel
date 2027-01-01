@@ -1,6 +1,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_go//go:def.bzl", "go_test")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("//rules:darwin.bzl", "darwin_bundle")
 
@@ -17,7 +18,11 @@ cc_library(
         "@platforms//cpu:aarch64",
         "@platforms//os:osx",
     ],
-    deps = ["//third_party/libobs:headers"],
+    deps = [
+        ":strimserver_obs_static",
+        "//third_party/libobs:headers",
+        "@libsrt//:srt",
+    ],
 )
 
 darwin_bundle(
@@ -57,13 +62,39 @@ go_test(
 rust_library(
     name = "strimserver_obs",
     srcs = [
+        "src/apple.rs",
         "src/config.rs",
         "src/credentials.rs",
+        "src/engine.rs",
         "src/interface.rs",
         "src/lib.rs",
         "src/muxer.rs",
         "src/probe.rs",
         "src/reconnect.rs",
+        "src/runtime.rs",
+        "src/sei.rs",
+    ],
+    crate_name = "strimserver_obs",
+    edition = "2024",
+    deps = [
+        "//third_party/serde:serde",
+        "//third_party/serde_json:serde_json",
+    ],
+)
+
+rust_static_library(
+    name = "strimserver_obs_static",
+    srcs = [
+        "src/apple.rs",
+        "src/config.rs",
+        "src/credentials.rs",
+        "src/engine.rs",
+        "src/interface.rs",
+        "src/lib.rs",
+        "src/muxer.rs",
+        "src/probe.rs",
+        "src/reconnect.rs",
+        "src/runtime.rs",
         "src/sei.rs",
     ],
     crate_name = "strimserver_obs",
@@ -80,11 +111,13 @@ rust_test(
     srcs = [
         "tests/config_test.rs",
         "tests/credentials_test.rs",
+        "tests/engine_test.rs",
         "tests/interface_test.rs",
         "tests/muxer_test.rs",
         "tests/obs_components_test.rs",
         "tests/probe_test.rs",
         "tests/reconnect_test.rs",
+        "tests/runtime_test.rs",
         "tests/sei_test.rs",
     ],
     edition = "2024",

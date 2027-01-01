@@ -221,3 +221,42 @@ fn uuid_text_parsing_matches_the_default_and_rejects_malformed_values() {
     assert_eq!(parse_uuid("73747269-6d73-6572-7665-720000000001ff"), None);
     assert_eq!(parse_uuid("zzzzzzzz-6d73-6572-7665-720000000001"), None);
 }
+
+#[test]
+fn parses_rbsp_escaped_sei_nal_with_the_default_uuid() {
+    let obs = ObsSei {
+        session_id: 0x0102_0304_0506_0708,
+        frame_id: 7,
+        timeline_ns: 99,
+        unix_ns: 100,
+    };
+    let payload = obs_payload(&DEFAULT_OBS_SEI_UUID, OBS_SEI_VERSION, 0, obs);
+    let message = sei_message(&payload);
+    let escaped = escape_rbsp_for_test(&message);
+    let mut nal = vec![HEVC_NAL_TYPE_PREFIX_SEI << 1, 1];
+    nal.extend_from_slice(&escaped);
+    let mut packet = annex_b(b"\x00\x00\x00\x01", &nal);
+    packet.extend_from_slice(&[0, 0, 0, 1, 0x02, 0x01, 0xaa]);
+    assert_eq!(
+        parse_obs_sei_from_hevc_payload(&packet, &DEFAULT_OBS_SEI_UUID),
+        Some(obs)
+    );
+}
+
+fn escape_rbsp_for_test(rbsp: &[u8]) -> Vec<u8> {
+    let mut escaped = Vec::with_capacity(rbsp.len());
+    let mut zero_count = 0u8;
+    for &byte in rbsp {
+        if zero_count >= 2 && byte <= 0x03 {
+            escaped.push(0x03);
+            zero_count = 0;
+        }
+        escaped.push(byte);
+        if byte == 0x00 {
+            zero_count = zero_count.saturating_add(1);
+        } else {
+            zero_count = 0;
+        }
+    }
+    escaped
+}

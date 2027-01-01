@@ -35,6 +35,11 @@ config_setting(
     constraint_values = ["@platforms//cpu:aarch64"],
 )
 
+config_setting(
+    name = "is_macos_target",
+    constraint_values = ["@platforms//os:osx"],
+)
+
 # Private headers for the OpenSSL EVP crypto backend (haicrypt/). SRT's own
 # sources include "hcrypt.h"/"haicrypt.h", but the public srt.h never includes
 # a haicrypt header, so this include path is an implementation detail.
@@ -115,29 +120,51 @@ cc_library(
     # Mirrors the upstream Linux CMake Release configuration (OpenSSL EVP,
     # no bonding, POSIX synchronization), including NDEBUG so SRT_ASSERT/assert
     # behave the same under fastbuild and opt.
-    local_defines = [
-        "LINUX=1",
-        "_GNU_SOURCE",
-        "NDEBUG",
-        "HAI_PATCH=1",
-        "HAI_ENABLE_SRT=1",
-        'SRT_VERSION=\\"1.5.7\\"',
-        "SRT_ENABLE_BINDTODEVICE",
-        "SRT_ENABLE_APP_READER",
-        "SRT_ENABLE_CLOSE_SYNCH",
-        "SRT_ENABLE_ENCRYPTION",
-        "USE_OPENSSL_EVP=1",
-        "CRYSPR2",
-        "ENABLE_LOGGING=1",
-        "ENABLE_SOCK_CLOEXEC=1",
-        "ENABLE_MONOTONIC_CLOCK=1",
-        "HAVE_INET_PTON=1",
-        "HAVE_CXX_STD_PUT_TIME=1",
-        "HAVE_PTHREAD_GETNAME_NP=1",
-        "HAVE_PTHREAD_SETNAME_NP=1",
-        "HAVE_PTHREAD_CONDATTR_SETCLOCK=1",
-        "HAVE_PTHREAD_ATFORK=1",
-    ],
+    local_defines = select({
+        ":is_macos_target": [
+            "_GNU_SOURCE",
+            "NDEBUG",
+            "HAI_PATCH=1",
+            "HAI_ENABLE_SRT=1",
+            'SRT_VERSION=\\"1.5.7\\"',
+            "SRT_ENABLE_APP_READER",
+            "SRT_ENABLE_CLOSE_SYNCH",
+            "SRT_ENABLE_ENCRYPTION",
+            "USE_OPENSSL_EVP=1",
+            "CRYSPR2",
+            "ENABLE_LOGGING=1",
+            "ENABLE_SOCK_CLOEXEC=1",
+            "ENABLE_MONOTONIC_CLOCK=1",
+            "HAVE_INET_PTON=1",
+            "HAVE_CXX_STD_PUT_TIME=1",
+            "HAVE_PTHREAD_GETNAME_NP=1",
+            "HAVE_PTHREAD_SETNAME_NP=1",
+            "HAVE_PTHREAD_ATFORK=1",
+        ],
+        "//conditions:default": [
+            "LINUX=1",
+            "_GNU_SOURCE",
+            "NDEBUG",
+            "HAI_PATCH=1",
+            "HAI_ENABLE_SRT=1",
+            'SRT_VERSION=\\"1.5.7\\"',
+            "SRT_ENABLE_BINDTODEVICE",
+            "SRT_ENABLE_APP_READER",
+            "SRT_ENABLE_CLOSE_SYNCH",
+            "SRT_ENABLE_ENCRYPTION",
+            "USE_OPENSSL_EVP=1",
+            "CRYSPR2",
+            "ENABLE_LOGGING=1",
+            "ENABLE_SOCK_CLOEXEC=1",
+            "ENABLE_MONOTONIC_CLOCK=1",
+            "HAVE_INET_PTON=1",
+            "HAVE_CXX_STD_PUT_TIME=1",
+            "HAVE_PTHREAD_GETNAME_NP=1",
+            "HAVE_PTHREAD_SETNAME_NP=1",
+            "HAVE_PTHREAD_CONDATTR_SETCLOCK=1",
+            "HAVE_PTHREAD_ATFORK=1",
+        ],
+    }),
     linkopts = ["-lpthread"],
     target_compatible_with = select({
         "//:is_amd64_target": [],

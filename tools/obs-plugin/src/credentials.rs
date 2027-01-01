@@ -13,6 +13,7 @@ pub enum CredentialError {
     Json(String),
     UnsupportedSchema(u32),
     Invalid(String),
+    Unavailable(String),
 }
 
 impl fmt::Display for CredentialError {
@@ -23,6 +24,7 @@ impl fmt::Display for CredentialError {
                 write!(f, "unsupported credential schema_version: {version}")
             }
             Self::Invalid(message) => write!(f, "invalid credential response: {message}"),
+            Self::Unavailable(message) => write!(f, "credentials unavailable: {message}"),
         }
     }
 }
