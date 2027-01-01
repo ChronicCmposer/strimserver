@@ -293,9 +293,9 @@ http_archive(
     url = "https://github.com/ibireme/yyjson/archive/refs/tags/0.13.0.tar.gz",
 )
 
-# Haivision SRT 1.5.7 (MPL-2.0). Static C/C++ SRT core with the mbedTLS crypto
-# backend (cryspr-mbedtls), no bonding, POSIX sync; sources per upstream
-# srtcore/filelist.maf + haicrypt/filelist-mbedtls.maf. version.h is
+# Haivision SRT 1.5.7 (MPL-2.0). Static C/C++ SRT core with the OpenSSL EVP
+# crypto backend (cryspr-openssl-evp), no bonding, POSIX sync; sources per
+# upstream srtcore/filelist.maf + haicrypt/filelist-openssl-evp.maf. version.h is
 # configure-generated upstream, so the committed third_party/libsrt/version.h
 # is overlaid at the repo root (srtcore/srt.h includes it as "version.h").
 # The archive extracts to srt-1.5.7 (pin name "srt"), while the Bazel repo and

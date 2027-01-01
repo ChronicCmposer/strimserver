@@ -6,12 +6,12 @@
 # time and srtcore/srt.h does `#include "version.h"`.
 #
 # Build shape:
-#   - Static C/C++ SRT core library with the mbedTLS crypto backend
-#     (cryspr-mbedtls), no ENABLE_BONDING (no group_*.cpp) and POSIX
+#   - Static C/C++ SRT core library with the OpenSSL EVP crypto backend
+#     (cryspr-openssl-evp), no ENABLE_BONDING (no group_*.cpp) and POSIX
 #     synchronization (sync_posix.cpp, not sync_cxx11.cpp). This matches
 #     upstream's Linux CMake Release configuration, including NDEBUG (below).
 #   - Source list from upstream srtcore/filelist.maf + haicrypt/
-#     filelist-mbedtls.maf (the non-bonding, non-STDCXX_SYNC, mbedTLS set).
+#     filelist-openssl-evp.maf (the non-bonding, non-STDCXX_SYNC, OpenSSL EVP set).
 #   - version.h is the committed configure-generated header (target-arch
 #     independent), not upstream's srtcore/version.h.in.
 #   - Consumers link a C++ library: the SRT core is C++, so a C consumer (or
@@ -35,7 +35,7 @@ config_setting(
     constraint_values = ["@platforms//cpu:aarch64"],
 )
 
-# Private headers for the mbedTLS crypto backend (haicrypt/). SRT's own
+# Private headers for the OpenSSL EVP crypto backend (haicrypt/). SRT's own
 # sources include "hcrypt.h"/"haicrypt.h", but the public srt.h never includes
 # a haicrypt header, so this include path is an implementation detail.
 # Supplying it through implementation_deps gives SRT's own compile actions the
@@ -57,7 +57,7 @@ cc_library(
     name = "srt",
     srcs = [
         "haicrypt/cryspr.c",
-        "haicrypt/cryspr-mbedtls.c",
+        "haicrypt/cryspr-openssl-evp.c",
         "haicrypt/hcrypt.c",
         "haicrypt/hcrypt_ctx_rx.c",
         "haicrypt/hcrypt_ctx_tx.c",
@@ -112,8 +112,8 @@ cc_library(
     ],
     features = ["-supports_dynamic_linker"],
     linkstatic = True,
-    # Mirrors the upstream Linux CMake Release configuration (MBEDTLS, no
-    # bonding, POSIX synchronization), including NDEBUG so SRT_ASSERT/assert
+    # Mirrors the upstream Linux CMake Release configuration (OpenSSL EVP,
+    # no bonding, POSIX synchronization), including NDEBUG so SRT_ASSERT/assert
     # behave the same under fastbuild and opt.
     local_defines = [
         "LINUX=1",
@@ -126,7 +126,8 @@ cc_library(
         "SRT_ENABLE_APP_READER",
         "SRT_ENABLE_CLOSE_SYNCH",
         "SRT_ENABLE_ENCRYPTION",
-        "USE_MBEDTLS=1",
+        "USE_OPENSSL_EVP=1",
+        "CRYSPR2",
         "ENABLE_LOGGING=1",
         "ENABLE_SOCK_CLOEXEC=1",
         "ENABLE_MONOTONIC_CLOCK=1",
@@ -143,6 +144,6 @@ cc_library(
         "//:is_arm64_target": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//cpu:aarch64"],
     }),
-    deps = ["@mbedtls//:mbedtls"],
+    deps = ["@openssl//:crypto"],
     implementation_deps = [":haicrypt_headers"],
 )

@@ -604,3 +604,38 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: Phase 9 copied the live operator CIDR from the migration inventory into example and documentation files instead of placeholders.
 - Fix: Replaced committed operator CIDRs with `<operator-cidr>` placeholders in `deploy/aws/.env.example` and `deploy/aws/STACKCTL_MIGRATION.md`; operators now populate `OPERATOR_CIDR` and the ingress CIDRs themselves.
 - Regression test: `deploy/aws:deploy_phase9_test` (`TestPhase9DeployIngressConfigIncludesUdpProbe`) continues to validate the example ingress rules against `OPERATOR_CIDR` and rejects world-open CIDRs.
+
+## Phase 10 — libsrt OpenSSL EVP backend switch
+
+### D-10-01 — Default host-config `srt_smoke_test` verification fails on pre-existing workspace-status and static-link setup
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 10
+- Date: 2027-01-01
+- Evidence: `bazel test --jobs=1 //third_party/libsrt:srt_smoke_test` failed before analysis with `bazel-bin/third_party/workspace-tools/workspace_status: No such file or directory`. With `--workspace_status_command=/bin/true`, the host glibc configuration failed at link time with `error: libc of the specified target requires dynamic linking` because `third_party/libsrt/BUILD.bazel` sets `linkopts = ["-static"]`. The same target passes under `bazel test --jobs=1 --config=arm64 //third_party/libsrt:srt_smoke_test` on the aarch64 musl configuration.
+- Root cause: Pre-existing workspace-status materialization issue (D-01-04) and pre-existing `-static` smoke-test link mismatch with the host glibc toolchain (D-01-06); Phase 10 changes only the libsrt crypto backend.
+- Fix or disposition: Deferred. No unrelated workspace-status or test link configuration was changed; the OpenSSL EVP smoke test passes in the musl target configuration and the amd64 and arm64 libsrt targets build.
+- Regression test: `bazel test --jobs=1 --config=arm64 //third_party/libsrt:srt_smoke_test` passes; `bazel build --jobs=1 --config=amd64 --workspace_status_command=/bin/true //third_party/libsrt:srt_smoke_test` passes.
+
+### D-10-02 — `//core/v2:strimserver` still contains mbedTLS symbols through libaws/curl
+
+- Severity: Nitpick
+- Category: Consistency
+- Phase: 10
+- Date: 2027-01-01
+- Evidence: `bazel query 'somepath(//core/v2:strimserver, @mbedtls//:mbedtls)'` resolves `//core/v2:strimserver -> //core/v2:v2_lib -> //third_party/libaws:libaws_rs -> //third_party/libaws:libaws -> @curl//:curl -> @mbedtls//:mbedtls`. No path exists from `//core/v2:native_srt` or `@libsrt//:srt` to `@mbedtls//:mbedtls`; the built arm64 `libsrt.a` contains `crysprOpenSSL_EVP*` symbols and no `crysprMbedtls` or `mbedtls_*` symbols.
+- Root cause: libaws's SSM client links curl with mbedTLS, which is a separate dependency from the SRT transport backend.
+- Fix or disposition: Accepted. The SRT backend path is mbedTLS-free and uses `@openssl//:crypto`; mbedTLS remains required by curl/libaws and `//tools/ddns`, which Phase 10 intentionally leaves unchanged.
+- Regression test: `bazel query 'somepath(//core/v2:native_srt, @mbedtls//:mbedtls)'` returns empty; `strings bazel-bin/external/+http_archive+libsrt/libsrt.a` shows OpenSSL EVP and no mbedTLS symbols.
+
+### D-10-03 — Existing SRT ingest/lifecycle/drain tests exercise only passphrase-encrypted connections
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 10
+- Date: 2027-01-01
+- Evidence: `core/v2/tests/srt_ingest_test.rs` and `core/v2/tests/srt_drain_test.rs` set `SRTO_PASSPHRASE` on every listener and client; `core/v2/tests/srt_lifecycle_test.rs` starts and closes a socket and validates option construction but has no plaintext message flow. The smoke test asserts `SRTO_KMSTATE == SRT_KM_S_SECURED`, and all four core/v2 tests pass under the OpenSSL EVP backend.
+- Root cause: Production `ListenerConfig` requires a non-empty passphrase and always configures `SRTO_PASSPHRASE` and `SRTO_PBKEYLEN`, so the existing tests mirror the only production configuration.
+- Fix or disposition: Accepted. Phase 10 verifies the encrypted path end to end under OpenSSL EVP and does not change SRT protocol behavior or add a plaintext production path; plaintext coverage is deferred until such a path exists.
+- Regression test: `bazel test --jobs=1 --config=arm64 --workspace_status_command=/bin/true //core/v2:srt_ingest_test //core/v2:srt_lifecycle_test //core/v2:srt_drain_test //core/v2:config_test` passes (4/4).

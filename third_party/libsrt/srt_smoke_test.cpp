@@ -1,5 +1,5 @@
 /*
- * Smoke test for the vendored SRT 1.5.7 build (mbedTLS crypto backend).
+ * Smoke test for the vendored SRT 1.5.7 build (OpenSSL EVP crypto backend).
  *
  * Starts the SRT runtime, checks the compiled-in version against the
  * committed version.h, then performs a real encrypted loopback round trip:
@@ -7,7 +7,7 @@
  * and the caller with SRTO_PBKEYLEN, completing the SRT handshake, sending a
  * small message, and receiving it on the other side. This exercises the
  * C++ SRT core (srt_startup/srt_cleanup), the version plumbing, and the
- * mbedTLS crypto backend at runtime, so a broken source list, missing
+ * OpenSSL EVP crypto backend at runtime, so a broken source list, missing
  * backend, or mismatched version.h fails here.
  *
  * The test is deterministic and cannot hang: sockets get send/recv and
