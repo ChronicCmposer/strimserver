@@ -131,3 +131,66 @@ impl fmt::Debug for SrtDescriptor {
             .finish()
     }
 }
+
+pub fn endpoint_authority(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+pub fn redact_secrets(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(position) = rest.find("passphrase") {
+        output.push_str(&rest[..position]);
+        output.push_str("passphrase");
+        let after = &rest[position + "passphrase".len()..];
+        let mut chars = after.char_indices().peekable();
+        let mut colon = None;
+        while let Some((index, ch)) = chars.next() {
+            if ch == ':' {
+                colon = Some(index);
+                break;
+            }
+            if !ch.is_whitespace() && ch != '"' {
+                break;
+            }
+        }
+        let Some(colon) = colon else {
+            rest = after;
+            continue;
+        };
+        let value_start = &after[colon + 1..];
+        let trimmed = value_start.trim_start();
+        let offset = value_start.len() - trimmed.len();
+        let mut quote = None;
+        let mut end = trimmed.len();
+        for (index, ch) in trimmed.char_indices() {
+            match (quote, ch) {
+                (None, '"') => quote = Some('"'),
+                (Some('"'), '"') => {
+                    end = index + 1;
+                    break;
+                }
+                (None, ',' | '}' | '\n' | '\r') => {
+                    end = index;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if quote.is_some() {
+            output.push_str(&after[..colon + 1 + offset]);
+            output.push_str("\"<redacted>\"");
+            rest = &trimmed[end..];
+        } else {
+            output.push_str(&after[..colon + 1 + offset]);
+            output.push_str("<redacted>");
+            rest = &trimmed[end..];
+        }
+    }
+    output.push_str(rest);
+    output
+}

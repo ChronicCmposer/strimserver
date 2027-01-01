@@ -6,6 +6,7 @@ fn defaults_mirror_live_obs_settings() {
     assert_eq!(config.schema_version, 1);
     assert_eq!(config.server.host, "strim.cmposer.cc");
     assert_eq!(config.server.controller_port, 4000);
+    assert_eq!(config.server.request_timeout_ms, 5000);
     assert_eq!(config.video.codec, VideoCodec::Hevc);
     assert_eq!(config.video.profile, "main10");
     assert_eq!(config.video.pixel_format, PixelFormat::P010Le);
@@ -70,6 +71,7 @@ fn fills_missing_keys_additively_and_preserves_existing_values() {
     let config = StreamerConfig::from_json_str(input).expect("config parses with defaults");
     assert_eq!(config.server.host, "192.168.1.10");
     assert_eq!(config.server.controller_port, 4000);
+    assert_eq!(config.server.request_timeout_ms, 5000);
     assert_eq!(config.video.bitrate_kbps, 22000);
     assert_eq!(config.video.gop_size, 120);
     assert_eq!(config.video.codec, VideoCodec::Hevc);
@@ -103,6 +105,8 @@ fn validates_each_invalid_config_field() {
         ("schema_version", Box::new(|c| c.schema_version = 2)),
         ("server.host", Box::new(|c| c.server.host = "  ".to_owned())),
         ("server.controller_port", Box::new(|c| c.server.controller_port = 0)),
+        ("server.request_timeout_ms", Box::new(|c| c.server.request_timeout_ms = 0)),
+        ("server.request_timeout_ms", Box::new(|c| c.server.request_timeout_ms = 600_001)),
         ("video.profile", Box::new(|c| c.video.profile = String::new())),
         ("video.width", Box::new(|c| c.video.width = 0)),
         ("video.height", Box::new(|c| c.video.height = 0)),
@@ -153,7 +157,7 @@ fn validates_each_invalid_config_field() {
 fn accepts_overridden_configuration_and_documented_aliases() {
     let text = r#"{
         "schema_version": 1,
-        "server": {"host": "stream.example", "controller_port": 8443},
+        "server": {"host": "stream.example", "controller_port": 8443, "request_timeout_ms": 2500},
         "video": {
             "codec": "h264",
             "profile": "high",
@@ -187,6 +191,7 @@ fn accepts_overridden_configuration_and_documented_aliases() {
     assert_eq!(config.sei.flags, 3);
     assert_eq!(config.reconnect.max_retries, Some(4));
     assert_eq!(config.egress_interface, "en5");
+    assert_eq!(config.server.request_timeout_ms, 2500);
 }
 
 #[test]

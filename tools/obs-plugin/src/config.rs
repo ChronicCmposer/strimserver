@@ -10,6 +10,7 @@ use crate::sei::{DEFAULT_OBS_SEI_UUID_STRING, parse_uuid};
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_SERVER_HOST: &str = "strim.cmposer.cc";
 pub const DEFAULT_CONTROLLER_PORT: u16 = 4000;
+pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 5_000;
 pub const DEFAULT_SEI_UUID: &str = DEFAULT_OBS_SEI_UUID_STRING;
 pub const DEFAULT_PROBE_PORT: u16 = 9001;
 pub const DEFAULT_PROBE_COUNT: u32 = 5;
@@ -79,6 +80,7 @@ pub enum ColorRange {
 pub struct ServerConfig {
     pub host: String,
     pub controller_port: u16,
+    pub request_timeout_ms: u64,
 }
 
 impl Default for ServerConfig {
@@ -86,6 +88,7 @@ impl Default for ServerConfig {
         Self {
             host: DEFAULT_SERVER_HOST.to_owned(),
             controller_port: DEFAULT_CONTROLLER_PORT,
+            request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
         }
     }
 }
@@ -320,6 +323,11 @@ impl StreamerConfig {
             self.server.controller_port != 0,
             "server.controller_port",
             "must be in 1..=65535",
+        )?;
+        check(
+            self.server.request_timeout_ms > 0 && self.server.request_timeout_ms <= 600_000,
+            "server.request_timeout_ms",
+            "must be in 1..=600000",
         )?;
         check(
             !self.video.profile.trim().is_empty(),

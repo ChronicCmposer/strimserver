@@ -1,3 +1,5 @@
+#[path = "client_test.rs"]
+mod client_test;
 #[path = "config_test.rs"]
 mod config_test;
 #[path = "credentials_test.rs"]

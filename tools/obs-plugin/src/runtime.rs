@@ -1,9 +1,11 @@
 use std::collections::VecDeque;
 use std::fmt;
+use std::time::Duration;
 
 use crate::config::{ColorRange, PixelFormat, StreamerConfig, VideoCodec};
 use crate::credentials::{CredentialError, CredentialResponse, SrtDescriptor};
 use crate::muxer::{TsMuxer, TsMuxerConfig};
+use crate::reconnect::ReconnectState;
 use crate::sei::{HevcSeiWriter, ObsSei, parse_uuid};
 
 pub const VIDEO_QUEUE_CAPACITY: usize = 8;
@@ -133,6 +135,13 @@ pub trait CredentialProvider {
     fn fetch(&mut self) -> Result<CredentialResponse, CredentialError>;
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BootstrapOutcome {
+    Connected { needs_keyframe: bool },
+    Retry { delay: Duration, error: RuntimeError },
+    Exhausted(RuntimeError),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeState {
     Stopped,
@@ -228,6 +237,10 @@ where
         &self.publisher
     }
 
+    pub fn publisher_mut(&mut self) -> &mut P {
+        &mut self.publisher
+    }
+
     pub fn video_encoder(&self) -> &V {
         &self.video_encoder
     }
@@ -280,6 +293,27 @@ where
         }
         self.state = RuntimeState::Running;
         Ok(())
+    }
+
+    pub fn bootstrap_attempt(&mut self, reconnect: &mut ReconnectState) -> BootstrapOutcome {
+        match self.start() {
+            Ok(()) => {
+                let needs_keyframe = reconnect.on_connected();
+                if needs_keyframe {
+                    self.force_keyframe = true;
+                }
+                BootstrapOutcome::Connected { needs_keyframe }
+            }
+            Err(error) => match reconnect.on_disconnect() {
+                Some(delay) => BootstrapOutcome::Retry { delay, error },
+                None => BootstrapOutcome::Exhausted(error),
+            },
+        }
+    }
+
+    pub fn mark_disconnected(&mut self, reconnect: &mut ReconnectState) -> Option<Duration> {
+        self.stop();
+        reconnect.on_disconnect()
     }
 
     pub fn stop(&mut self) {

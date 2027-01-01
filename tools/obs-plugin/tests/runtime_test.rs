@@ -113,6 +113,7 @@ impl AudioEncoder for FakeAudioEncoder {
 
 struct FakePublisher {
     descriptor: Option<SrtDescriptor>,
+    connects: usize,
     messages: Vec<Vec<u8>>,
     connect_error: Option<String>,
     send_error_at: Option<usize>,
@@ -124,6 +125,7 @@ impl FakePublisher {
     fn new() -> Self {
         Self {
             descriptor: None,
+            connects: 0,
             messages: Vec::new(),
             connect_error: None,
             send_error_at: None,
@@ -148,6 +150,7 @@ impl FakePublisher {
 
 impl Publisher for FakePublisher {
     fn connect(&mut self, descriptor: &SrtDescriptor) -> Result<(), String> {
+        self.connects += 1;
         self.descriptor = Some(descriptor.clone());
         if let Some(message) = &self.connect_error {
             return Err(message.clone());
@@ -543,4 +546,123 @@ fn ns_to_ticks_rounds_down() {
     assert_eq!(ns_to_ticks(1_000_000_000), 90_000);
     assert_eq!(ns_to_ticks(16_666_667), 1500);
     assert_eq!(ns_to_ticks(1), 0);
+}
+
+#[test]
+fn bootstrap_retries_with_capped_backoff_and_no_publish_until_success() {
+    use strimserver_obs::reconnect::ReconnectState;
+    use std::time::Duration;
+
+    let mut pipeline = pipeline_with(
+        FakeProvider::new(Err(CredentialError::Unavailable("tls handshake failed".to_owned()))),
+        FakeVideoEncoder::new(),
+        FakeAudioEncoder::default(),
+        FakePublisher::new(),
+    );
+    let mut reconnect = ReconnectState::from_config(&config().reconnect);
+    let expected = [500u64, 1000, 2000, 4000, 8000, 8000];
+    for delay_ms in expected {
+        match pipeline.bootstrap_attempt(&mut reconnect) {
+            BootstrapOutcome::Retry { delay, error } => {
+                assert_eq!(delay, Duration::from_millis(delay_ms));
+                assert!(error.to_string().contains("tls handshake failed"));
+            }
+            other => panic!("unexpected bootstrap outcome: {other:?}"),
+        }
+        assert_eq!(pipeline.state(), RuntimeState::Stopped);
+        assert!(pipeline.publisher().descriptor.is_none());
+        assert_eq!(pipeline.publisher().connects, 0);
+    }
+    assert!(reconnect.is_reconnecting());
+    assert_eq!(pipeline.stats().messages_sent, 0);
+}
+
+#[test]
+fn bootstrap_connects_after_transient_credential_failures_and_resets_backoff() {
+    use strimserver_obs::reconnect::ReconnectState;
+    use std::time::Duration;
+
+    struct SequenceProvider {
+        responses: Vec<Result<CredentialResponse, CredentialError>>,
+    }
+    impl CredentialProvider for SequenceProvider {
+        fn fetch(&mut self) -> Result<CredentialResponse, CredentialError> {
+            if self.responses.len() > 1 {
+                self.responses.remove(0)
+            } else {
+                self.responses[0].clone()
+            }
+        }
+    }
+    let mut pipeline = RuntimePipeline::new(
+        config(),
+        42,
+        FakeVideoEncoder::new(),
+        FakeAudioEncoder::default(),
+        FakePublisher::new(),
+        SequenceProvider {
+            responses: vec![
+                Err(CredentialError::Unavailable("status 403 (forbidden)".to_owned())),
+                Err(CredentialError::Unavailable("probe failed".to_owned())),
+                Ok(descriptor()),
+            ],
+        },
+    )
+    .expect("pipeline");
+    let mut reconnect = ReconnectState::from_config(&config().reconnect);
+    assert_eq!(
+        pipeline.bootstrap_attempt(&mut reconnect),
+        BootstrapOutcome::Retry {
+            delay: Duration::from_millis(500),
+            error: RuntimeError::Credentials("credentials unavailable: status 403 (forbidden)".to_owned()),
+        }
+    );
+    assert!(matches!(
+        pipeline.bootstrap_attempt(&mut reconnect),
+        BootstrapOutcome::Retry { delay, .. } if delay == Duration::from_millis(1000)
+    ));
+    match pipeline.bootstrap_attempt(&mut reconnect) {
+        BootstrapOutcome::Connected { needs_keyframe } => assert!(needs_keyframe),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(pipeline.state(), RuntimeState::Running);
+    assert_eq!(pipeline.publisher().connects, 1);
+    assert!(!reconnect.is_reconnecting());
+    assert_eq!(reconnect.pending_delay(), Duration::from_millis(500));
+}
+
+#[test]
+fn publisher_disconnect_marks_reconnect_and_forces_fresh_idr_on_next_session() {
+    use strimserver_obs::reconnect::ReconnectState;
+
+    let mut publisher = FakePublisher::new();
+    publisher.send_error_at = Some(2);
+    let mut pipeline = pipeline_with(
+        FakeProvider::new(Ok(descriptor())),
+        FakeVideoEncoder::new(),
+        FakeAudioEncoder::default(),
+        publisher,
+    );
+    let mut reconnect = ReconnectState::from_config(&config().reconnect);
+    pipeline.start().expect("start");
+    pipeline.push_video(video_frame(0));
+    pipeline.push_audio(audio_frame(0));
+    let error = pipeline.pump().expect_err("send failure");
+    assert!(matches!(error, RuntimeError::Publisher(_)));
+    assert_eq!(pipeline.state(), RuntimeState::Faulted);
+    assert!(pipeline.publisher().closed);
+    let delay = pipeline.mark_disconnected(&mut reconnect).expect("backoff");
+    assert_eq!(delay, std::time::Duration::from_millis(500));
+    assert_eq!(pipeline.state(), RuntimeState::Stopped);
+
+    pipeline.publisher_mut().send_error_at = None;
+    match pipeline.bootstrap_attempt(&mut reconnect) {
+        BootstrapOutcome::Connected { needs_keyframe } => assert!(needs_keyframe),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(pipeline.state(), RuntimeState::Running);
+    assert_eq!(pipeline.publisher().connects, 2);
+    pipeline.push_video(video_frame(33_333_334));
+    pipeline.pump().expect("pump reconnected");
+    assert_eq!(pipeline.video_encoder().force_flags.last(), Some(&true));
 }

@@ -1,7 +1,11 @@
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+use crate::config::ProbeConfig;
+use crate::interface::{EgressSelection, bind_udp_socket};
 
 pub const PROBE_MAGIC: [u8; 4] = *b"STRP";
 pub const PROBE_DATAGRAM_BYTES: usize = 16;
@@ -154,4 +158,60 @@ impl ProbeTracker {
     pub fn is_complete(&self) -> bool {
         self.sent >= self.count && self.pending.is_empty()
     }
+}
+
+pub fn run_udp_probe(
+    selection: &EgressSelection,
+    target: SocketAddr,
+    config: &ProbeConfig,
+    nonce: u64,
+) -> Result<ProbeSummary, String> {
+    let socket = bind_udp_socket(selection)
+        .map_err(|error| format!("bind UDP probe socket on {}: {error}", selection.address))?;
+    socket
+        .connect(target)
+        .map_err(|error| format!("connect UDP probe socket to {target}: {error}"))?;
+    let timeout = Duration::from_millis(config.timeout_ms);
+    let mut tracker = ProbeTracker::new(nonce, config.count, timeout);
+    let started = Instant::now();
+    for _ in 0..config.count {
+        let now = started.elapsed();
+        let Some((_, datagram)) = tracker.start_probe(now) else {
+            break;
+        };
+        socket
+            .send(&datagram)
+            .map_err(|error| format!("send UDP probe to {target}: {error}"))?;
+    }
+    let deadline = started.elapsed() + timeout;
+    let mut buffer = [0u8; PROBE_DATAGRAM_BYTES];
+    while !tracker.is_complete() {
+        let now = started.elapsed();
+        if now >= deadline {
+            tracker.expire(now);
+            break;
+        }
+        let remaining = deadline.saturating_sub(now).max(Duration::from_millis(1));
+        let _ = socket.set_read_timeout(Some(remaining));
+        match socket.recv(&mut buffer) {
+            Ok(received) => {
+                let now = started.elapsed();
+                tracker.handle_response(&buffer[..received], now);
+                tracker.expire(now);
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                let now = started.elapsed();
+                tracker.expire(now);
+                if tracker.is_complete() {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("receive UDP probe from {target}: {error}")),
+        }
+    }
+    Ok(tracker.summary())
 }
