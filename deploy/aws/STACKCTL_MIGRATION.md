@@ -112,12 +112,12 @@ Session Manager is **not carried over**: the old stack set
 `AmazonSSMManagedInstanceCore`. SSH from `OPERATOR_CIDR` is the access path.
 Ingress mapping (slots start at 0 because the SSH rule is separate):
 
-- `INGRESS_TCP=4000:104.218.148.0/24,2222:104.218.148.0/24` -- controller and
+- `INGRESS_TCP=4000:<operator-cidr>,2222:<operator-cidr>` -- controller and
   experimental OpenSSH, both operator-restricted.
-- `INGRESS_UDP=9000:104.218.148.0/24,9001:104.218.148.0/24` -- SRT ingest and
+- `INGRESS_UDP=9000:<operator-cidr>,9001:<operator-cidr>` -- SRT ingest and
   the UDP latency probe (`UDP_PROBE_PORT=9001`). **Settled (operator)**: scoped
   to the operator CIDR to match today's exposure exactly (the old stack had
-  `IngestCidr=104.218.148.0/24`, not world-open). Widen only deliberately.
+  `IngestCidr=<operator-cidr>`, not world-open). Widen only deliberately.
 - Ordinary SSH (22) stays the template's conditional `SshIngress` from
   `OPERATOR_CIDR`.
 
@@ -147,7 +147,7 @@ annotated-tag sequence, latest `v1.0.79`).
       mints + writes the `[strimserver]` profile key. The old user's secret is
       not needed; the old key dies with the old stack.
 - [ ] Create `deploy/aws/.env` from `.env.example` with real values
-      (`OPERATOR_CIDR=104.218.148.0/24`, `KEY_NAME`, `SSH_IDENTITY`,
+      (`OPERATOR_CIDR=<operator-cidr>`, `KEY_NAME`, `SSH_IDENTITY`,
       `DDNS_DOMAIN`, `IMAGE_BUILDER_PARENT_IMAGE=ami-0eb917ce8b21a5a71`,
       `INSTANCE_TYPES_AMD64=g4dn.xlarge`, `ROOT_VOLUME_SIZE=100`).
 - [ ] Lower the DDNS record TTL in Namecheap (still worthwhile: the record may
@@ -204,8 +204,8 @@ annotated-tag sequence, latest `v1.0.79`).
       # then the same command without --dry-run
 
 - [ ] Rendered security group verified: TCP 4000 + 2222 from
-      `104.218.148.0/24`, UDP 9000 + 9001 per the decision above, SSH 22 from
-      `104.218.148.0/24`.
+      `<operator-cidr>`, UDP 9000 + 9001 per the decision above, SSH 22 from
+      `<operator-cidr>`.
 
 ### Phase 3 -- Launch cutover
 

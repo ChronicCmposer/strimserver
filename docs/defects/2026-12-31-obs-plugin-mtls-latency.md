@@ -567,7 +567,7 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Category: Consistency
 - Phase: 9
 - Date: 2027-01-01
-- Evidence: `deploy/aws/.env.example` sets `INGRESS_UDP=9000:104.218.148.0/24,9001:104.218.148.0/24`, while `core/strimserver.env.example` sets `UDP_PROBE_PORT="9001"`. No template or stackctl expansion derives the ingress rule from `UDP_PROBE_PORT`; an operator changing the server probe port must edit both files and re-deploy the infra stack.
+- Evidence: `deploy/aws/.env.example` sets `INGRESS_UDP=9000:<operator-cidr>,9001:<operator-cidr>`, while `core/strimserver.env.example` sets `UDP_PROBE_PORT="9001"`. No template or stackctl expansion derives the ingress rule from `UDP_PROBE_PORT`; an operator changing the server probe port must edit both files and re-deploy the infra stack.
 - Root cause: stackctl expands comma-list `INGRESS_UDP` into indexed CloudFormation parameters independently of the server env file, and `UDP_PROBE_PORT` was introduced in Phase 6 with the default `9001`.
 - Fix or disposition: Accepted trade-off with explicit documentation. `deploy/aws/README.md` and `deploy/aws/STACKCTL_MIGRATION.md` call out the matching `9001` values and operator-CIDR restriction, and a hermetic test pins both examples together.
 - Regression test: `deploy/aws:deploy_phase9_test` (`TestPhase9DeployIngressConfigIncludesUdpProbe`) asserts `INGRESS_TCP`/`INGRESS_UDP` preserve the existing rules, add UDP `9001` from `OPERATOR_CIDR` only, and never expose a world CIDR; the same test asserts the env example carries `UDP_PROBE_PORT=9001`.
@@ -593,3 +593,14 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: The setup script intentionally uses only the existing `curl`/`openssl` SigV4 SSM helper and `openssl` is available only for request signing, while the plan's verification asks for fetch failure, file modes, and pre-start failure when a file is missing, not certificate/key validation.
 - Fix or disposition: Accepted trade-off. Missing and empty parameters fail before server start; malformed PEM fails closed when the control listener loads its certificate/key/CA from `/run/secrets/tls`, so bad material never serves plaintext or starts successfully.
 - Regression test: `deploy/aws:deploy_phase9_test` covers fetch success, missing parameters for all three files, empty values, and `main` aborting before `deploy.sh`; server TLS load rejection is covered by the Phase 6/7 TLS tests.
+
+### D-09-06 — Concrete operator CIDR appeared in committed documentation and example files
+
+- Severity: Minor
+- Category: Security
+- Phase: 9
+- Date: 2027-01-01
+- Evidence: PR #54 review identified a concrete operator CIDR committed in `deploy/aws/.env.example` and `deploy/aws/STACKCTL_MIGRATION.md`; the value is operator-specific network information and must be populated by the operator.
+- Root cause: Phase 9 copied the live operator CIDR from the migration inventory into example and documentation files instead of placeholders.
+- Fix: Replaced committed operator CIDRs with `<operator-cidr>` placeholders in `deploy/aws/.env.example` and `deploy/aws/STACKCTL_MIGRATION.md`; operators now populate `OPERATOR_CIDR` and the ingress CIDRs themselves.
+- Regression test: `deploy/aws:deploy_phase9_test` (`TestPhase9DeployIngressConfigIncludesUdpProbe`) continues to validate the example ingress rules against `OPERATOR_CIDR` and rejects world-open CIDRs.
