@@ -160,3 +160,60 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: The Phase 2 wrapper sources were created as a new package under `core/` rather than alongside the dependency package they wrap.
 - Fix or disposition: Closed. Moved the bridge header, bridge source, bridge C test, Rust FFI library source, and Rust PKI test to `third_party/openssl/` (`openssl_bridge.h`, `openssl_bridge.c`, `openssl_bridge_test.c`, `src/lib.rs`, `tests/pki_test.rs`); deleted `core/openssl/`; merged the `openssl_bridge`, `openssl_bridge_test`, `strimserver_openssl`, and `pki_test` targets into `third_party/openssl/BUILD.bazel` next to the existing `openssl_smoke_test`, `libcrypto`, and `libssl` targets with unchanged target names, crate name, public API, and behavior. Updated the Phase 2 path references in this record to `//third_party/openssl`. Location-only change; no code logic was modified.
 - Regression test: `bazel test //third_party/openssl:all --jobs=1 --nocache_test_results --test_output=all` passes (3/3 tests: `openssl_smoke_test`, `openssl_bridge_test`, `pki_test`); `bazel test //tools/hermetic-baseline:hermetic_baseline_test --jobs=1 --strategy=TestRunner=local` passes (1/1); `git grep -n 'core/openssl'` returns no matches.
+
+## Phase 3 — `strimserver-deploy` skeleton and `pki init` / `pki issue-client`
+
+### D-03-01 — Validity flag names, lifetimes, and client override contract are underspecified
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 3
+- Date: 2027-01-01
+- Evidence: The plan and issue #25 require `pki init` to validate all validity flags and `pki issue-client` to follow default validity rules, but list no flag names, default lifetimes, or allowed range; the only listed init options are `--pki-dir` and `--hostname`.
+- Root cause: The Phase 3 CLI contract omitted the validity option details while the Phase 2 bridge enforces 1..36500 days.
+- Fix or disposition: Closed with explicit CLI defaults and validation. `pki init` accepts `--ca-validity-days` (default 3650) and `--server-validity-days` (default 825), validates both as integers in 1..36500, and rejects server validity exceeding CA validity. `pki issue-client` keeps the fixed syntax with default client validity 825 days.
+- Regression test: `pki_cli_test::init_supports_pki_dir_hostname_and_validity_overrides`, `pki_cli_test::init_rejects_invalid_validity_and_hostname_flags`, and `pki_cli_test::issue_client_writes_fixed_files_modes_and_verifiable_chain` pass.
+
+### D-03-02 — Non-directory PKI path was reported as an existing CA
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 3
+- Date: 2027-01-01
+- Evidence: Review of `pki::entry_exists` showed `symlink_metadata(pki_dir/ca.crt)` returning `ENOTDIR` when `--pki-dir` points at a regular file; the non-`NotFound` error was classified as an existing entry and produced `refusing to overwrite existing CA in ...` instead of a directory creation failure.
+- Root cause: All metadata errors except `NotFound` were treated as file presence.
+- Fix or disposition: Closed. `entry_exists` now treats both `NotFound` and `NotADirectory` as absent, so directory creation reports `failed to create directory` for non-directory paths while permission errors still fail closed as existing entries.
+- Regression test: `pki_cli_test::init_refuses_to_overwrite_existing_ca` covers a regular-file `--pki-dir` and asserts the directory failure wording.
+
+### D-03-03 — Client issuance kept the read CA key PEM in a non-zeroized buffer
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 3
+- Date: 2027-01-01
+- Evidence: During Phase 3 review, `pki::issue_client` read `ca.key` into a `Vec<u8>`, parsed it with `Key::from_pem`, and left that copy zeroized only by process exit; Phase 2's `Pem` wrapper already zeroizes generated key material on drop.
+- Root cause: The read path bypassed the Phase 2 `Pem` ownership type because the bridge has no file loader.
+- Fix or disposition: Closed. `pki::issue_client` now parses the key first and zeroizes the CA key PEM buffer immediately after that parse attempt, including on the parse error path, using the existing in-repo `zeroize` crate.
+- Regression test: `pki_cli_test::issue_client_reports_clear_errors_without_printing_secrets` and the output-redaction assertions in the PKI CLI tests pass; zeroization itself is not observable through CLI output.
+
+### D-03-04 — Overwrite refusal is stricter than the explicit CA-only requirement
+
+- Severity: Nitpick
+- Category: Missing/Underspecified
+- Phase: 3
+- Date: 2027-01-01
+- Evidence: The plan explicitly requires refusing to overwrite an existing CA but does not define repeat behavior for existing `server.crt`/`server.key` during init or existing `client.crt`/`client.key`/`ca.crt` in `--out` during client issuance.
+- Root cause: Reissue/rotation semantics are not part of Phase 3.
+- Fix or disposition: Accepted trade-off and closed as strict refusal. `pki init` refuses existing CA and server files; `pki issue-client` refuses any existing fixed output file before writing, so failed or repeated runs never silently replace key material. Tests assert byte preservation of pre-existing files.
+- Regression test: `pki_cli_test::init_refuses_to_overwrite_existing_ca` and `pki_cli_test::issue_client_reports_clear_errors_without_printing_secrets` pass.
+
+### D-03-05 — Client lifetime is not bounded by the issuing CA lifetime
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 3
+- Date: 2027-01-01
+- Evidence: The Phase 2 `Certificate` FFI exposes common-name, key-match, chain-verify, and EKU checks only; it has no not-before/not-after accessor, so `pki issue-client` cannot compare its 825-day default against a shortened custom CA validity.
+- Root cause: Phase 2's bridge interface has no certificate validity inspection API.
+- Fix or disposition: Deferred as a Phase 2 contract gap; Phase 3 validates the init server/CA relationship (`server_validity_days <= ca_validity_days`) and relies on the bridge to validate CA certificate/key match for client issuance. No Phase 2 API was widened in this phase.
+- Regression test: `pki_cli_test::init_rejects_invalid_validity_and_hostname_flags` covers the CA/server relationship, and `pki_cli_test::issue_client_writes_fixed_files_modes_and_verifiable_chain` covers client chain verification.
