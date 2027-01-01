@@ -129,7 +129,6 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 # instead of inline in MODULE.bazel. MODULE.bazel cannot `load` a dict, so the
 # wrapper repo rule is the bzlmod-native way to share that committed map.
 libav_archive = use_repo_rule("//third_party/libav:overlays.bzl", "libav_archive")
-openssl_archive = use_repo_rule("//third_party/openssl:overlays.bzl", "openssl_archive")
 
 # Every Rust crate, including serde/serde_core/serde_derive/serde_json and their
 # closure, is fetched by one generic repo rule. Every version, URL, sha256,
@@ -350,9 +349,66 @@ libav_archive(
     url = "https://github.com/FFmpeg/FFmpeg/archive/1a748fe2cd43e3ead22fafb1b5b7d77f153898a8.tar.gz",
 )
 
-openssl_archive(
+# OpenSSL 3.5.10 (Apache-2.0). Static libcrypto/libssl for the mTLS control
+# listener and client bridge, built by third_party/openssl/BUILD.openssl.
+# OpenSSL normally generates headers and DER tables during configure; the
+# committed overlay map supplies them for both target arches.
+http_archive(
     name = "openssl",
     build_file = "//third_party/openssl:BUILD.openssl",
+    files = {
+        "crypto/buildinf.h": "//third_party/openssl:overlay/crypto/buildinf.h",
+        "crypto/params_idx.c": "//third_party/openssl:overlay/crypto/params_idx.c",
+        "include/crypto/bn_conf.h": "//third_party/openssl:overlay/include/crypto/bn_conf.h",
+        "include/crypto/dso_conf.h": "//third_party/openssl:overlay/include/crypto/dso_conf.h",
+        "include/internal/param_names.h": "//third_party/openssl:overlay/include/internal/param_names.h",
+        "include/openssl/asn1.h": "//third_party/openssl:overlay/include/openssl/asn1.h",
+        "include/openssl/asn1t.h": "//third_party/openssl:overlay/include/openssl/asn1t.h",
+        "include/openssl/bio.h": "//third_party/openssl:overlay/include/openssl/bio.h",
+        "include/openssl/cmp.h": "//third_party/openssl:overlay/include/openssl/cmp.h",
+        "include/openssl/cms.h": "//third_party/openssl:overlay/include/openssl/cms.h",
+        "include/openssl/comp.h": "//third_party/openssl:overlay/include/openssl/comp.h",
+        "include/openssl/conf.h": "//third_party/openssl:overlay/include/openssl/conf.h",
+        "include/openssl/configuration.h": "//third_party/openssl:overlay/include/openssl/configuration.h",
+        "include/openssl/core_names.h": "//third_party/openssl:overlay/include/openssl/core_names.h",
+        "include/openssl/crmf.h": "//third_party/openssl:overlay/include/openssl/crmf.h",
+        "include/openssl/crypto.h": "//third_party/openssl:overlay/include/openssl/crypto.h",
+        "include/openssl/ct.h": "//third_party/openssl:overlay/include/openssl/ct.h",
+        "include/openssl/err.h": "//third_party/openssl:overlay/include/openssl/err.h",
+        "include/openssl/ess.h": "//third_party/openssl:overlay/include/openssl/ess.h",
+        "include/openssl/fipskey.h": "//third_party/openssl:overlay/include/openssl/fipskey.h",
+        "include/openssl/lhash.h": "//third_party/openssl:overlay/include/openssl/lhash.h",
+        "include/openssl/ocsp.h": "//third_party/openssl:overlay/include/openssl/ocsp.h",
+        "include/openssl/opensslv.h": "//third_party/openssl:overlay/include/openssl/opensslv.h",
+        "include/openssl/pkcs12.h": "//third_party/openssl:overlay/include/openssl/pkcs12.h",
+        "include/openssl/pkcs7.h": "//third_party/openssl:overlay/include/openssl/pkcs7.h",
+        "include/openssl/safestack.h": "//third_party/openssl:overlay/include/openssl/safestack.h",
+        "include/openssl/srp.h": "//third_party/openssl:overlay/include/openssl/srp.h",
+        "include/openssl/ssl.h": "//third_party/openssl:overlay/include/openssl/ssl.h",
+        "include/openssl/ui.h": "//third_party/openssl:overlay/include/openssl/ui.h",
+        "include/openssl/x509.h": "//third_party/openssl:overlay/include/openssl/x509.h",
+        "include/openssl/x509_acert.h": "//third_party/openssl:overlay/include/openssl/x509_acert.h",
+        "include/openssl/x509_vfy.h": "//third_party/openssl:overlay/include/openssl/x509_vfy.h",
+        "include/openssl/x509v3.h": "//third_party/openssl:overlay/include/openssl/x509v3.h",
+        "providers/common/der/der_digests_gen.c": "//third_party/openssl:overlay/providers/common/der/der_digests_gen.c",
+        "providers/common/der/der_dsa_gen.c": "//third_party/openssl:overlay/providers/common/der/der_dsa_gen.c",
+        "providers/common/der/der_ec_gen.c": "//third_party/openssl:overlay/providers/common/der/der_ec_gen.c",
+        "providers/common/der/der_ecx_gen.c": "//third_party/openssl:overlay/providers/common/der/der_ecx_gen.c",
+        "providers/common/der/der_ml_dsa_gen.c": "//third_party/openssl:overlay/providers/common/der/der_ml_dsa_gen.c",
+        "providers/common/der/der_rsa_gen.c": "//third_party/openssl:overlay/providers/common/der/der_rsa_gen.c",
+        "providers/common/der/der_slh_dsa_gen.c": "//third_party/openssl:overlay/providers/common/der/der_slh_dsa_gen.c",
+        "providers/common/der/der_sm2_gen.c": "//third_party/openssl:overlay/providers/common/der/der_sm2_gen.c",
+        "providers/common/der/der_wrap_gen.c": "//third_party/openssl:overlay/providers/common/der/der_wrap_gen.c",
+        "providers/common/include/prov/der_digests.h": "//third_party/openssl:overlay/providers/common/include/prov/der_digests.h",
+        "providers/common/include/prov/der_dsa.h": "//third_party/openssl:overlay/providers/common/include/prov/der_dsa.h",
+        "providers/common/include/prov/der_ec.h": "//third_party/openssl:overlay/providers/common/include/prov/der_ec.h",
+        "providers/common/include/prov/der_ecx.h": "//third_party/openssl:overlay/providers/common/include/prov/der_ecx.h",
+        "providers/common/include/prov/der_ml_dsa.h": "//third_party/openssl:overlay/providers/common/include/prov/der_ml_dsa.h",
+        "providers/common/include/prov/der_rsa.h": "//third_party/openssl:overlay/providers/common/include/prov/der_rsa.h",
+        "providers/common/include/prov/der_slh_dsa.h": "//third_party/openssl:overlay/providers/common/include/prov/der_slh_dsa.h",
+        "providers/common/include/prov/der_sm2.h": "//third_party/openssl:overlay/providers/common/include/prov/der_sm2.h",
+        "providers/common/include/prov/der_wrap.h": "//third_party/openssl:overlay/providers/common/include/prov/der_wrap.h",
+    },
     sha256 = "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
     strip_prefix = "openssl-3.5.10",
     url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",

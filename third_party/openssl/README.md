@@ -15,9 +15,8 @@ source archive. `libssl` depends on `libcrypto`; consumers link
 | `strip_prefix` | `openssl-3.5.10` |
 | Repo / package | `@openssl` / `third_party/openssl` |
 
-`MODULE.bazel` fetches the archive through the `openssl_archive` repository
-rule from `third_party/openssl/overlays.bzl`, applying the committed overlay
-map and `BUILD.openssl`.
+`MODULE.bazel` fetches the archive through a standard `http_archive` rule whose
+`files` overlay map applies the committed generated files and `BUILD.openssl`.
 
 ## Build shape
 
@@ -38,9 +37,9 @@ lower raw crypto speed than an assembly build.
 
 OpenSSL generates public headers, internal config headers, DER OID tables,
 `crypto/params_idx.c`, and `crypto/buildinf.h` from `.in` templates during its
-configure/build step. Those outputs are committed under `overlay/` and copied
-into the fetched repository by `openssl_archive`, and the same mechanism can
-be reused unchanged for the macOS arm64 build.
+configure/build step. Those outputs are committed under `overlay/` and overlaid
+by the `http_archive` `files` map, and the same overlay can be reused unchanged
+for the macOS arm64 build.
 
 To regenerate, extract the pinned tarball, run OpenSSL's `Configure` with
 `no-shared no-asm no-tests no-docs no-apps` and a fixed `SOURCE_DATE_EPOCH`,

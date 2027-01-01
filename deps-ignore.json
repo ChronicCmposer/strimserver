@@ -188,7 +188,7 @@
   {
     "id": "tool-binary/openssl",
     "file": "MODULE.bazel",
-    "reason": "OpenSSL source archive fetched by MODULE.bazel's openssl_archive; the same pin is audited through third_party/openssl/pin.json, and no automated upstream resolver is wired. Re-evaluate when an OpenSSL resolver is added.",
+    "reason": "OpenSSL source archive fetched by MODULE.bazel's http_archive; the same pin is audited through third_party/openssl/pin.json, and no automated upstream resolver is wired. Re-evaluate when an OpenSSL resolver is added.",
     "until": "2027-06-30"
   },
   {

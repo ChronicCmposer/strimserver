@@ -12,9 +12,9 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Category: Missing/Underspecified
 - Phase: 1
 - Date: 2027-01-01
-- Evidence: The pinned `openssl-3.5.10.tar.gz` ships `.in` templates but not `include/openssl/configuration.h`, the configured public headers such as `include/openssl/ssl.h`, `crypto/params_idx.c`, `crypto/buildinf.h`, or `providers/common/der/der_*_gen.{c,h}`. `third_party/openssl/overlays.bzl` and `third_party/openssl/overlay/` now carry the 51 generated files and copy them into the fetched `@openssl` repository.
+- Evidence: The pinned `openssl-3.5.10.tar.gz` ships `.in` templates but not `include/openssl/configuration.h`, the configured public headers such as `include/openssl/ssl.h`, `crypto/params_idx.c`, `crypto/buildinf.h`, or `providers/common/der/der_*_gen.{c,h}`. `third_party/openssl/overlay/` now carries the 51 generated files and the `http_archive` `files` map in `MODULE.bazel` overlays them into the fetched `@openssl` repository.
 - Root cause: OpenSSL generates those files during its configure/build phase from `configdata.pm` and Perl templates; a plain Bazel source fetch has no configure action, so the generated tree must be committed as a deterministic overlay.
-- Fix or disposition: Closed. Generated the overlay from the pinned tarball with `no-shared no-asm no-tests no-docs no-apps` and a fixed `SOURCE_DATE_EPOCH`, added the `openssl_archive` repository rule and overlay map, and documented regeneration in `third_party/openssl/README.md`.
+- Fix or disposition: Closed. Generated the overlay from the pinned tarball with `no-shared no-asm no-tests no-docs no-apps` and a fixed `SOURCE_DATE_EPOCH`, added the committed overlay files and their `http_archive` `files` map in `MODULE.bazel`, and documented regeneration in `third_party/openssl/README.md`.
 - Regression test: `bazel test //third_party/openssl:all --jobs=1` passes; `--config=amd64` and `--config=arm64` OpenSSL library builds pass.
 
 ### D-01-02 — OpenSSL textually included `.c` and `.inc` fragments need `textual_hdrs`
@@ -82,3 +82,14 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: The pinned overlay is shared by multiple target architectures and a later macOS arm64 build; architecture-specific assembly would require separate overlays and toolchain-specific generated files.
 - Fix or disposition: Accepted trade-off documented in the package README; handshake crypto uses portable C implementations. Revisit only if Phase 6/7 latency measurements show OpenSSL is a bottleneck.
 - Regression test: `bazel test //third_party/openssl:all --jobs=1` passes, exercising SHA-256 and TLS context creation through the portable implementation.
+
+### D-01-08 — OpenSSL archive used a bespoke repo rule instead of the repository's `http_archive` convention
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: PR #45 review comment on `MODULE.bazel` line 353: "this is wrong - fix it to look like the other dependencies per repo convention please". Phase 1 shipped `third_party/openssl/overlays.bzl` with a custom `openssl_archive` repo rule, while every other archive in `MODULE.bazel` is a plain `http_archive` (libsrt already supplies its committed overlay through the built-in `files` label map). The custom rule also forced `openssl_archive` special cases into `tools/check-deps` and `tools/deps-pins`.
+- Root cause: The 51 configure-generated files were wired through a per-package wrapper repo rule instead of the built-in `http_archive` `files` overlay map, adding a non-standard repo rule and matching extractor/test special cases.
+- Fix or disposition: Closed. Replaced `openssl_archive` with a standard `http_archive` whose `files` map overlays the same 51 committed files, deleted `third_party/openssl/overlays.bzl`, dropped the `openssl_archive` cases from the check-deps extractor and deps-pins test, and updated `third_party/openssl/BUILD.bazel`, `third_party/openssl/README.md`, and `deps-ignore.json`.
+- Regression test: `bazel test //third_party/openssl:all //tools/deps-pins:all //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test --workspace_status_command=/bin/true --strategy=TestRunner=local --test_env=BUILD_WORKSPACE_DIRECTORY=$PWD --jobs=1 --test_output=errors` passes; Linux native/amd64/arm64 OpenSSL builds pass.

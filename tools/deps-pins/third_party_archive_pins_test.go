@@ -48,7 +48,7 @@ var thisThirdPartyArchiveLibs = []thisThirdPartyArchiveLib{
 	{name: "libsrt", header: "version.h"},
 	{name: "libfdk_aac"},
 	{name: "libav", rule: "libav_archive"},
-	{name: "openssl", rule: "openssl_archive"},
+	{name: "openssl"},
 	{name: "nv-codec-headers", archive: "nv_codec_headers"},
 }
 
