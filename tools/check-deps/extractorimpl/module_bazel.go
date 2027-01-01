@@ -308,7 +308,7 @@ func parseHTTPArchive(content, file string) ([]common.Dependency, []common.Extra
 	// libav_archive is the overlay-carrying wrapper for the same http_archive
 	// shape, so it is parsed identically.
 	var calls []string
-	for _, rule := range []string{"http_archive", "libav_archive"} {
+	for _, rule := range []string{"http_archive", "libav_archive", "openssl_archive"} {
 		calls = append(calls, scanCallArgs(content, rule)...)
 	}
 	for _, args := range calls {

@@ -129,6 +129,7 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 # instead of inline in MODULE.bazel. MODULE.bazel cannot `load` a dict, so the
 # wrapper repo rule is the bzlmod-native way to share that committed map.
 libav_archive = use_repo_rule("//third_party/libav:overlays.bzl", "libav_archive")
+openssl_archive = use_repo_rule("//third_party/openssl:overlays.bzl", "openssl_archive")
 
 # Every Rust crate, including serde/serde_core/serde_derive/serde_json and their
 # closure, is fetched by one generic repo rule. Every version, URL, sha256,
@@ -347,6 +348,14 @@ libav_archive(
     sha256 = "519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477",
     strip_prefix = "FFmpeg-1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
     url = "https://github.com/FFmpeg/FFmpeg/archive/1a748fe2cd43e3ead22fafb1b5b7d77f153898a8.tar.gz",
+)
+
+openssl_archive(
+    name = "openssl",
+    build_file = "//third_party/openssl:BUILD.openssl",
+    sha256 = "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+    strip_prefix = "openssl-3.5.10",
+    url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
 )
 
 # Rust crates pinned by //third_party/rust:pins.json. Each call supplies only
