@@ -123,10 +123,10 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Category: Failure-mode/Edge
 - Phase: 2
 - Date: 2027-01-01
-- Evidence: `bazel test //core/openssl:all --jobs=1` failed in `pki_test::ca_server_client_round_trip` at the loaded server certificate EKU assertion with `failed to parse extended key usage extension`. The same certificate passed EKU checks before the PEM round-trip. `strim_pki_cert_has_eku` called `X509_get_ext_d2i(cert->x509, NID_ext_key_usage, NULL, &index)` with an uninitialized `index`; `X509V3_get_d2i` treats `*idx` as the starting extension position, so stale stack data could skip the extension or report a parse failure.
+- Evidence: `bazel test //third_party/openssl:all --jobs=1` failed in `pki_test::ca_server_client_round_trip` at the loaded server certificate EKU assertion with `failed to parse extended key usage extension`. The same certificate passed EKU checks before the PEM round-trip. `strim_pki_cert_has_eku` called `X509_get_ext_d2i(cert->x509, NID_ext_key_usage, NULL, &index)` with an uninitialized `index`; `X509V3_get_d2i` treats `*idx` as the starting extension position, so stale stack data could skip the extension or report a parse failure.
 - Root cause: The bridge passed a non-null, uninitialized search index to the OpenSSL extension decoder instead of requesting the first matching extension.
 - Fix or disposition: Closed. `strim_pki_cert_has_eku` now checks extension presence with `X509_get_ext_by_NID(..., -1)` and decodes with a null index, so an absent EKU returns false and a present malformed extension still returns an error. Regression covered by the C bridge EKU checks and the Rust PEM round-trip EKU assertions.
-- Regression test: `bazel test //core/openssl:all --jobs=1 --nocache_test_results --test_output=all` passes (2/2 tests).
+- Regression test: `bazel test //third_party/openssl:all --jobs=1 --nocache_test_results --test_output=all` passes (2/2 tests).
 
 ### D-02-02 — Rust test binary linking the OpenSSL bridge embedded hermetic toolchain working-directory paths
 
@@ -134,10 +134,10 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Category: Failure-mode/Edge
 - Phase: 2
 - Date: 2027-01-01
-- Evidence: `bazel test //core/openssl:all --jobs=1` failed while compiling `//core/openssl:pki_test`: rules_rs `process_wrapper --check-output-for-working-dir` reported that the output binary embedded `/var/lib/nativelink/work/3a7c09ef-21f9-42fe-832e-84fbabf83fa8/work`. The path occurred in the binary's `.debug_info` and `.debug_str` sections, originating from debug info in the Zig glibc/unwind static archives pulled in when linking `@openssl//:crypto` into the Rust test.
+- Evidence: `bazel test //third_party/openssl:all --jobs=1` failed while compiling `//third_party/openssl:pki_test`: rules_rs `process_wrapper --check-output-for-working-dir` reported that the output binary embedded `/var/lib/nativelink/work/3a7c09ef-21f9-42fe-832e-84fbabf83fa8/work`. The path occurred in the binary's `.debug_info` and `.debug_str` sections, originating from debug info in the Zig glibc/unwind static archives pulled in when linking `@openssl//:crypto` into the Rust test.
 - Root cause: The hermetic Zig support archives contain absolute build-directory debug paths, and the default fastbuild Rust link for a binary with the static OpenSSL dependency retained that debug info; rules_rs rejects outputs containing the working directory.
-- Fix or disposition: Closed. `core/openssl/BUILD.bazel` sets `linkopts = ["-Wl,--strip-debug"]` on the `openssl_bridge` C library so consumers link without embedded native debug paths. Accepted trade-off: binaries linking the bridge have no native debug sections; opt configs already strip and the bridge is not a debug target. Revisit the linker flag when Phase 13 adds the macOS cross-build with an Apple linker.
-- Regression test: `bazel test //core/openssl:all --jobs=1 --nocache_test_results --test_output=all` builds and passes (2/2 tests).
+- Fix or disposition: Closed. `third_party/openssl/BUILD.bazel` sets `linkopts = ["-Wl,--strip-debug"]` on the `openssl_bridge` C library so consumers link without embedded native debug paths. Accepted trade-off: binaries linking the bridge have no native debug sections; opt configs already strip and the bridge is not a debug target. Revisit the linker flag when Phase 13 adds the macOS cross-build with an Apple linker.
+- Regression test: `bazel test //third_party/openssl:all --jobs=1 --nocache_test_results --test_output=all` builds and passes (2/2 tests).
 
 ### D-02-03 — Hermetic baseline test fails when the remote test runner starts it outside the workspace
 
@@ -147,5 +147,16 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Date: 2027-01-01
 - Evidence: `bazel test //tools/hermetic-baseline:hermetic_baseline_test --jobs=1` failed all six tests with `no MODULE.bazel found from /`. The same test passes with `--strategy=TestRunner=local` (1/1). The target carries `external` and `no-sandbox` tags and its `repoRoot` helper locates the repository by walking up from the current working directory unless `BUILD_WORKSPACE_DIRECTORY` is set.
 - Root cause: The pre-existing test assumes a workspace working directory; the remote test runner runs it from `/`.
-- Fix or disposition: Deferred as a pre-existing test-harness limitation outside Phase 2; no code was changed. Phase 2 hermetic verification used the local TestRunner for this baseline guard alongside the default hermetic build and test run for `//core/openssl:all`.
+- Fix or disposition: Deferred as a pre-existing test-harness limitation outside Phase 2; no code was changed. Phase 2 hermetic verification used the local TestRunner for this baseline guard alongside the default hermetic build and test run for `//third_party/openssl:all`.
 - Regression test: `bazel test //tools/hermetic-baseline:hermetic_baseline_test --jobs=1 --strategy=TestRunner=local` passes (1/1).
+
+### D-02-04 — Phase 2 bridge and wrapper sources were placed under core/ instead of third_party/openssl
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 2
+- Date: 2027-01-01
+- Evidence: PR #46 review comment: the Phase 2 OpenSSL C bridge and Rust FFI wrapper files were added under `core/openssl/`, while `third_party/openssl/` already holds the pinned OpenSSL package; `core/` is reserved for first-party application code.
+- Root cause: The Phase 2 wrapper sources were created as a new package under `core/` rather than alongside the dependency package they wrap.
+- Fix or disposition: Closed. Moved the bridge header, bridge source, bridge C test, Rust FFI library source, and Rust PKI test to `third_party/openssl/` (`openssl_bridge.h`, `openssl_bridge.c`, `openssl_bridge_test.c`, `src/lib.rs`, `tests/pki_test.rs`); deleted `core/openssl/`; merged the `openssl_bridge`, `openssl_bridge_test`, `strimserver_openssl`, and `pki_test` targets into `third_party/openssl/BUILD.bazel` next to the existing `openssl_smoke_test`, `libcrypto`, and `libssl` targets with unchanged target names, crate name, public API, and behavior. Updated the Phase 2 path references in this record to `//third_party/openssl`. Location-only change; no code logic was modified.
+- Regression test: `bazel test //third_party/openssl:all --jobs=1 --nocache_test_results --test_output=all` passes (3/3 tests: `openssl_smoke_test`, `openssl_bridge_test`, `pki_test`); `bazel test //tools/hermetic-baseline:hermetic_baseline_test --jobs=1 --strategy=TestRunner=local` passes (1/1); `git grep -n 'core/openssl'` returns no matches.
