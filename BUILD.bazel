@@ -5,6 +5,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//tools/bazel:c_controller_transition.bzl", "c_controller_transition")
 load("//tools/bazel:platform_transition.bzl", "glibc_arch_transition")
 load("//tools/bazel:hermetic_actions.bzl", "check_env_file", "copy_file", "sha256_file")
+load("//tools/strimserver-deploy:packaging.bzl", "macos_deployment_package")
 
 check_env_file(
     name = "check_no_twitch_key",
@@ -219,6 +220,24 @@ sha256_file(
     src = ":strimserver_deployment_tar_cli_arm64",
     display_name = "strimserver-deployment-cli-arm64.tar",
     out = "strimserver-deployment-cli-arm64.tar.sha256",
+    tags = ["manual"],
+)
+
+macos_deployment_package(
+    name = "strimserver_deployment_tar_macos_arm64",
+    deploy_binary = "//tools/strimserver-deploy:strimserver-deploy",
+    obs_bundle = "//tools/obs-plugin:strimserver_output_plugin",
+    out = "strimserver-deployment-macos-arm64.tar.gz",
+    streamdeck_tar = "//tools/streamdeck-plugin:streamdeck_plugin_tar_gz",
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+sha256_file(
+    name = "strimserver_deployment_sha256_macos_arm64",
+    src = ":strimserver_deployment_tar_macos_arm64",
+    display_name = "strimserver-deployment-macos-arm64.tar.gz",
+    out = "strimserver-deployment-macos-arm64.tar.gz.sha256",
     tags = ["manual"],
 )
 

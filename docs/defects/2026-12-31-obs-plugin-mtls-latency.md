@@ -1206,3 +1206,80 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - `bazel build //tools/obs-plugin:streamer_config --host_platform=//tools/bazel:linux_arm64_glibc236 --platforms=//tools/bazel:macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> success.
 - `bazel build //tools/strimserver-deploy:strimserver-deploy --host_platform=//tools/bazel:linux_arm64_glibc236 --platforms=//tools/bazel:macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> fails in `external/+http_archive+curl/lib/curlx/strdup.c` with undeclared `explicit_bzero` (D-20-06).
 - `git diff --check` -> clean (no output).
+
+## Phase 21 — Installer restart orchestration and macOS deployment packaging
+
+### D-21-01 — Restart orchestration needs a deterministic process and timeout seam
+
+- Severity: Minor
+- Category: Design/Testability
+- Phase: 21
+- Date: 2027-01-01
+- Evidence: `tools/strimserver-deploy/src/restart.rs` adds `RestartControl` with `check`, `execute`, `interactive`, `confirm`, and `sleep` methods. Production uses `/usr/bin/pgrep`, `/usr/bin/pkill`, `/usr/bin/osascript`, and `/usr/bin/open`; tests use a fake control and `RestartSettings::disabled()` for existing install fixtures. The plan is built from `ProcessState`: OBS quits via `osascript -e 'tell application "OBS" to quit'`, waits, and relaunches with `open -a OBS`; Stream Deck stops with `pkill -x "Stream Deck"`, `pkill -f "Elgato Stream Deck"`, and `pkill -f "com.elgato.StreamDeck/Plugins/"` (orphan plugin cleanup included), waits, and relaunches with `open -a "Elgato Stream Deck"`. Waits are bounded to 20 attempts at 250 ms each. Non-interactive runs and declined prompts print the exact commands to stderr without executing them.
+- Root cause: Automated tests cannot inspect or kill host OBS/Stream Deck processes, and the retired `configure-local-encoder.zsh` behavior must be preserved without carrying the wrapper/LaunchAgent into the new installer.
+- Fix or disposition: Closed. Accepted trade-off: display strings are shell-quoted for manual copy/paste while execution passes argv directly to the child process, avoiding shell interpretation; prompt accepts Enter/`y`/`yes`, while EOF or skipped input prints manual commands. Timeout expiry warns and relaunches anyway, matching the retired script's bounded-wait behavior.
+- Regression test: `tools/strimserver-deploy/tests/restart_test.rs` (`plan_kills_streamdeck_and_orphan_plugins_before_relaunch`, `plan_stops_orphan_plugins_without_launching_streamdeck`, `plan_quits_and_relaunches_obs_and_streamdeck_in_order`, `plugin_matcher_handles_node_app_bundle_paths_and_orphans`, `interactive_restart_executes_stop_wait_and_launch`, `declining_restart_prints_manual_commands_without_executing`, `non_interactive_restart_prints_exact_manual_commands`, `idle_processes_do_not_prompt`, `wait_is_bounded_and_relaunches_after_timeout_with_warning`, `launch_failure_is_reported`).
+
+### D-21-02 — macOS arm64 deploy cross-build blocked by pinned curl defines and rules_rust `-oso_prefix` (closes D-20-06)
+
+- Severity: Major
+- Category: Failure-mode/Edge
+- Phase: 21
+- Date: 2027-01-01
+- Evidence: The Phase 20 failure was `external/+http_archive+curl/lib/curlx/strdup.c` rejecting undeclared `explicit_bzero` under the PureDarwin SDK. `third_party/curl/BUILD.curl` now selects macOS-only copts/defines (`CURL_OS="darwin"`, macOS CA paths, no `HAVE_EXPLICIT_BZERO`) while keeping Linux defines unchanged; `MODULE.bazel` adds `rules_rust_skip_indirect_oso_prefix.patch` so `-oso_prefix` is emitted only for the direct linker driver. After these corrections, `bazel build //tools/strimserver-deploy:strimserver-deploy --host_platform=//tools/bazel:linux_arm64_glibc236 --platforms=//tools/bazel:macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` succeeds and the deployment packaging target builds.
+- Root cause: Pinned external build configuration assumed Linux `explicit_bzero` availability and rules_rust emitted `-oso_prefix` to an indirect linker driver.
+- Fix or disposition: Closed. `//:strimserver_deployment_tar_macos_arm64` now compiles, links, signs, and packages the arm64 deploy binary, OBS plugin bundle, and Stream Deck bundle. Regression test: packager `archive_test` verifies the built package; `bazel test //tools/strimserver-deploy/...` passes.
+- Regression test: `tools/strimserver-deploy/packager/archive_test.go` (`TestBuiltMacOSArchive`), plus the Phase 21 verification record commands.
+
+### D-21-03 — macOS deployment packaging needs deterministic archive and Mach-O signature checks without host `codesign`
+
+- Severity: Minor
+- Category: Design/Build
+- Phase: 21
+- Date: 2027-01-01
+- Evidence: The Linux host has no `codesign` or Mach-O inspection utility for the package gate. `tools/strimserver-deploy/packager` is a pure-Go packager invoked by `//tools/strimserver-deploy/packaging.bzl` and `//:strimserver_deployment_tar_macos_arm64`. It writes fixed mtime `2000-01-01`, uid/gid `0`, directory mode `0755`, file modes `0755` for deploy/OBS binary and `0644` otherwise, sorted entries, gzip level best; verifies arm64 Mach-O `MH_EXECUTE`/`MH_BUNDLE`, ad-hoc `LC_CODE_SIGNATURE` CodeDirectory SHA-256 page hashes (including lld's 16 KB page size and linker-signed flag), identifiers, OBS plugin symbols and allowed `libSystem` linkage, Stream Deck manifest UUID/action/CodePath, absence of secret filenames and concrete PEM blocks, and stable ownership/modes in `verify`. `//:strimserver_deployment_tar_macos_arm64` includes `strimserver-deploy`, `strimserver-output.plugin`, and `cc.cmposer.strimserver.sdPlugin` beside each other for the installer's default source root.
+- Root cause: The packaging gate must run on the Linux host while producing an arm64 macOS archive that the installer can extract and use directly; invoking macOS-only tools is not available in automated tests.
+- Fix or disposition: Closed. Accepted trade-off: a focused Go Mach-O parser/signer replaces an external `codesign` dependency; it verifies existing lld signatures and ad-hoc signs unsigned deploy/OBS binaries, and rejects fat/universal Mach-O binaries because the package is arm64-only. Secret scanning rejects certificate/key-like filenames and concrete PEM blocks; source-map regex text is not treated as a secret.
+- Regression test: `tools/strimserver-deploy/packager/main_test.go` (deterministic rebuild byte equality, archive contents/modes, wrong architecture, unsigned OBS signing, secret filename/content rejection, manifest/path traversal rejection, tampered signature rejection, idempotent signing, forbidden names), `archive_test.go` (`TestBuiltMacOSArchive`).
+
+### D-21-04 — Install must reject wrong architecture and incompatible OBS bundles before writing
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 21
+- Date: 2027-01-01
+- Evidence: `InstallSettings` gains `arch` with default `std::env::consts::ARCH`; `validate_platform` rejects non-macOS with `install is only supported on macOS` and rejects non-arm64 with `install is only supported on arm64 macOS (detected architecture: <arch>)`. Before any config, PKI, or plugin writes, `verify_obs_bundle` checks `Contents/Info.plist` (`CFBundleExecutable=strimserver-output`, `cc.cmposer.strimserver.output`, `BNDL`) and the bundle binary as arm64 `MH_BUNDLE` with an `LC_CODE_SIGNATURE` load command. On macOS `strip_quarantine` runs `/usr/bin/xattr -dr com.apple.quarantine <path>` on installed OBS and Stream Deck bundles; non-macOS host tests cover the argument construction as a no-op path.
+- Root cause: The deployment tar is arm64-only and the installer's default source root is the extracted archive directory; accepting a wrong-architecture or incompatible bundle would produce deferred load failures after filesystem changes.
+- Fix or disposition: Closed. Accepted trade-off: architecture verification is exposed through `InstallSettings.arch` for host tests while production defaults to the compiled target architecture; quarantine stripping failure is reported as an install error rather than silently ignored.
+- Regression test: `tools/strimserver-deploy/tests/install_test.rs` (`install_rejects_incompatible_obs_plugin_before_writing`, `quarantine_command_strips_extended_attributes_recursively`, `install_is_rejected_outside_macos_and_help_is_available`, `install_from_extracted_tar_layout_installs_without_source_root_override`) and existing PKI-less validation tests.
+
+### D-21-05 — Secret content scan false-positived on the Stream Deck source map PEM regex
+
+- Severity: Minor
+- Category: Consistency/False-positive
+- Phase: 21
+- Date: 2027-01-01
+- Evidence: The built Stream Deck tar includes `bin/plugin.js.map`, whose bundled redaction regex contains the literal sequence `-----BEGIN [A-Z0-9 ]+-----` followed by an escape sequence, not certificate data. An initial broad `-----BEGIN ` scan rejected the package with `refusing to package secret-like content in .../bin/plugin.js.map`. `containsSecretMarker` now recognizes only concrete PEM headers (uppercase label, closing marker, newline, and base64 body) and still rejects real PEM blocks; secret filename checks remain unchanged.
+- Root cause: A text scan for any PEM header prefix is too broad for bundled JavaScript source maps that contain redaction patterns.
+- Fix or disposition: Closed. Accepted trade-off: the scanner rejects concrete PEM blocks and secret-like filenames rather than attempting entropy detection; the build gate and archive verifier both run the same check. Regression test: `main_test.go` (`TestBuildArchiveRejectsSecretMarkerContent`, `TestBuildArchiveVerifiesDeterministically`, `TestForbiddenSecretNames`) and `archive_test.go` (`TestBuiltMacOSArchive`).
+
+### D-21-06 — Sandboxed OBS tree artifact contains symlinked input files
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 21
+- Date: 2027-01-01
+- Evidence: `bazel-out/aarch64-fastbuild/bin/tools/obs-plugin/strimserver-output.plugin/Contents/Info.plist` is materialized as a sandbox symlink to its Bazel input. The packager initially failed with `read OBS bundle: refusing symlink in OBS bundle: Contents/Info.plist`. `addObsBundle` now resolves regular-file symlinks and copies their contents while still rejecting symlinked directories, symlinks escaping to non-regular targets, and unsupported entry types; source file modes are normalized by the archive writer.
+- Root cause: Bazel sandboxed tree-artifact inputs expose regular files as symlinks to the sandbox input root, unlike a real extracted bundle on disk.
+- Fix or disposition: Closed. The package still contains regular files and has no archive symlinks. Regression test: `TestBuildArchiveVerifiesDeterministically` and the actual Bazel deployment archive build in the Phase 21 verification record.
+
+### Phase 21 verification record
+
+- `bazel build //:strimserver_deployment_tar_macos_arm64 --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Build completed successfully`.
+- `bazel build //:strimserver_deployment_sha256_macos_arm64 --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> success; `strimserver-deployment-macos-arm64.tar.gz.sha256` matches `sha256sum` (`bc9ddb58c2f85c0243efb21bdbdcc78282f30aa4dc3969c1438b27a40900e1b7`).
+- `bazel test //tools/strimserver-deploy/... --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors` -> `Executed 6 out of 6 tests: 6 tests pass.` (`pki_cli_test`, `publish_cli_test`, `install_test`, `restart_test`, `packager:packager_test`, `packager:archive_test`).
+- `bazel build //tools/strimserver-deploy:strimserver-deploy //tools/strimserver-deploy/packager:packager --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> success; host binary `--help`, `install --help`, and non-macOS `install` rejection (`install is only supported on macOS`, exit 1) verified.
+- `bazel-bin/tools/strimserver-deploy/packager/packager_/packager verify bazel-bin/strimserver-deployment-macos-arm64.tar.gz` -> exit 0.
+- `tar -tvzf bazel-bin/strimserver-deployment-macos-arm64.tar.gz` -> 37 entries all under `strimserver-deploy-macos-arm64/`; deploy `0755`, OBS binary `0755`, directories `0755`, other files `0644`, owner `0/0`, mtime `2000-01-01`; required `strimserver-deploy`, `strimserver-output.plugin`, and `cc.cmposer.strimserver.sdPlugin` present; no old plugin ID, no `.crt`/`.key`/`.pem`/`streamer.json`/`.env` files.
+- `file` on extracted `strimserver-deploy` -> `Mach-O 64-bit arm64 executable`; extracted `strimserver-output.plugin/Contents/MacOS/strimserver-output` -> `Mach-O 64-bit arm64 bundle`; packager archive verifier confirms ad-hoc CodeDirectory hashes and identifiers.
+- `git diff --check` -> clean (no output).

@@ -12,6 +12,8 @@ use strimserver_openssl::{Certificate, Eku, Key};
 use zeroize::Zeroizing;
 
 use crate::Env;
+use crate::macho;
+use crate::restart::RestartSettings;
 use crate::pki::{CA_CERT_FILE, CLIENT_CERT_FILE, CLIENT_KEY_FILE};
 
 pub const STREAMER_CONFIG_FILE: &str = "streamer.json";
@@ -35,18 +37,22 @@ pub struct InstallOptions {
 #[derive(Debug, Clone)]
 pub struct InstallSettings {
     pub macos: bool,
+    pub arch: Option<String>,
     pub app_support_dir: Option<PathBuf>,
     pub system_bin_dir: Option<PathBuf>,
     pub source_root: Option<PathBuf>,
+    pub restart: RestartSettings,
 }
 
 impl Default for InstallSettings {
     fn default() -> Self {
         Self {
             macos: cfg!(target_os = "macos"),
+            arch: Some(std::env::consts::ARCH.to_owned()),
             app_support_dir: None,
             system_bin_dir: None,
             source_root: None,
+            restart: RestartSettings::default(),
         }
     }
 }
@@ -95,9 +101,7 @@ pub fn install(
     env: &Env,
     settings: &InstallSettings,
 ) -> Result<InstallSummary, String> {
-    if !settings.macos {
-        return Err("install is only supported on macOS".to_owned());
-    }
+    validate_platform(settings)?;
 
     let home = resolve_home(env)?;
     let config_dir = resolve_config_dir(env, &home);
@@ -125,6 +129,7 @@ pub fn install(
             source_obs.display()
         ));
     }
+    verify_obs_bundle(&source_obs)?;
     let source_streamdeck = source_root.join(STREAMDECK_PLUGIN_BUNDLE);
     if !source_streamdeck.is_dir() {
         return Err(format!(
@@ -153,6 +158,7 @@ pub fn install(
         .join("plugins")
         .join(OBS_PLUGIN_BUNDLE);
     install_bundle(&source_obs, &obs_target)?;
+    strip_quarantine(&obs_target)?;
 
     let streamdeck_plugins = app_support.join(STREAMDECK_DIR).join("Plugins");
     let old_bundle = streamdeck_plugins.join(OLD_STREAMDECK_PLUGIN_BUNDLE);
@@ -162,6 +168,7 @@ pub fn install(
         removed_artifacts.push(old_bundle);
     }
     install_bundle(&source_streamdeck, &streamdeck_target)?;
+    strip_quarantine(&streamdeck_target)?;
 
     for path in retire_paths(&home, &system_bin, &legacy_env_paths) {
         if remove_path_if_exists(&path)? {
@@ -188,6 +195,82 @@ pub fn install(
         migrated_profiles: profile_migration.migrated,
         warnings,
     })
+}
+
+fn validate_platform(settings: &InstallSettings) -> Result<(), String> {
+    if !settings.macos {
+        return Err("install is only supported on macOS".to_owned());
+    }
+    let arch = settings
+        .arch
+        .as_deref()
+        .unwrap_or(std::env::consts::ARCH);
+    if !matches!(arch, "aarch64" | "arm64") {
+        return Err(format!(
+            "install is only supported on arm64 macOS (detected architecture: {arch})"
+        ));
+    }
+    Ok(())
+}
+
+fn verify_obs_bundle(bundle: &Path) -> Result<(), String> {
+    let plist_path = bundle.join("Contents").join("Info.plist");
+    let plist = fs::read_to_string(&plist_path).map_err(|error| {
+        format!(
+            "failed to read OBS plugin Info.plist {}: {error}",
+            plist_path.display()
+        )
+    })?;
+    for required in [
+        "<key>CFBundleExecutable</key>",
+        "<string>strimserver-output</string>",
+        "<string>cc.cmposer.strimserver.output</string>",
+        "<string>BNDL</string>",
+    ] {
+        if !plist.contains(required) {
+            return Err(format!(
+                "OBS plugin bundle {} has an incompatible Info.plist: missing {}",
+                bundle.display(),
+                required
+            ));
+        }
+    }
+    let binary = bundle
+        .join("Contents")
+        .join("MacOS")
+        .join("strimserver-output");
+    macho::verify_arm64(&binary, macho::FILETYPE_BUNDLE, "OBS plugin binary")?;
+    Ok(())
+}
+
+pub fn quarantine_args(path: &Path) -> Vec<String> {
+    vec![
+        "-dr".to_owned(),
+        "com.apple.quarantine".to_owned(),
+        path.display().to_string(),
+    ]
+}
+
+#[cfg(target_os = "macos")]
+fn strip_quarantine(path: &Path) -> Result<(), String> {
+    let output = std::process::Command::new("/usr/bin/xattr")
+        .args(quarantine_args(path))
+        .output()
+        .map_err(|error| format!("failed to strip quarantine attributes from {}: {error}", path.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "failed to strip quarantine attributes from {}: {}",
+            path.display(),
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn strip_quarantine(_path: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 fn resolve_home(env: &Env) -> Result<PathBuf, String> {

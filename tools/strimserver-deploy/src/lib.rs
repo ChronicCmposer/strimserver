@@ -1,7 +1,9 @@
 pub mod cli;
 pub mod install;
+pub mod macho;
 pub mod pki;
 pub mod publish;
+pub mod restart;
 
 use std::ffi::OsString;
 use std::io::Write;

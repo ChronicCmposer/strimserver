@@ -53,7 +53,6 @@ _CURL_COPTS = [
     "-DHAVE_DLFCN_H=1",
     "-DHAVE_ENGINE_LOAD_BUILTIN_ENGINES=1",
     "-DHAVE_ERRNO_H=1",
-    "-DHAVE_EXPLICIT_BZERO=1",
     "-DHAVE_FCHMOD=1",
     "-DHAVE_FCNTL=1",
     "-DHAVE_FCNTL_H=1",
@@ -198,7 +197,6 @@ _CURL_COPTS = [
     "-DUSE_RESOLV_THREADED=1",
     "-DUSE_UNIX_SOCKETS=1",
     "-DHAVE_MSG_NOSIGNAL=1",
-    '-DCURL_OS="linux"',
     # Building libcurl itself: exports the public API (hidden-by-default
     # visibility is fine for the static archive the ddns binary links).
     "-DBUILDING_LIBCURL",
@@ -220,7 +218,13 @@ cc_library(
         "include/curl/*.h",
         "lib/**/*.h",
     ]),
-    copts = _CURL_COPTS,
+    copts = _CURL_COPTS + select({
+        "@//tools/bazel:is_macos_target": ['-DCURL_OS="darwin"'],
+        "//conditions:default": [
+            "-DHAVE_EXPLICIT_BZERO=1",
+            '-DCURL_OS="linux"',
+        ],
+    }),
     implementation_deps = [":curl_private_includes"],
     includes = ["include"],
     linkstatic = True,
@@ -231,13 +235,20 @@ cc_library(
         # HTTP-only build (curl_setup.h turns this into CURL_DISABLE_* for
         # every non-HTTP protocol -- all the ddns client needs).
         "HTTP_ONLY",
+    ] + select({
+        "@//tools/bazel:is_macos_target": [
+            'CURL_CA_BUNDLE=\\"/etc/ssl/cert.pem\\"',
+            'CURL_CA_PATH=\\"/etc/ssl\\"',
+        ],
         # Default CA locations for the FROM-scratch image (the bundle lands
         # at /etc/ssl/certs/ca-certificates.crt; see third_party/ca-certificates).
         # The \\" escapes survive Bazel's define tokenizer and reach clang as
         # a quoted string literal (the same form the BCR curl module uses).
-        'CURL_CA_BUNDLE=\\"/etc/ssl/certs/ca-certificates.crt\\"',
-        'CURL_CA_PATH=\\"/etc/ssl/certs\\"',
-    ],
+        "//conditions:default": [
+            'CURL_CA_BUNDLE=\\"/etc/ssl/certs/ca-certificates.crt\\"',
+            'CURL_CA_PATH=\\"/etc/ssl/certs\\"',
+        ],
+    }),
     linkopts = ["-lpthread"],
     deps = ["@mbedtls//:mbedtls"],
 )

@@ -1,0 +1,11 @@
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -1666,7 +1666,7 @@
+                 format_each = "--codegen=link-arg=%s",
+             )
+ 
+-            if remap_path_prefix != None and _should_add_oso_prefix(
++            if remap_path_prefix != None and ld_is_direct_driver and _should_add_oso_prefix(
+                 toolchain,
+             ):
+                 if ld_is_direct_driver:
