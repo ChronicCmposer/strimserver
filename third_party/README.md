@@ -29,7 +29,7 @@ the common labels. `tools/check-deps` inventories these pins and
 | `third_party/mbedtls` | TLS library for curl and `strim-ddns` |
 | `third_party/cares` | Asynchronous DNS resolver for curl |
 | `third_party/yyjson` | JSON parser used by native helpers |
-| `third_party/libobs` | Pinned OBS Studio 33.1.0 libobs headers for the macOS OBS output plugin |
+| `third_party/libobs` | Pinned OBS Studio libobs headers for the macOS OBS output plugin |
 | `third_party/puredarwin` | Pinned PureDarwin arm64 SDK inputs for the macOS cross-build |
 | `third_party/ca-certificates` | Pinned CA bundle for the runtime image |
 | `third_party/debian` | Pinned Debian donor packages for glibc and Stream Deck Node runtime |
