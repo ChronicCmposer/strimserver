@@ -1284,6 +1284,17 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: Bazel sandboxed tree-artifact inputs expose regular files as symlinks to the sandbox input root, unlike a real extracted bundle on disk.
 - Fix or disposition: Closed. The package still contains regular files and has no archive symlinks. Regression test: `TestBuildArchiveVerifiesDeterministically` and the actual Bazel deployment archive build in the Phase 21 verification record.
 
+### D-21-07 — LLVM macOS toolchain injects Foundation into the deploy binary
+
+- Severity: Minor
+- Category: Compatibility
+- Phase: 21
+- Date: 2027-01-01
+- Evidence: After Phase 13 moved macOS cross-builds to `@llvm//toolchain:linux_aarch64_to_macos_aarch64`, `bazel build //:strimserver_deployment_tar_macos_arm64` failed in the packager with `strimserver-deploy links unexpected dylib "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation"`. The LLVM macOS toolchain args append `-Wl,-framework,Foundation` to all link actions, while the deploy binary uses no Foundation symbols.
+- Root cause: The registered LLVM macOS toolchain links Foundation by default, unlike the previous Zig toolchain; `strimserver-deploy` must link only `libSystem.B.dylib` per the macOS packaging gate.
+- Fix or disposition: Closed. `tools/strimserver-deploy/BUILD.bazel` adds `-Clink-arg=-Wl,-dead_strip_dylibs` for `//tools/bazel:is_macos_target`, so the linker drops the unreferenced Foundation load command without changing the binary's behavior or the LLVM toolchain defaults. Linux deploy builds are unchanged.
+- Regression test: `bazel build //:strimserver_deployment_tar_macos_arm64 //:strimserver_deployment_sha256_macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed.
+
 ### Phase 21 verification record
 
 - `bazel build //:strimserver_deployment_tar_macos_arm64 --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Build completed successfully`.

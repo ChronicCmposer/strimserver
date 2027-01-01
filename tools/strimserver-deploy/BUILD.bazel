@@ -31,6 +31,10 @@ rust_binary(
     srcs = ["src/main.rs"],
     crate_name = "strimserver_deploy_bin",
     edition = "2024",
+    rustc_flags = select({
+        "//tools/bazel:is_macos_target": ["-Clink-arg=-Wl,-dead_strip_dylibs"],
+        "//conditions:default": [],
+    }),
     deps = [":strimserver_deploy"],
 )
 
