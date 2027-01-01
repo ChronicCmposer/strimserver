@@ -131,6 +131,7 @@ fn offline_probe_rejects_a_video_only_source() {
         video_encoder: VideoEncoderConfig::default(),
         audio_bitrate: 0,
         mux_config: MuxConfig::default(),
+        obs_sei_uuid: strimserver_v2::media::sei::DEFAULT_OBS_SEI_UUID,
     };
     let error = match MediaTaskResources::initialize(
         &config,
@@ -216,6 +217,7 @@ fn d138_run_media_adopts_and_retains_a_live_publisher() {
         video_encoder: VideoEncoderConfig::default(),
         audio_bitrate: 0,
         mux_config: MuxConfig::default(),
+        obs_sei_uuid: strimserver_v2::media::sei::DEFAULT_OBS_SEI_UUID,
     };
 
     let sessions: Arc<LiveSessionSource> = Arc::new(SessionSource::new());
