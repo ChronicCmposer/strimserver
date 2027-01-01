@@ -8,7 +8,7 @@ exports_files([
 ])
 
 exports_files(
-    glob(["overlay/**"]),
+    glob(["patches/**"]),
     visibility = ["//visibility:public"],
 )
 

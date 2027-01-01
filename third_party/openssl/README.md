@@ -16,7 +16,7 @@ source archive. `libssl` depends on `libcrypto`; consumers link
 | Repo / package | `@openssl` / `third_party/openssl` |
 
 `MODULE.bazel` fetches the archive through a standard `http_archive` rule whose
-`files` overlay map applies the committed generated files and `BUILD.openssl`.
+`patches` list applies the committed generated-file patch and `BUILD.openssl`.
 
 ## Build shape
 
@@ -33,15 +33,17 @@ Disabling assembly keeps the generated configuration portable across Linux
 amd64, Linux arm64, and the later macOS arm64 build; the accepted trade-off is
 lower raw crypto speed than an assembly build.
 
-## Generated overlay (`overlay/`)
+## Generated configuration patch (`patches/`)
 
 OpenSSL generates public headers, internal config headers, DER OID tables,
 `crypto/params_idx.c`, and `crypto/buildinf.h` from `.in` templates during its
-configure/build step. Those outputs are committed under `overlay/` and overlaid
-by the `http_archive` `files` map, and the same overlay can be reused unchanged
+configure/build step. Those outputs are committed as
+`patches/openssl_generated_config.patch` and applied by the `http_archive`
+`patches` list (`patch_strip = 1`), and the same patch can be reused unchanged
 for the macOS arm64 build.
 
 To regenerate, extract the pinned tarball, run OpenSSL's `Configure` with
 `no-shared no-asm no-tests no-docs no-apps` and a fixed `SOURCE_DATE_EPOCH`,
 generate the files through the generated Makefile and `util/mkbuildinf.pl`,
-and copy the same paths into `overlay/`.
+and encode the same paths relative to the archive root in
+`patches/openssl_generated_config.patch`.
