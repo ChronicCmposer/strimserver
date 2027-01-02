@@ -417,6 +417,21 @@
         }
       }
     },
+    "//third_party/libsrt:libsrt-module-extension.bzl%libsrt": {
+      "general": {
+        "bzlTransitiveDigest": "VHgWt1MAVzfyZiaz8y2UUQUcpboDCS+w1Rc/eXHqx68=",
+        "usagesDigest": "b+fPTxRgfYkW/DJlQhUujg1i73p7XxQPVUHUgVZyLPc=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "libsrt": {
+            "repoRuleId": "@@//third_party/libsrt:libsrt-module-extension.bzl%_libsrt_archive",
+            "attributes": {
+              "pin": "@@//third_party/libsrt:pin.json"
+            }
+          }
+        }
+      }
+    },
     "//third_party/linters:linters-module-extension.bzl%linters": {
       "general": {
         "bzlTransitiveDigest": "cIC3Cm5KIaWYvcBwrjZVIn0waB1SY85kwpXeZaUl2iE=",

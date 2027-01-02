@@ -1,8 +1,8 @@
 /*
- * Smoke test for the vendored SRT 1.5.7 build (OpenSSL EVP crypto backend).
+ * Smoke test for the vendored SRT build (OpenSSL EVP crypto backend).
  *
  * Starts the SRT runtime, checks the compiled-in version against the
- * committed version.h, then performs a real encrypted loopback round trip:
+ * generated version.h, then performs a real encrypted loopback round trip:
  * a listener and a caller on 127.0.0.1 both configured with SRTO_PASSPHRASE
  * and the caller with SRTO_PBKEYLEN, completing the SRT handshake, sending a
  * small message, and receiving it on the other side. This exercises the
