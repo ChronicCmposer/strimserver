@@ -1033,6 +1033,17 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Fix or disposition: Closed. Updated the extractor path and fixtures; kept S3 object keys unchanged so existing publish/install references remain valid. Publish script behavior unchanged.
 - Regression test: `bazel test //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test //tools/check-deps:expected_pins_values_test --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 3 out of 3 tests: 3 tests pass.`
 
+### D-17-06 — PR #62 review: committed production host default in Stream Deck config
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 17
+- Date: 2027-01-02
+- Evidence: PR #62 review comment on `tools/streamdeck-plugin/src/client/config.ts:4`: do not commit `DEFAULT_SERVER_HOST`; demand the server host from configuration with no default value. The branch committed a production controller hostname in `DEFAULT_SERVER_HOST`, fell back to it when `server.host` was omitted, returned default settings when `streamer.json` was missing, and used the production host in `config.test.ts`, `transport.test.ts`, and the `README.md` Stream Deck section.
+- Root cause: The Phase 17 plugin inherited a hardcoded controller hostname and default-settings fallback instead of requiring the shared `streamer.json` configuration, which risks shipping the production identifier and silently targeting an unintended controller when configuration is absent.
+- Fix or disposition: Closed. Removed `DEFAULT_SERVER_HOST` and all runtime fallback behavior: `parseStreamerConfig` now requires a `server` object with a non-empty `server.host`, and `loadStreamerSettings` raises `ConfigError` for a missing (`streamer.json is missing: ...`) or unreadable (`cannot read streamer.json: ...`) file instead of returning defaults. `server.controller_port` and `server.request_timeout_ms` retain their defaults. `README.md` now documents `server.host` as required; tests use `controller.example.test` and no longer commit a production hostname.
+- Regression test: `bazel test //tools/streamdeck-plugin:all --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors` -> `Executed 1 out of 1 test: 1 test passes.` (config 23 tests, including missing/empty host and missing/unreadable file cases); `bazel build //tools/streamdeck-plugin:build //tools/streamdeck-plugin:streamdeck_plugin_bundle //tools/streamdeck-plugin:streamdeck_plugin_tar_gz //tools/streamdeck-plugin:manifest --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `git diff --check` clean.
+
 ### Phase 17 verification record
 
 - `bazel test //tools/streamdeck-plugin:all --jobs=1 --nocache_test_results --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 1 out of 1 test: 1 test passes.` (all five client test files).

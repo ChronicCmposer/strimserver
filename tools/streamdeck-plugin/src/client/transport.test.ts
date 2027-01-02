@@ -191,7 +191,7 @@ test("requestHttps rejects plaintext and invalid controller URLs", async () => {
       /https required/,
    );
    await assert.rejects(
-      requestHttps("http://strim.cmposer.cc:4000/control", { tls: TLS }),
+      requestHttps("http://controller.example.test:4000/control", { tls: TLS }),
       /https required/,
    );
    await assert.rejects(requestHttps("not a url", { tls: TLS }), /invalid controller URL/);
@@ -199,11 +199,11 @@ test("requestHttps rejects plaintext and invalid controller URLs", async () => {
 
 test("connectWebSocket rejects plaintext and invalid websocket URLs", () => {
    assert.throws(
-      () => connectWebSocket("ws://strim.cmposer.cc:4000/subscribe", TLS, CALLBACKS),
+      () => connectWebSocket("ws://controller.example.test:4000/subscribe", TLS, CALLBACKS),
       /wss required/,
    );
    assert.throws(
-      () => connectWebSocket("https://strim.cmposer.cc:4000/subscribe", TLS, CALLBACKS),
+      () => connectWebSocket("https://controller.example.test:4000/subscribe", TLS, CALLBACKS),
       /wss required/,
    );
    assert.throws(() => connectWebSocket("not a url", TLS, CALLBACKS), /invalid websocket URL/);

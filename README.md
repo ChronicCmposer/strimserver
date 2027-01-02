@@ -1341,7 +1341,7 @@ The plugin reads its non-secret controller settings from the
 shared `streamer.json` in the strimserver config directory
 (`$XDG_CONFIG_HOME/strimserver/streamer.json`, falling back
 to `~/.config/strimserver/streamer.json`): `server.host`
-(default `strim.cmposer.cc`) and `server.controller_port`
+(required) and `server.controller_port`
 (default `4000`, matching `CONTROLLER_HTTP_PORT`). Client
 credentials come from `client.crt`, `client.key`, and
 `ca.crt` in the sibling `pki/` directory, or in
