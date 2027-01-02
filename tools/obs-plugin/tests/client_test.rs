@@ -51,10 +51,10 @@ fn descriptor_response(cache_control: &str, content_type: &str) -> HttpResponse 
 #[test]
 fn request_line_headers_and_content_length_are_exact() {
     let body = br#"{"schema_version":1,"probe":{"sent":5,"received":5,"min_rtt_us":1,"median_rtt_us":2,"max_rtt_us":3}}"#;
-    let request = build_request("strim.cmposer.cc", 4000, body);
+    let request = build_request("controller.example.test", 4000, body);
     let (head, rest) = request.split_once("\r\n\r\n").expect("head");
     assert!(head.starts_with("POST /ingest/credentials HTTP/1.1\r\n"));
-    assert!(head.contains("Host: strim.cmposer.cc:4000\r\n"));
+    assert!(head.contains("Host: controller.example.test:4000\r\n"));
     assert!(head.contains("Content-Type: application/json\r\n"));
     assert!(head.contains("Cache-Control: no-store\r\n"));
     assert!(head.contains(&format!("Content-Length: {}\r\n", body.len())));
@@ -581,7 +581,8 @@ fn tracker_reports_changed_selection_on_refresh() {
     assert_eq!(third.selection.interface, "en6");
     assert_eq!(third.selection.address, ip("192.0.2.20"));
 
-    let streamer = StreamerConfig::default();
+    let mut streamer = StreamerConfig::default();
+    streamer.server.host = "controller.example.test".to_owned();
     streamer.validate().expect("default");
     assert_eq!(streamer.server.request_timeout_ms, 5000);
 }
