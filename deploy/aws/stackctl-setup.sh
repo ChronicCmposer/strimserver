@@ -22,6 +22,10 @@ readonly NVME_MOUNT="${NVME_MOUNT:-/mnt/nvme}"
 readonly INSTANCE_STORE_MODEL="Amazon EC2 NVMe Instance Storage"
 readonly SERVICE_USER="${STRIMSERVER_SERVICE_USER:-ec2-user}"
 readonly TWITCH_PARAM="/${PROJECT}/twitch-stream-key"
+readonly TLS_DIR="${NVME_MOUNT}/tls"
+readonly TLS_SERVER_CERT_PARAM="/${PROJECT}/tls/server-cert"
+readonly TLS_SERVER_KEY_PARAM="/${PROJECT}/tls/server-key"
+readonly TLS_CA_CERT_PARAM="/${PROJECT}/tls/ca-cert"
 readonly IMDS_BASE="${IMDS:-http://169.254.169.254}"
 
 log() {
@@ -131,6 +135,36 @@ fetch_ssm_securestring() {
    value="$(printf '%s' "$response" | sed -n 's/.*"Value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
    [ -n "$value" ] || die "SSM returned no Value for ${param}"
    printf '%s' "$value"
+}
+
+fetch_tls_material() {
+   local region="$1"
+   local tmp_dir entries param filename destination
+   [ -n "$region" ] || die "cannot determine the AWS region for TLS material"
+
+   tmp_dir="$(mktemp -d "${NVME_MOUNT}/.tls.XXXXXX")" \
+      || die "could not create a temporary TLS directory"
+   entries="${TLS_SERVER_CERT_PARAM}:server.crt"$'\n'
+   entries+="${TLS_SERVER_KEY_PARAM}:server.key"$'\n'
+   entries+="${TLS_CA_CERT_PARAM}:ca.crt"
+
+   while IFS=: read -r param filename; do
+      [ -n "$param" ] || continue
+      destination="${tmp_dir}/${filename}"
+      ( fetch_ssm_securestring "$param" "$region" ) >"$destination" \
+         || { rm -rf "$tmp_dir"; die "failed to fetch TLS parameter ${param} from SSM"; }
+      [ -s "$destination" ] \
+         || { rm -rf "$tmp_dir"; die "SSM returned empty TLS parameter ${param}"; }
+      chmod 600 "$destination" \
+         || { rm -rf "$tmp_dir"; die "failed to chmod 600 ${filename}"; }
+      chown root:root "$destination" \
+         || { rm -rf "$tmp_dir"; die "failed to chown root:root ${filename}"; }
+   done <<<"$entries"
+
+   chmod 700 "$tmp_dir" || { rm -rf "$tmp_dir"; die "failed to chmod 700 TLS directory"; }
+   chown root:root "$tmp_dir" || { rm -rf "$tmp_dir"; die "failed to chown root:root TLS directory"; }
+   rm -rf "$TLS_DIR" || { rm -rf "$tmp_dir"; die "failed to replace TLS directory"; }
+   mv "$tmp_dir" "$TLS_DIR" || { rm -rf "$tmp_dir"; die "failed to install TLS directory"; }
 }
 
 # --- NVMe instance store ---------------------------------------------------
@@ -351,6 +385,7 @@ main() {
 
    mount_instance_store
    stage_bundle
+   fetch_tls_material "$(resolve_region)"
    render_env
 
    cd "$NVME_MOUNT"

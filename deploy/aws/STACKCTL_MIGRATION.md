@@ -69,10 +69,10 @@ described below.
 
 ### Re-vendoring
 
-- Both `deploy/stackctl-operator.yaml` and `deploy/stackctl-infra.yaml` are
-  copied **verbatim** from stackctl v0.2.0 with only the prepended line-1
-  header
-  `# Vendored from stackctl v0.2.0 -- re-copy on upgrade (see STACKCTL_MIGRATION.md).`
+- `deploy/stackctl-operator.yaml` is copied from stackctl v0.3.3 and
+  `deploy/stackctl-infra.yaml` from stackctl v0.2.0, each with only the
+  prepended line-1 header
+  `# Vendored from stackctl vX.Y.Z -- re-copy on upgrade (see STACKCTL_MIGRATION.md).`
   Because the header is a single prepended line, `AWSTemplateFormatVersion:
   "2010-09-09"` is restored at line 2 of each file.
 - Do not hand-edit policy content; re-copy on every pin move and re-run the
@@ -103,6 +103,7 @@ live, no maintenance window is required.
 | `deploy/aws/strimserver-{infra,operator}.yaml` | Vendored canonical `deploy/stackctl-*.yaml` |
 | On-box `setup_strimserver` + `deploy.sh` | stackctl fetch/verify/extract + `stackctl-setup.sh` + `deploy.sh` |
 | Twitch key scp'd by `setup_strimserver` | SSM SecureString `/strimserver/twitch-stream-key` read at boot |
+| Server TLS in deploy bundle (none) | SSM SecureStrings `/strimserver/tls/{server-cert,server-key,ca-cert}` read at boot into `/mnt/nvme/tls/` (`0600`, root:root) and bind-mounted read-only at `/run/secrets/tls` |
 | On-box `strim-ddns.{service,timer}` + verify unit | Retired; stackctl owns DDNS updates (`DDNS_ONBOX=false`) |
 | Unversioned `releases/` history | Fresh `releases/<tag>/` history from the next tag |
 
@@ -111,11 +112,12 @@ Session Manager is **not carried over**: the old stack set
 `AmazonSSMManagedInstanceCore`. SSH from `OPERATOR_CIDR` is the access path.
 Ingress mapping (slots start at 0 because the SSH rule is separate):
 
-- `INGRESS_TCP=4000:104.218.148.0/24,2222:104.218.148.0/24` -- controller and
+- `INGRESS_TCP=4000:<operator-cidr>,2222:<operator-cidr>` -- controller and
   experimental OpenSSH, both operator-restricted.
-- `INGRESS_UDP=9000:104.218.148.0/24` -- SRT ingest. **Settled (operator)**:
-  scoped to the operator CIDR to match today's exposure exactly (the old stack
-  had `IngestCidr=104.218.148.0/24`, not world-open). Widen only deliberately.
+- `INGRESS_UDP=9000:<operator-cidr>,9001:<operator-cidr>` -- SRT ingest and
+  the UDP latency probe (`UDP_PROBE_PORT=9001`). **Settled (operator)**: scoped
+  to the operator CIDR to match today's exposure exactly (the old stack had
+  `IngestCidr=<operator-cidr>`, not world-open). Widen only deliberately.
 - Ordinary SSH (22) stays the template's conditional `SshIngress` from
   `OPERATOR_CIDR`.
 
@@ -145,7 +147,7 @@ annotated-tag sequence, latest `v1.0.79`).
       mints + writes the `[strimserver]` profile key. The old user's secret is
       not needed; the old key dies with the old stack.
 - [ ] Create `deploy/aws/.env` from `.env.example` with real values
-      (`OPERATOR_CIDR=104.218.148.0/24`, `KEY_NAME`, `SSH_IDENTITY`,
+      (`OPERATOR_CIDR=<operator-cidr>`, `KEY_NAME`, `SSH_IDENTITY`,
       `DDNS_DOMAIN`, `IMAGE_BUILDER_PARENT_IMAGE=ami-0eb917ce8b21a5a71`,
       `INSTANCE_TYPES_AMD64=g4dn.xlarge`, `ROOT_VOLUME_SIZE=100`).
 - [ ] Lower the DDNS record TTL in Namecheap (still worthwhile: the record may
@@ -202,14 +204,15 @@ annotated-tag sequence, latest `v1.0.79`).
       # then the same command without --dry-run
 
 - [ ] Rendered security group verified: TCP 4000 + 2222 from
-      `104.218.148.0/24`, UDP 9000 per the decision above, SSH 22 from
-      `104.218.148.0/24`.
+      `<operator-cidr>`, UDP 9000 + 9001 per the decision above, SSH 22 from
+      `<operator-cidr>`.
 
 ### Phase 3 -- Launch cutover
 
 - [ ] `bazel run --config=release //deploy/aws:stackctl -- launch` succeeds; `stackctl-setup.sh`
-      mounted the instance store, fetched the Twitch key from SSM, rendered
-      `config/strimserver.env`, and `deploy.sh` exited 0.
+      mounted the instance store, fetched the Twitch key and `/strimserver/tls/*`
+      from SSM into `/mnt/nvme/tls/`, rendered `config/strimserver.env`, and
+      `deploy.sh` exited 0.
 - [ ] Instance carries the new project tags; DDNS points at the new IP; the
       dedicated stackctl known-hosts store is used.
 - [ ] `bazel run --config=release //deploy/aws:stackctl -- terminate` is now
@@ -242,7 +245,14 @@ Keep `ENABLE_DDNS="false"` in `core/strimserver.env`. The old
 
 ## Vendored templates
 
-`deploy/stackctl-operator.yaml` and `deploy/stackctl-infra.yaml` are copied
-verbatim from stackctl v0.2.0 (plus the single prepended source-version header
-comment). Re-copy both files whenever the `git_override` pin moves, then re-run
-the two checker commands above.
+`deploy/stackctl-operator.yaml` (stackctl v0.3.3) and
+`deploy/stackctl-infra.yaml` (stackctl v0.2.0) are copied with the single
+prepended source-version header comment, plus the project-local SSM policy
+delta in the operator template: the instance role `OnboxSecretRead` statement
+is scoped to `${ProjectName}/twitch-stream-key` and `${ProjectName}/tls/*`; the
+operator
+`DdnsSecretRead` statement is scoped to `${ProjectName}/ddns/password`; and the
+operator policy adds `TlsSecretManage` (`ssm:GetParameter` +
+`ssm:PutParameter` on `${ProjectName}/tls/*`). Re-copy both files whenever the
+`git_override` pin moves, re-apply that delta, then re-run the two checker
+commands above.

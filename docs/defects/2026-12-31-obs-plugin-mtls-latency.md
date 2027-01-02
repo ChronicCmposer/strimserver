@@ -536,3 +536,71 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: Phase 8 scope requires the echo loop and rate limiting, not new metrics or health fields, and the stateless path avoids unbounded logging from unauthenticated UDP traffic.
 - Fix or disposition: Accepted trade-off. Dropping malformed or excess datagrams silently prevents log flooding from spoofed traffic; operators still see startup bind failures and receive failures from the probe tests. Metrics can be added when the telemetry phase assigns probe counters.
 - Regression test: `probe_echo_test::malformed_and_oversized_datagrams_are_ignored`; `probe_echo_test::echo_listener_rate_limits_a_source`; `probe_echo_test::echo_stops_when_shutdown`.
+
+## Phase 9 — Server deployment plumbing
+
+### D-09-01 — Phase 9 policy changes make `deploy/stackctl-operator.yaml` differ from the vendored stackctl template
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 9
+- Date: 2027-01-01
+- Evidence: Before Phase 9, both operator and infra templates matched their vendored stackctl template copies (operator v0.3.3, infra v0.2.0) except for the header comment, and `deploy/aws/STACKCTL_MIGRATION.md` told operators to re-copy them verbatim. Phase 9 requires the instance role to read only `/strimserver/{twitch-stream-key, tls/*}` and the operator to publish `/strimserver/tls/*`; the template now carries a project-local policy delta (`OnboxSecretRead` scoped to two resource ARNs, `DdnsSecretRead` scoped to `${ProjectName}/ddns/password`, new `TlsSecretManage` statement).
+- Root cause: The canonical stackctl v0.2.0 template predates the mTLS PKI SSM parameters and uses a project-wide SSM wildcard for on-box secret reads.
+- Fix or disposition: Closed with documented local delta. Updated `deploy/aws/STACKCTL_MIGRATION.md` *Re-vendoring* to list the exact delta to re-apply after any stackctl pin move, and verified the edited template with `bazel run --jobs=1 @stackctl//deploy/check:template_check -- operator "$PWD/deploy/stackctl-operator.yaml"` (pass). `deploy/stackctl-infra.yaml` is unchanged and also checker-clean.
+- Regression test: `deploy/aws:deploy_phase9_test` (`TestPhase9OperatorPolicyScopesTlsSsmParameters`) asserts the scoped secret resources, `TlsSecretManage`, and absence of project-wide `Resource: ...parameter/${ProjectName}/*` secret statements.
+
+### D-09-02 — Server TLS private key is materialized on instance-store scratch
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 9
+- Date: 2027-01-01
+- Evidence: `deploy/aws/stackctl-setup.sh::fetch_tls_material` writes `/mnt/nvme/tls/server.key` as `root:root` `0600` under a `0700` directory from SSM SecureString decryption; the unit mounts `/mnt/nvme/tls` read-only at `/run/secrets/tls`. `/mnt/nvme` is EC2 instance-store, lost on stop/terminate, and the repository, image, and deployment tar still contain no certificate or key material.
+- Root cause: The Phase 9 plan explicitly places fetched TLS material under `/mnt/nvme/tls`; instance-store volumes are ephemeral scratch not covered by EBS volume encryption settings.
+- Fix or disposition: Accepted trade-off from the plan. File/directory permissions restrict host access to root, the mount is read-only in the container, and the key disappears with the instance store; a new instance re-fetches from SSM. Revisit if an operator requires encrypted-at-rest storage or KMS-backed parameter encryption for these values.
+- Regression test: `deploy/aws:deploy_phase9_test` (`TestFetchTlsMaterialWritesPinnedFiles`) asserts `0600` files, `0700` directory, `root:root` ownership, and exact SSM parameter fetch order.
+
+### D-09-03 — UDP probe port and `INGRESS_UDP` must be kept in sync manually
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 9
+- Date: 2027-01-01
+- Evidence: `deploy/aws/.env.example` sets `INGRESS_UDP=9000:<operator-cidr>,9001:<operator-cidr>`, while `core/strimserver.env.example` sets `UDP_PROBE_PORT="9001"`. No template or stackctl expansion derives the ingress rule from `UDP_PROBE_PORT`; an operator changing the server probe port must edit both files and re-deploy the infra stack.
+- Root cause: stackctl expands comma-list `INGRESS_UDP` into indexed CloudFormation parameters independently of the server env file, and `UDP_PROBE_PORT` was introduced in Phase 6 with the default `9001`.
+- Fix or disposition: Accepted trade-off with explicit documentation. `deploy/aws/README.md` and `deploy/aws/STACKCTL_MIGRATION.md` call out the matching `9001` values and operator-CIDR restriction, and a hermetic test pins both examples together.
+- Regression test: `deploy/aws:deploy_phase9_test` (`TestPhase9DeployIngressConfigIncludesUdpProbe`) asserts `INGRESS_TCP`/`INGRESS_UDP` preserve the existing rules, add UDP `9001` from `OPERATOR_CIDR` only, and never expose a world CIDR; the same test asserts the env example carries `UDP_PROBE_PORT=9001`.
+
+### D-09-04 — Host-generated SRT passphrase and local encoder print remain unchanged
+
+- Severity: Minor
+- Category: Behavior/Compatibility
+- Phase: 9
+- Date: 2027-01-01
+- Evidence: `deploy/aws/deploy.sh` still generates `/mnt/nvme/srt-passphrase` (`root:root`, `0600`) and prints the `configure-local-encoder.zsh --strimserver-host ... --passphrase ...` command; `deploy/aws/stackctl-setup.sh` fetches only `/strimserver/twitch-stream-key` and `/strimserver/tls/*` from SSM. No SRT passphrase SSM parameter exists, and the Phase 8 `/ingest/credentials` descriptor already returns the runtime passphrase over mTLS.
+- Root cause: Phase 9 scope keeps SRT passphrase runtime plumbing server-side and defers client plugin/CLI changes, including any future client credential flow; the legacy local-encoder print was not part of the obsolete SSM secret fetch list.
+- Fix or disposition: Accepted disposition. Server-side passphrase generation and the read-only container mount stay intact so existing encoder setup continues to work; remove or replace the printed encoder command only when the OBS plugin/client CLI phases land.
+- Regression test: `deploy/aws:stackctl_render_env_test`, `deploy/aws:deploy_helpers_test`, and `core/v2:tests/http_test` (`ingest_credentials_*`) continue to pass; Phase 9 did not alter deploy passphrase generation.
+
+### D-09-05 — TLS fetch validates presence but not PEM syntax
+
+- Severity: Nitpick
+- Category: Missing/Underspecified
+- Phase: 9
+- Date: 2027-01-01
+- Evidence: `fetch_tls_material` fails closed when `ssm:GetParameter` fails or when a parameter yields an empty value, and writes decrypted bytes to `server.crt`, `server.key`, and `ca.crt`; it does not parse the PEM or verify the certificate/key pair before handing off to `deploy.sh`. A malformed or mismatched value is caught by the server's TLS loading at startup instead.
+- Root cause: The setup script intentionally uses only the existing `curl`/`openssl` SigV4 SSM helper and `openssl` is available only for request signing, while the plan's verification asks for fetch failure, file modes, and pre-start failure when a file is missing, not certificate/key validation.
+- Fix or disposition: Accepted trade-off. Missing and empty parameters fail before server start; malformed PEM fails closed when the control listener loads its certificate/key/CA from `/run/secrets/tls`, so bad material never serves plaintext or starts successfully.
+- Regression test: `deploy/aws:deploy_phase9_test` covers fetch success, missing parameters for all three files, empty values, and `main` aborting before `deploy.sh`; server TLS load rejection is covered by the Phase 6/7 TLS tests.
+
+### D-09-06 — Concrete operator CIDR appeared in committed documentation and example files
+
+- Severity: Minor
+- Category: Security
+- Phase: 9
+- Date: 2027-01-01
+- Evidence: PR #54 review identified a concrete operator CIDR committed in `deploy/aws/.env.example` and `deploy/aws/STACKCTL_MIGRATION.md`; the value is operator-specific network information and must be populated by the operator.
+- Root cause: Phase 9 copied the live operator CIDR from the migration inventory into example and documentation files instead of placeholders.
+- Fix: Replaced committed operator CIDRs with `<operator-cidr>` placeholders in `deploy/aws/.env.example` and `deploy/aws/STACKCTL_MIGRATION.md`; operators now populate `OPERATOR_CIDR` and the ingress CIDRs themselves.
+- Regression test: `deploy/aws:deploy_phase9_test` (`TestPhase9DeployIngressConfigIncludesUdpProbe`) continues to validate the example ingress rules against `OPERATOR_CIDR` and rejects world-open CIDRs.

@@ -271,6 +271,24 @@ go_test(
 )
 
 go_test(
+    name = "deploy_phase9_test",
+    size = "small",
+    srcs = ["deploy_phase9_test.go"],
+    data = [
+        "//core:strimserver.env.example",
+        "//deploy:stackctl-infra.yaml",
+        "//deploy:stackctl-operator.yaml",
+        "//third_party/shell-userland:bin",
+        "//tools/deploytest/fakecmd:fakecmd",
+        ".env.example",
+        "stackctl-setup.sh",
+        "strimserver-v2.service.template",
+    ],
+    deps = ["//tools/deploytest"],
+    pure = "on",
+)
+
+go_test(
     name = "stackctl_render_env_test",
     size = "small",
     srcs = ["stackctl_render_env_test.go"],
