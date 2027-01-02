@@ -2,6 +2,14 @@
     use std::time::{Duration, Instant};
 
     #[test]
+    fn packet_payload_exposes_the_allocated_bytes_and_empty_packets_are_empty() {
+        let empty = Packet::new().expect("empty packet allocates");
+        assert!(empty.payload().is_empty());
+        let packet = Packet::new_with_payload(16, 0, 0, false).expect("payload packet allocates");
+        assert_eq!(packet.payload().len(), 16);
+    }
+
+    #[test]
     fn software_hevc_decoder_constructs_and_opens() {
         let mut decoder = Decoder::new("hevc").expect("pinned libav exposes the hevc decoder");
         decoder.set_thread_count(1).expect("thread count is settable");

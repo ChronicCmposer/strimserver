@@ -57,6 +57,7 @@
             srt_exit_ns: 2,
             srt_wait_ns: 3,
             srt_bytes: 4,
+            srt_recv: RawTiming::default().srt_recv,
             read_enter_ns: 5,
             read_exit_ns: 6,
         };
@@ -72,6 +73,7 @@
             srt_exit_ns: 2,
             srt_wait_ns: 3,
             srt_bytes: 4,
+            srt_recv: RawTiming::default().srt_recv,
             read_enter_ns: 5,
             read_exit_ns: 6,
         }

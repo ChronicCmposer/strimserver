@@ -156,6 +156,8 @@ fn run_daemon() -> Result<(), String> {
         summary_seconds: config.telemetry_summary_seconds,
         buffer_seconds: config.telemetry_buffer_seconds,
         sse_max_clients: config.telemetry_sse_max_clients as usize,
+        clock_anchor_seconds: config.telemetry_clock_anchor_seconds,
+        clock_step_warn_ns: config.telemetry_clock_step_warn_ms.saturating_mul(1_000_000),
     };
     let mut telemetry = strimserver_v2::telemetry::TelemetryService::start(
         telemetry_config,

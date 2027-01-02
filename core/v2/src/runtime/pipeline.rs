@@ -114,6 +114,7 @@ pub(super) struct RuntimeConfig {
     pub(super) video_encoder: VideoEncoderConfig,
     pub(super) audio_bitrate: i64,
     pub(super) mux_config: MuxConfig,
+    pub(super) obs_sei_uuid: [u8; 16],
 }
 
 impl RuntimeConfig {
@@ -138,6 +139,8 @@ impl RuntimeConfig {
         .map_err(|error| error.to_string())?;
         let mut mux_config = MuxConfig::default();
         mux_config.write_stall = Duration::from_millis(config.rtmp_write_stall_ms);
+        let obs_sei_uuid = strimserver_v2::media::sei::parse_uuid(&config.obs_sei_uuid)
+            .ok_or_else(|| "OBS_SEI_UUID must be a 16-byte hex UUID".to_owned())?;
         Ok(Self {
             ingest_url: IngestUrl::new(
                 config.twitch_ingest_server.clone(),
@@ -153,6 +156,7 @@ impl RuntimeConfig {
             video_encoder,
             audio_bitrate: config.egress_audio_bitrate as i64,
             mux_config,
+            obs_sei_uuid,
         })
     }
 }
@@ -347,6 +351,7 @@ pub(super) struct PipelineResources {
     pub(super) pending_audio_encode: BTreeMap<i64, FrameTrace>,
     /// Deferred GPU timing queue owned by the media thread.
     pub(super) gpu_timing_queue: GpuTimingQueue,
+    pub(super) obs_sei_uuid: [u8; 16],
 }
 
 pub(super) struct MediaTaskResources {
@@ -484,6 +489,7 @@ impl MediaTaskResources {
                 pending_encode: BTreeMap::new(),
                 pending_audio_encode: BTreeMap::new(),
                 gpu_timing_queue: GpuTimingQueue::new(),
+                obs_sei_uuid: config.obs_sei_uuid,
             },
             offline: Some(offline),
         })

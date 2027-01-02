@@ -12,6 +12,7 @@ use flate2::Compression;
 
 use crate::control::metrics::{Metrics, RTMP_TCP_FIELDS, SRT_SNAPSHOT_FIELDS};
 use crate::control::telemetry::TelemetryBus;
+use crate::ffi::srt::SrtRecvTiming;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const STAGE_COUNT: usize = 7;
@@ -67,6 +68,43 @@ pub fn monotonic_ns() -> u64 {
     crate::ffi::av::monotonic_ns()
 }
 
+pub fn unix_now_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos().min(u64::MAX as u128) as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClockAnchor {
+    pub unix_ns: u64,
+    pub mono_ns: u64,
+}
+
+impl ClockAnchor {
+    pub fn now() -> Self {
+        Self {
+            unix_ns: unix_now_ns(),
+            mono_ns: monotonic_ns(),
+        }
+    }
+
+    pub fn step_from(self, previous: ClockAnchor) -> i128 {
+        let unix_delta = i128::from(self.unix_ns) - i128::from(previous.unix_ns);
+        let mono_delta = i128::from(self.mono_ns) - i128::from(previous.mono_ns);
+        unix_delta - mono_delta
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObsSeiFields {
+    pub session_id: u64,
+    pub frame_id: u64,
+    pub timeline_ns: u64,
+    pub unix_ns: u64,
+    pub clock_offset_ns: i64,
+}
+
 pub fn set_epoch(epoch: u64) {
     EPOCH.store(epoch, Ordering::Relaxed);
 }
@@ -86,6 +124,7 @@ pub struct StageSpan {
     pub gpu_exit_ns: u64,
     pub gpu_present: u8,
     pub present: u8,
+    pub transport: SrtRecvTiming,
 }
 
 impl StageSpan {
@@ -112,6 +151,8 @@ pub struct FrameTrace {
     pub pts_us: i64,
     pub dts_us: i64,
     pub mono_ns: u64,
+    pub unix_ns: Option<u64>,
+    pub obs: Option<ObsSeiFields>,
     pub out_bytes: u64,
     pub out_stream_index: i32,
     pub stages: [StageSpan; STAGE_COUNT],
@@ -119,6 +160,7 @@ pub struct FrameTrace {
 
 impl FrameTrace {
     pub fn new(media: u8, source: u8, generation: u64) -> Self {
+        let mono_ns = monotonic_ns();
         Self {
             trace_id: NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed),
             epoch: epoch(),
@@ -132,7 +174,9 @@ impl FrameTrace {
             generation,
             pts_us: 0,
             dts_us: 0,
-            mono_ns: monotonic_ns(),
+            mono_ns,
+            unix_ns: Some(unix_now_ns()),
+            obs: None,
             out_bytes: 0,
             out_stream_index: -1,
             stages: [StageSpan::default(); STAGE_COUNT],
@@ -152,7 +196,7 @@ impl FrameTrace {
     fn write_json<W: Write>(&self, out: &mut W) -> io::Result<()> {
         write!(
             out,
-            "{{\"schema_version\":{},\"trace_id\":{},\"epoch\":{},\"frame_seq\":{},\"source\":\"{}\",\"media\":\"{}\",\"pts_us\":{},\"dts_us\":{},\"keyframe\":{},\"mono_ns\":{},\"generation\":{},\"stages\":[",
+            "{{\"schema_version\":{},\"trace_id\":{},\"epoch\":{},\"frame_seq\":{},\"source\":\"{}\",\"media\":\"{}\",\"pts_us\":{},\"dts_us\":{},\"keyframe\":{},\"mono_ns\":{},\"generation\":{}",
             SCHEMA_VERSION,
             self.trace_id,
             self.epoch,
@@ -165,6 +209,21 @@ impl FrameTrace {
             self.mono_ns,
             self.generation,
         )?;
+        if let Some(unix_ns) = self.unix_ns {
+            write!(out, ",\"unix_ns\":{unix_ns}")?;
+        }
+        if let Some(obs) = self.obs {
+            write!(
+                out,
+                ",\"obs_session_id\":{},\"obs_frame_id\":{},\"obs_timeline_ns\":{},\"obs_unix_ns\":{},\"obs_clock_offset_ns\":{}",
+                obs.session_id,
+                obs.frame_id,
+                obs.timeline_ns,
+                obs.unix_ns,
+                obs.clock_offset_ns,
+            )?;
+        }
+        out.write_all(b",\"stages\":[")?;
         let mut first = true;
         for (index, stage) in self.stages.iter().enumerate() {
             if stage.present == 0 {
@@ -187,6 +246,21 @@ impl FrameTrace {
                     out,
                     ",\"gpu_enter_ns\":{},\"gpu_exit_ns\":{}",
                     stage.gpu_enter_ns, stage.gpu_exit_ns
+                )?;
+            }
+            if stage.transport.recv_msgs != 0 {
+                write!(
+                    out,
+                    ",\"first_srctime\":{},\"last_srctime\":{},\"first_pktseq\":{},\"last_pktseq\":{},\"first_msgno\":{},\"last_msgno\":{},\"recv_msgs\":{},\"recv_start_ns\":{},\"recv_end_ns\":{}",
+                    stage.transport.first_srctime,
+                    stage.transport.last_srctime,
+                    stage.transport.first_pktseq,
+                    stage.transport.last_pktseq,
+                    stage.transport.first_msgno,
+                    stage.transport.last_msgno,
+                    stage.transport.recv_msgs,
+                    stage.transport.recv_start_ns,
+                    stage.transport.recv_end_ns,
                 )?;
             }
             out.write_all(b"}")?;
@@ -443,6 +517,8 @@ pub struct TelemetryConfig {
     pub summary_seconds: u64,
     pub buffer_seconds: u64,
     pub sse_max_clients: usize,
+    pub clock_anchor_seconds: u64,
+    pub clock_step_warn_ns: u64,
 }
 
 impl TelemetryConfig {
@@ -859,6 +935,7 @@ struct Summary {
     bytes_out: u64,
     stages: [StageStats; STAGE_COUNT],
     range_end_ns: u64,
+    window_start_unix_ns: Option<u64>,
 }
 
 impl Summary {
@@ -871,6 +948,7 @@ impl Summary {
             bytes_out: 0,
             stages: std::array::from_fn(|_| StageStats::default()),
             range_end_ns: start_ns,
+            window_start_unix_ns: None,
         }
     }
 
@@ -902,10 +980,15 @@ impl Summary {
             .collect();
         let srt = snapshot_json(SRT_SNAPSHOT_FIELDS, &metrics.srt_snapshot_values());
         let tcp = snapshot_json(RTMP_TCP_FIELDS, &metrics.rtmp_tcp_values());
+        let window_start = match self.window_start_unix_ns {
+            Some(unix_ns) => format!(",\"window_start_unix_ns\":{unix_ns}"),
+            None => String::new(),
+        };
         format!(
-            "{{\"schema_version\":{},\"type\":\"summary\",\"window_ns\":{},\"frames\":{},\"video\":{},\"audio\":{},\"dropped\":{},\"out_bytes\":{},\"stages\":{{{}}},\"srt\":{{{}}},\"rtmp_tcp\":{{{}}}}}\n",
+            "{{\"schema_version\":{},\"type\":\"summary\",\"window_ns\":{}{},\"frames\":{},\"video\":{},\"audio\":{},\"dropped\":{},\"out_bytes\":{},\"stages\":{{{}}},\"srt\":{{{}}},\"rtmp_tcp\":{{{}}}}}\n",
             SCHEMA_VERSION,
             window_ns,
+            window_start,
             self.frames,
             self.video,
             self.audio,
@@ -916,6 +999,13 @@ impl Summary {
             tcp
         )
     }
+}
+
+fn clock_anchor_line(sample: ClockAnchor) -> String {
+    format!(
+        "{{\"schema_version\":{},\"type\":\"clock_anchor\",\"unix_ns\":{},\"mono_ns\":{}}}\n",
+        SCHEMA_VERSION, sample.unix_ns, sample.mono_ns
+    )
 }
 
 fn snapshot_json(fields: &[(&str, &str, &str)], values: &[u64]) -> String {
@@ -936,7 +1026,11 @@ struct WriterState {
     summary_log: Option<SummaryLog>,
     summary_interval: Duration,
     rotate_interval: Duration,
+    clock_anchor_interval: Duration,
+    clock_step_warn_ns: u64,
     last_summary: Instant,
+    last_clock_anchor: Instant,
+    last_clock_anchor_sample: Option<ClockAnchor>,
     pending_audio: Vec<String>,
     compressor_tx: Sender<PathBuf>,
     counters: Arc<TelemetryCounters>,
@@ -955,8 +1049,12 @@ impl WriterState {
         let current = CurrentFile::open(&config.dir, 0)?;
         let summary_interval = Duration::from_secs(config.summary_seconds.max(1));
         let rotate_interval = Duration::from_secs(config.rotate_seconds.max(1));
-        let summary = Summary::new(monotonic_ns());
+        let clock_anchor_interval = Duration::from_secs(config.clock_anchor_seconds.max(1));
+        let clock_step_warn_ns = config.clock_step_warn_ns;
+        let mut summary = Summary::new(monotonic_ns());
+        summary.window_start_unix_ns = Some(unix_now_ns());
         let last_summary = Instant::now();
+        let last_clock_anchor = Instant::now();
         let summary_log = match SummaryLog::open(&config.dir) {
             Ok(log) => Some(log),
             Err(error) => {
@@ -971,7 +1069,11 @@ impl WriterState {
             summary_log,
             summary_interval,
             rotate_interval,
+            clock_anchor_interval,
+            clock_step_warn_ns,
             last_summary,
+            last_clock_anchor,
+            last_clock_anchor_sample: None,
             pending_audio: Vec::new(),
             compressor_tx,
             counters,
@@ -1023,6 +1125,41 @@ impl WriterState {
         }
         self.last_summary = now;
         self.summary = Summary::new(monotonic_ns());
+        self.summary.window_start_unix_ns = Some(unix_now_ns());
+    }
+
+    fn emit_clock_anchor(&mut self, sample: ClockAnchor) -> io::Result<Option<i128>> {
+        let line = clock_anchor_line(sample);
+        self.current.write_line(line.as_bytes())?;
+        let step = self
+            .last_clock_anchor_sample
+            .map(|previous| sample.step_from(previous));
+        self.last_clock_anchor_sample = Some(sample);
+        let warned = step.filter(|delta| delta.unsigned_abs() > u128::from(self.clock_step_warn_ns));
+        if let Some(delta) = warned {
+            log::warn!(
+                target: "telemetry",
+                "clock step detected: unix-mono drift {} ns exceeds {} ns warning threshold",
+                delta,
+                self.clock_step_warn_ns
+            );
+        }
+        Ok(warned)
+    }
+
+    fn write_clock_anchor_if_due(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.last_clock_anchor) < self.clock_anchor_interval {
+            return false;
+        }
+        let result = self.emit_clock_anchor(ClockAnchor::now());
+        self.last_clock_anchor = now;
+        match result {
+            Ok(_) => true,
+            Err(error) => {
+                log::error!(target: "telemetry", "write telemetry clock anchor failed: {error}");
+                false
+            }
+        }
     }
 
     fn rotate_if_due(&mut self, now: Instant) {
@@ -1086,6 +1223,7 @@ fn run_writer(
         }
         let now = Instant::now();
         state.write_summary_if_due(now);
+        state.write_clock_anchor_if_due(now);
         state.rotate_if_due(now);
         if stopping {
             state.drain_on_shutdown(&rx);

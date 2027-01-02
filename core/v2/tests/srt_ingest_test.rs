@@ -114,8 +114,76 @@ fn live_publisher_passes_the_gate_and_reaches_the_session() {
         SrtRead::Bytes(n) => assert_eq!(&buffer[..n], b"hello"),
         other => panic!("expected payload, got {other:?}"),
     }
+    let timing = session
+        .last_recv_timing()
+        .expect("a received message captures SRT_MSGCTRL timing");
+    assert_eq!(timing.recv_msgs, 1);
+    assert_eq!(timing.first_srctime, timing.last_srctime);
+    assert_eq!(timing.first_pktseq, timing.last_pktseq);
+    assert_eq!(timing.first_msgno, timing.last_msgno);
+    assert!(timing.recv_start_ns <= timing.recv_end_ns);
+    assert!(timing.first_pktseq >= 0);
+    assert!(timing.first_msgno >= 0);
+
+    let cancelled_after = AtomicBool::new(true);
+    match session.recv(&mut buffer, &cancelled_after) {
+        SrtRead::Cancelled => {}
+        other => panic!("expected cancellation, got {other:?}"),
+    }
+    assert!(
+        session.last_recv_timing().is_none(),
+        "a non-receiving read must clear the captured SRT_MSGCTRL timing"
+    );
 
     sender.join().expect("sender thread exits");
+}
+
+#[test]
+fn timed_out_and_closed_reads_clear_srt_msgctrl_capture() {
+    let port = free_port();
+    let listener = listener(port);
+    let cancelled = AtomicBool::new(false);
+    let sender = std::thread::spawn(move || client(port, "publish:ingress0", None));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut session = None;
+    while Instant::now() < deadline && session.is_none() {
+        match listener.accept(&cancelled).expect("listener accepts") {
+            SrtAccept::Publisher(accepted) => session = Some(accepted),
+            SrtAccept::Rejected => panic!("correct stream id must not be rejected"),
+            SrtAccept::Pending => {}
+        }
+    }
+    let mut session = session.expect("publisher accepted within the bound");
+    let mut buffer = [0u8; 64];
+
+    match session.recv_with_timeout(&mut buffer, &cancelled, Duration::from_millis(50)) {
+        SrtRead::TimedOut => {}
+        other => panic!("expected timeout, got {other:?}"),
+    }
+    assert!(
+        session.last_recv_timing().is_none(),
+        "a timed-out read must not capture SRT_MSGCTRL timing"
+    );
+
+    sender.join().expect("sender thread exits");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut closed = false;
+    while Instant::now() < deadline {
+        match session.recv_with_timeout(&mut buffer, &cancelled, Duration::from_millis(100)) {
+            SrtRead::TimedOut => continue,
+            SrtRead::Closed => {
+                closed = true;
+                break;
+            }
+            other => panic!("expected closed or timeout, got {other:?}"),
+        }
+    }
+    assert!(closed, "the session must report the closed publisher");
+    assert!(
+        session.last_recv_timing().is_none(),
+        "a closed read must not capture SRT_MSGCTRL timing"
+    );
 }
 
 fn streaming_ts_client(port: u16, stop: Arc<AtomicBool>) {

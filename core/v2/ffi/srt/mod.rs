@@ -83,6 +83,72 @@ pub struct SRT_MSGCTRL {
     pub grpdata_size: usize,
 }
 
+impl Default for SRT_MSGCTRL {
+    fn default() -> Self {
+        Self {
+            flags: 0,
+            msgttl: -1,
+            inorder: 0,
+            boundary: 0,
+            srctime: 0,
+            pktseq: -1,
+            msgno: -1,
+            grpdata: core::ptr::null_mut(),
+            grpdata_size: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SrtRecvTiming {
+    pub first_srctime: i64,
+    pub last_srctime: i64,
+    pub first_pktseq: i32,
+    pub last_pktseq: i32,
+    pub first_msgno: i32,
+    pub last_msgno: i32,
+    pub recv_msgs: u32,
+    pub recv_start_ns: u64,
+    pub recv_end_ns: u64,
+}
+
+impl SrtRecvTiming {
+    pub fn single(
+        start_ns: u64,
+        end_ns: u64,
+        srctime: i64,
+        pktseq: i32,
+        msgno: i32,
+    ) -> Self {
+        Self {
+            first_srctime: srctime,
+            last_srctime: srctime,
+            first_pktseq: pktseq,
+            last_pktseq: pktseq,
+            first_msgno: msgno,
+            last_msgno: msgno,
+            recv_msgs: 1,
+            recv_start_ns: start_ns,
+            recv_end_ns: end_ns,
+        }
+    }
+
+    pub fn merge(&mut self, other: SrtRecvTiming) {
+        if other.recv_msgs == 0 {
+            return;
+        }
+        if self.recv_msgs == 0 {
+            *self = other;
+            return;
+        }
+        self.last_srctime = other.last_srctime;
+        self.last_pktseq = other.last_pktseq;
+        self.last_msgno = other.last_msgno;
+        self.recv_msgs = self.recv_msgs.saturating_add(other.recv_msgs);
+        self.recv_end_ns = other.recv_end_ns;
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SrtStats {
@@ -128,6 +194,7 @@ unsafe extern "C" {
         optval: *mut c_void,
         optlen: *mut c_int,
     ) -> c_int;
+    pub fn srt_msgctrl_init(mctrl: *mut SRT_MSGCTRL);
     pub fn srt_recvmsg2(
         u: SRTSOCKET,
         buf: *mut c_char,

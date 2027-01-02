@@ -39,7 +39,13 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         let media_time_is_known = time_base.num > 0 && time_base.den > 0;
         let source = item.source().unwrap_or(SourceId::Offline);
         let outcome = match item.kind {
-            PacketKind::Video => self.process_video(&item.packet, item.timing, source),
+            PacketKind::Video => {
+                let obs = strimserver_v2::media::sei::parse_obs_sei_from_hevc_payload(
+                    item.packet.payload(),
+                    &self.resources.obs_sei_uuid,
+                );
+                self.process_video(&item.packet, item.timing, source, obs)
+            }
             PacketKind::Audio => self.process_audio(&item.packet, item.timing, source),
             PacketKind::Other => Ok(()),
         };
@@ -203,6 +209,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                         source,
                         self.segment.id.get(),
                         packet,
+                        None,
                     );
                 failed
                     .stage_mut(STAGE_DECODE)
@@ -322,6 +329,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             trace_source_id(source),
             self.segment.id.get(),
             packet,
+            None,
         );
         audio_trace
             .stage_mut(STAGE_DECODE)
@@ -403,6 +411,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         packet: &Packet,
         timing: PacketTiming,
         source: SourceId,
+        obs: Option<ObsSei>,
     ) -> Result<DecodedFrames, TaskError> {
         let source_id = source;
         let source_label = match source_id {
@@ -442,6 +451,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                 trace_source_id(source),
                 self.segment.id.get(),
                 packet,
+                obs,
             );
             failed
                 .stage_mut(STAGE_DECODE)
@@ -472,6 +482,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         source: SourceId,
         stamps: &DecodeStamps,
         filter_enter_ns: u64,
+        obs: Option<ObsSei>,
     ) -> Result<(), TaskError> {
         self.resources
             .source
@@ -487,6 +498,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                     trace_source_id(source),
                     self.segment.id.get(),
                     packet,
+                    obs,
                 );
                 stamp_decode_filter(&mut failed, stamps, filter_enter_ns);
                 failed.mark_drop(STAGE_FILTER, DROP_FILTER_ERROR);
@@ -504,6 +516,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         stamps: &DecodeStamps,
         filter_enter_ns: u64,
         filter_gpu_start: &mut Option<GpuEvent>,
+        obs: Option<ObsSei>,
     ) -> Result<FrameFlow, TaskError> {
         let input =
             rescale(filtered.pts(), self.segment.video_sink_tb, OUTPUT_90K).unwrap_or(0);
@@ -521,6 +534,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                 trace_source_id(source),
                 self.segment.id.get(),
                 packet,
+                obs,
             );
             stamp_decode_filter(&mut failed, stamps, filter_enter_ns);
             failed.mark_drop(STAGE_ENCODE, DROP_BOUNDARY);
@@ -538,6 +552,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
             trace_source_id(source),
             self.segment.id.get(),
             packet,
+            obs,
         );
         stamp_decode_filter(&mut frame_trace, stamps, filter_enter_ns);
         let mut pending = PendingTrace::new(frame_trace);
@@ -658,8 +673,10 @@ impl<S: RtmpSession> MediaRun<'_, S> {
         packet: &Packet,
         timing: PacketTiming,
         source: SourceId,
+        obs: Option<ObsSei>,
     ) -> Result<(), TaskError> {
-        let DecodedFrames { frames, stamps } = self.decode_video_frames(packet, timing, source)?;
+        let DecodedFrames { frames, stamps } =
+            self.decode_video_frames(packet, timing, source, obs)?;
         for frame in frames {
             let filter_enter_ns = trace::monotonic_ns();
             let mut filter_gpu_start = self.record_gpu_event();
@@ -670,6 +687,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                 source,
                 &stamps,
                 filter_enter_ns,
+                obs,
             )?;
             loop {
                 match self.resources.source.video_filter.pull_frame() {
@@ -682,6 +700,7 @@ impl<S: RtmpSession> MediaRun<'_, S> {
                             &stamps,
                             filter_enter_ns,
                             &mut filter_gpu_start,
+                            obs,
                         )? {
                             FrameFlow::Continue => {}
                             FrameFlow::Stop => return Ok(()),

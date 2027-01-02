@@ -7,6 +7,7 @@ use crate::ffi::av::{
     AV_CODEC_ID_AAC, AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AVMEDIA_TYPE_AUDIO,
     AVMEDIA_TYPE_VIDEO,
 };
+use crate::ffi::srt::SrtRecvTiming;
 use crate::media::av::{Packet, SourceId};
 use crate::media::patpmt::{ProbeError, ProgramInfo};
 
@@ -25,6 +26,7 @@ pub struct PacketTiming {
     pub srt_exit_ns: u64,
     pub srt_wait_ns: u64,
     pub srt_bytes: u64,
+    pub srt_recv: SrtRecvTiming,
     pub read_enter_ns: u64,
     pub read_exit_ns: u64,
 }

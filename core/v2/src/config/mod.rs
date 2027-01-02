@@ -30,6 +30,9 @@ pub const DEFAULT_LATENCY_FORMULA_OFFSET_MS: u32 = 20;
 pub const DEFAULT_LATENCY_FORMULA_MIN_MS: u32 = 60;
 pub const DEFAULT_LATENCY_FORMULA_MAX_MS: u32 = 1000;
 pub const DEFAULT_OFFLINE_FILE: &str = "/video-files/strimserver-offline-2160p60.mp4";
+pub const DEFAULT_TELEMETRY_CLOCK_ANCHOR_SECONDS: u64 = 10;
+pub const DEFAULT_TELEMETRY_CLOCK_STEP_WARN_MS: u64 = 500;
+pub const DEFAULT_OBS_SEI_UUID: &str = "73747269-6d73-6572-7665-720000000001";
 pub const DEFAULT_EGRESS_VIDEO_BITRATE: u64 = 2_500_000;
 pub const DEFAULT_EGRESS_AUDIO_BITRATE: u64 = 160_000;
 pub const DEFAULT_INSTANCE_IDLE_GRACE: Duration = Duration::from_secs(600);
@@ -221,6 +224,9 @@ pub struct Config {
     pub telemetry_summary_seconds: u64,
     pub telemetry_buffer_seconds: u64,
     pub telemetry_sse_max_clients: u32,
+    pub telemetry_clock_anchor_seconds: u64,
+    pub telemetry_clock_step_warn_ms: u64,
+    pub obs_sei_uuid: String,
 
     pub twitch_ingest_server: String,
     pub twitch_stream_key: SecretString,
@@ -286,6 +292,9 @@ impl Default for Config {
             telemetry_summary_seconds: 5,
             telemetry_buffer_seconds: 60,
             telemetry_sse_max_clients: 8,
+            telemetry_clock_anchor_seconds: DEFAULT_TELEMETRY_CLOCK_ANCHOR_SECONDS,
+            telemetry_clock_step_warn_ms: DEFAULT_TELEMETRY_CLOCK_STEP_WARN_MS,
+            obs_sei_uuid: DEFAULT_OBS_SEI_UUID.to_string(),
             twitch_ingest_server: String::new(),
             twitch_stream_key: SecretString::new(String::new()),
             bandwidth_test: false,
@@ -376,6 +385,15 @@ impl fmt::Debug for Config {
             .field("telemetry_summary_seconds", &self.telemetry_summary_seconds)
             .field("telemetry_buffer_seconds", &self.telemetry_buffer_seconds)
             .field("telemetry_sse_max_clients", &self.telemetry_sse_max_clients)
+            .field(
+                "telemetry_clock_anchor_seconds",
+                &self.telemetry_clock_anchor_seconds,
+            )
+            .field(
+                "telemetry_clock_step_warn_ms",
+                &self.telemetry_clock_step_warn_ms,
+            )
+            .field("obs_sei_uuid", &self.obs_sei_uuid)
             .field("twitch_ingest_server", &self.twitch_ingest_server)
             .field("twitch_stream_key", &"<redacted>")
             .field("bandwidth_test", &self.bandwidth_test)
@@ -667,6 +685,26 @@ impl Config {
             1,
             64,
         );
+        in_range(
+            &mut errors,
+            "TELEMETRY_CLOCK_ANCHOR_SECONDS",
+            self.telemetry_clock_anchor_seconds,
+            1,
+            3600,
+        );
+        in_range(
+            &mut errors,
+            "TELEMETRY_CLOCK_STEP_WARN_MS",
+            self.telemetry_clock_step_warn_ms,
+            1,
+            600_000,
+        );
+        if crate::media::sei::parse_uuid(&self.obs_sei_uuid).is_none() {
+            errors.push(ConfigError::new(
+                "OBS_SEI_UUID",
+                "must be a 16-byte hex UUID (with or without dashes)",
+            ));
+        }
 
         in_range(
             &mut errors,
@@ -1066,6 +1104,19 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         config.telemetry_sse_max_clients,
         &mut errors,
     );
+    config.telemetry_clock_anchor_seconds = parse_num(
+        environment,
+        "TELEMETRY_CLOCK_ANCHOR_SECONDS",
+        config.telemetry_clock_anchor_seconds,
+        &mut errors,
+    );
+    config.telemetry_clock_step_warn_ms = parse_num(
+        environment,
+        "TELEMETRY_CLOCK_STEP_WARN_MS",
+        config.telemetry_clock_step_warn_ms,
+        &mut errors,
+    );
+    config.obs_sei_uuid = parse_string(environment, "OBS_SEI_UUID", DEFAULT_OBS_SEI_UUID);
 
     config.twitch_ingest_server = environment
         .get("TWITCH_INGEST_SERVER")
@@ -1569,6 +1620,24 @@ pub fn env_example() -> String {
             Some("maximum concurrent SSE subscribers"),
             "TELEMETRY_SSE_MAX_CLIENTS",
             "8",
+        ),
+        (
+            "Telemetry",
+            Some("periodic clock_anchor NDJSON cadence in seconds"),
+            "TELEMETRY_CLOCK_ANCHOR_SECONDS",
+            "10",
+        ),
+        (
+            "Telemetry",
+            Some("log a warning when a clock anchor step exceeds this many milliseconds"),
+            "TELEMETRY_CLOCK_STEP_WARN_MS",
+            "500",
+        ),
+        (
+            "Telemetry",
+            Some("expected OBS HEVC SEI user_data_unregistered UUID"),
+            "OBS_SEI_UUID",
+            DEFAULT_OBS_SEI_UUID,
         ),
         (
             "Control (v2)",

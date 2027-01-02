@@ -639,3 +639,60 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: Production `ListenerConfig` requires a non-empty passphrase and always configures `SRTO_PASSPHRASE` and `SRTO_PBKEYLEN`, so the existing tests mirror the only production configuration.
 - Fix or disposition: Accepted. Phase 10 verifies the encrypted path end to end under OpenSSL EVP and does not change SRT protocol behavior or add a plaintext production path; plaintext coverage is deferred until such a path exists.
 - Regression test: `bazel test --jobs=1 --config=arm64 --workspace_status_command=/bin/true //core/v2:srt_ingest_test //core/v2:srt_lifecycle_test //core/v2:srt_drain_test //core/v2:config_test` passes (4/4).
+
+## Phase 11 — Telemetry clock anchoring, SRT transport timing, and SEI parsing
+
+### D-11-01 — Default OBS SEI UUID is pinned before the Phase 14 writer exists
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 11
+- Date: 2027-01-01
+- Evidence: `core/v2/src/config/mod.rs::DEFAULT_OBS_SEI_UUID` and `core/v2/src/media/sei.rs::DEFAULT_OBS_SEI_UUID` pin `73747269-6d73-6572-7665-720000000001`; `OBS_SEI_UUID` is configurable and validated by `parse_uuid`. The Phase 14 SEI writer is not implemented yet, so no producer emits this UUID by default today. If an OBS plugin emits a different UUID, `parse_obs_sei` rejects it and the optional `obs_*` trace fields are absent (media processing still succeeds).
+- Root cause: Phase 11 needs a configurable expected UUID and a deterministic default, but the OBS plugin's 50-byte SEI writer and its `streamer.json` default arrive in Phase 14.
+- Fix or disposition: Accepted pending Phase 14/16 alignment. Set `OBS_SEI_UUID` to the plugin UUID if the plugin chooses a different default; the parser rejects UUID mismatches safely and all existing trace fields remain intact.
+- Regression test: `core/v2/src/media/sei_test.rs` (`rejects_wrong_uuid_wrong_version_truncated_and_long_payloads`, `uuid_text_parsing_matches_the_default_and_rejects_malformed_values`); `core/v2/tests/config_test.rs` (`telemetry_clock_anchoring_and_obs_sei_uuid_defaults_are_configured`).
+
+### D-11-02 — `obs_clock_offset_ns` includes media/transport age, not only clock offset
+
+- Severity: Minor
+- Category: Design
+- Phase: 11
+- Date: 2027-01-01
+- Evidence: `core/v2/src/runtime/trace_support.rs::trace_base` computes `obs_clock_offset_ns` as `obs.unix_ns - trace.unix_ns`, where `trace.unix_ns` is captured when the server creates the receive-side trace after demuxing. The value therefore reflects OBS capture-to-server receive time (encoder, SRT transport, demux) plus any clock difference, while `obs_timeline_ns` and `clock_anchor` records provide the raw pair for drift analysis.
+- Root cause: The server observes the OBS Unix timestamp only when the SEI reaches the media loop; no earlier server timestamp exists for the same frame in Phase 11 scope.
+- Fix or disposition: Accepted additive field. Consumers should treat `obs_clock_offset_ns` as an end-to-end offset estimate and combine it with `clock_anchor` and `obs_timeline_ns`; no existing field meaning changed.
+- Regression test: `core/v2/src/runtime/media_time_timer_test.rs` (`trace_base_attaches_srt_transport_and_obs_sei_fields`); `core/v2/src/telemetry_test.rs` (`trace_optional_anchoring_and_sei_fields_follow_presence`).
+
+### D-11-03 — SRT transport timing aggregates only successful AVIO message reads
+
+- Severity: Nitpick
+- Category: Missing/Underspecified
+- Phase: 11
+- Date: 2027-01-01
+- Evidence: `core/v2/ffi/srt/session.rs` captures `SRT_MSGCTRL` only when `srt_recvmsg2` returns a message; `core/v2/ffi/srt/avio.rs` resets the aggregation per `av_read_frame` and merges successful message timings, so one demuxed packet can report `recv_msgs > 1`, while timed-out, cancelled, and closed reads report no transport block. No separate raw SRT read log is emitted.
+- Root cause: The SRT stage rides the existing per-frame telemetry record and an AVIO read may span multiple SRT messages; failures do not produce a frame trace.
+- Fix or disposition: Accepted per plan. `recv_msgs`, `recv_start_ns`/`recv_end_ns`, and first/last `srctime`/`pktseq`/`msgno` preserve the per-frame aggregate without adding a second log stream or unbounded buffering.
+- Regression test: `core/v2/tests/srt_ingest_test.rs` (`live_publisher_passes_the_gate_and_reaches_the_session`, `timed_out_and_closed_reads_clear_srt_msgctrl_capture`); `core/v2/ffi/srt/srt_test.rs` (`recv_timing_single_and_merge_keep_first_and_last_boundaries`); `core/v2/src/telemetry_test.rs` (`srt_stage_serializes_transport_timing_only_when_present`).
+
+### D-11-04 — Clock-step warning is log-only and observed at the next anchor sample
+
+- Severity: Nitpick
+- Category: Observability
+- Phase: 11
+- Date: 2027-01-01
+- Evidence: `core/v2/src/telemetry.rs::emit_clock_anchor` compares consecutive `(unix_ns, mono_ns)` anchors and emits `log::warn!(target: "telemetry", ...)` when the absolute step exceeds `clock_step_warn_ns` (`TELEMETRY_CLOCK_STEP_WARN_MS`); no new SSE event or metric series was added. A step between anchor samples is reported at the next periodic anchor (default 10 s).
+- Root cause: Phase 11's settled decision keeps `schema_version = 1` and existing fields/routes unchanged; the plan requests a configurable warning threshold, not new control metrics or SSE types.
+- Fix or disposition: Accepted. Operators detect steps via telemetry logs; `clock_anchor` NDJSON records stay available for offline drift analysis.
+- Regression test: `core/v2/src/telemetry_test.rs` (`clock_anchor_records_are_periodic_ndjson_with_the_v1_schema`, `clock_anchor_step_warning_uses_the_configured_threshold`, `clock_anchor_step_handles_zero_and_extreme_deltas`).
+
+### D-11-05 — Pre-existing `v2_lib_test` log-bridge test flaked on the first run
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 11
+- Date: 2027-01-01
+- Evidence: The first `bazel test --jobs=1 //core/v2:v2_lib_test` run failed `ffi_av::log_bridge::tests::callback_drops_messages_more_verbose_than_the_configured_level` with `left: 4, right: 3` (`only info/warn/error may be forwarded at the info level`). An immediate rerun of the same target passed. Phase 11 did not modify `ffi/av/log_bridge.rs` or its test.
+- Root cause: Pre-existing global libav log-level test ordering/race in the shared v2 library test binary; not caused by Phase 11 telemetry/SRT/SEI changes.
+- Fix or disposition: Deferred as unrelated to Phase 11; no log-bridge code or test was changed. The target is rerun in the Phase 11 verification set.
+- Regression test: `bazel test --jobs=1 //core/v2:v2_lib_test` rerun pass in the Phase 11 verification commands.

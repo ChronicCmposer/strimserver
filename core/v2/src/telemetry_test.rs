@@ -207,6 +207,8 @@
             summary_seconds: 3_600,
             buffer_seconds: 1,
             sse_max_clients: 4,
+            clock_anchor_seconds: 10,
+            clock_step_warn_ns: 500_000_000,
         }
     }
 
@@ -390,4 +392,198 @@
         assert_eq!(state.summary.frames, 0);
         assert!(bus.try_recv().is_none());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trace_optional_anchoring_and_sei_fields_follow_presence() {
+        let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
+        trace.unix_ns = None;
+        trace.obs = None;
+        let json = trace_json_for_test(&trace);
+        assert!(json.contains("\"schema_version\":1"));
+        assert!(!json.contains("unix_ns"));
+        assert!(!json.contains("obs_"));
+        assert!(json.contains("\"trace_id\":"));
+        assert!(json.contains("\"mono_ns\":"));
+        assert!(json.contains("\"generation\":1"));
+        assert!(json.contains("\"stages\":["));
+
+        trace.unix_ns = Some(0);
+        trace.obs = Some(ObsSeiFields {
+            session_id: 0,
+            frame_id: 0,
+            timeline_ns: 0,
+            unix_ns: 0,
+            clock_offset_ns: 0,
+        });
+        let json = trace_json_for_test(&trace);
+        assert!(json.contains("\"unix_ns\":0"));
+        assert!(json.contains(
+            "\"obs_session_id\":0,\"obs_frame_id\":0,\"obs_timeline_ns\":0,\"obs_unix_ns\":0,\"obs_clock_offset_ns\":0"
+        ));
+
+        trace.unix_ns = Some(u64::MAX);
+        trace.obs = Some(ObsSeiFields {
+            session_id: u64::MAX,
+            frame_id: u64::MAX,
+            timeline_ns: u64::MAX,
+            unix_ns: u64::MAX,
+            clock_offset_ns: i64::MIN,
+        });
+        let json = trace_json_for_test(&trace);
+        assert!(json.contains(&format!("\"unix_ns\":{}", u64::MAX)));
+        assert!(json.contains(&format!("\"obs_session_id\":{}", u64::MAX)));
+        assert!(json.contains(&format!("\"obs_clock_offset_ns\":{}", i64::MIN)));
+    }
+
+    #[test]
+    fn srt_stage_serializes_transport_timing_only_when_present() {
+        let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
+        trace.stage_mut(STAGE_SRT).mark(10, 20);
+        let json = trace_json_for_test(&trace);
+        assert!(!json.contains("recv_msgs"));
+        assert!(!json.contains("first_srctime"));
+
+        trace.stage_mut(STAGE_SRT).transport = SrtRecvTiming {
+            first_srctime: i64::MIN,
+            last_srctime: i64::MAX,
+            first_pktseq: i32::MIN,
+            last_pktseq: i32::MAX,
+            first_msgno: i32::MIN,
+            last_msgno: i32::MAX,
+            recv_msgs: u32::MAX,
+            recv_start_ns: 0,
+            recv_end_ns: u64::MAX,
+        };
+        let json = trace_json_for_test(&trace);
+        assert!(json.contains(&format!(
+            "\"first_srctime\":{},\"last_srctime\":{},\"first_pktseq\":{},\"last_pktseq\":{},\"first_msgno\":{},\"last_msgno\":{},\"recv_msgs\":{},\"recv_start_ns\":0,\"recv_end_ns\":{}",
+            i64::MIN,
+            i64::MAX,
+            i32::MIN,
+            i32::MAX,
+            i32::MIN,
+            i32::MAX,
+            u32::MAX,
+            u64::MAX
+        )));
+    }
+
+    #[test]
+    fn clock_anchor_records_are_periodic_ndjson_with_the_v1_schema() {
+        let dir = tempdir("clock-anchor-due");
+        let (mut state, _rx, _counters, _bus, _metrics) =
+            open_writer(writer_config(&dir, false));
+        let start = state.last_clock_anchor;
+        assert!(!state.write_clock_anchor_if_due(start));
+        let early = start + Duration::from_secs(9);
+        assert!(!state.write_clock_anchor_if_due(early));
+        let telemetry = fs::read_to_string(dir.join("telemetry.ndjson")).expect("telemetry");
+        assert!(telemetry.is_empty());
+
+        let due = start + Duration::from_secs(10);
+        assert!(state.write_clock_anchor_if_due(due));
+        let telemetry = fs::read_to_string(dir.join("telemetry.ndjson")).expect("telemetry");
+        assert_eq!(telemetry.lines().count(), 1);
+        let line = telemetry.lines().next().expect("clock anchor line");
+        assert!(line.starts_with("{\"schema_version\":1,\"type\":\"clock_anchor\""));
+        assert!(line.contains("\"unix_ns\":"));
+        assert!(line.contains("\"mono_ns\":"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clock_anchor_step_warning_uses_the_configured_threshold() {
+        let dir = tempdir("clock-anchor-step");
+        let mut config = writer_config(&dir, false);
+        config.clock_step_warn_ns = 500;
+        let (mut state, _rx, _counters, _bus, _metrics) = open_writer(config);
+
+        let base = ClockAnchor {
+            unix_ns: 10_000,
+            mono_ns: 10_000,
+        };
+        assert_eq!(state.emit_clock_anchor(base).expect("write"), None);
+        let at_threshold = ClockAnchor {
+            unix_ns: base.unix_ns + 1_000 + 500,
+            mono_ns: base.mono_ns + 1_000,
+        };
+        assert_eq!(
+            state.emit_clock_anchor(at_threshold).expect("write"),
+            None
+        );
+        let over_positive = ClockAnchor {
+            unix_ns: at_threshold.unix_ns + 1_000 + 501,
+            mono_ns: at_threshold.mono_ns + 1_000,
+        };
+        assert_eq!(
+            state.emit_clock_anchor(over_positive).expect("write"),
+            Some(501)
+        );
+        let over_negative = ClockAnchor {
+            unix_ns: over_positive.unix_ns + 1_000 - 501,
+            mono_ns: over_positive.mono_ns + 1_000,
+        };
+        assert_eq!(
+            state.emit_clock_anchor(over_negative).expect("write"),
+            Some(-501)
+        );
+        let telemetry = fs::read_to_string(dir.join("telemetry.ndjson")).expect("telemetry");
+        assert_eq!(telemetry.lines().count(), 4);
+        assert!(telemetry
+            .lines()
+            .all(|line| line.contains("\"type\":\"clock_anchor\"")));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn summary_window_start_unix_ns_is_optional_and_writer_sets_it() {
+        let mut summary = Summary::new(0);
+        let json = summary.to_json(1_000, &Metrics::new("test", "test"));
+        assert!(json.contains("\"schema_version\":1"));
+        assert!(json.contains("\"type\":\"summary\",\"window_ns\":1000,\"frames\":0"));
+        assert!(json.contains("\"stages\":{"));
+        assert!(json.contains("\"srt\":{"));
+        assert!(json.contains("\"rtmp_tcp\":{"));
+        assert!(!json.contains("window_start_unix_ns"));
+
+        summary.window_start_unix_ns = Some(u64::MAX);
+        let json = summary.to_json(1_000, &Metrics::new("test", "test"));
+        assert!(json.contains(&format!(
+            "\"window_ns\":1000,\"window_start_unix_ns\":{}",
+            u64::MAX
+        )));
+
+        let dir = tempdir("summary-window-start");
+        let (mut state, _rx, _counters, _bus, _metrics) =
+            open_writer(writer_config(&dir, false));
+        state.write_summary_if_due(state.last_summary + Duration::from_secs(3_601));
+        let telemetry = fs::read_to_string(dir.join("telemetry.ndjson")).expect("telemetry");
+        assert!(telemetry.contains("\"window_start_unix_ns\":"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clock_anchor_step_handles_zero_and_extreme_deltas() {
+        let base = ClockAnchor {
+            unix_ns: 0,
+            mono_ns: 0,
+        };
+        let max = ClockAnchor {
+            unix_ns: u64::MAX,
+            mono_ns: u64::MAX,
+        };
+        assert_eq!(max.step_from(base), 0);
+        assert_eq!(base.step_from(max), 0);
+        assert_eq!(
+            ClockAnchor {
+                unix_ns: 0,
+                mono_ns: u64::MAX,
+            }
+            .step_from(ClockAnchor {
+                unix_ns: u64::MAX,
+                mono_ns: 0,
+            }),
+            -(i128::from(u64::MAX) + i128::from(u64::MAX))
+        );
     }

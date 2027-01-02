@@ -11,6 +11,7 @@ pub mod ingest_srt;
 pub mod mux_rtmp;
 pub mod pacing;
 pub mod patpmt;
+pub mod sei;
 pub mod session_source;
 pub mod silence;
 pub mod source;

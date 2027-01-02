@@ -141,7 +141,7 @@ impl InputDemuxer {
     }
 
     pub fn read_packet(&mut self, packet: &mut Packet) -> c_int {
-        if let Some(io) = self.avio.as_ref() {
+        if let Some(io) = self.avio.as_mut() {
             io.reset_timing();
         }
         let read_enter_ns = now_ns();
