@@ -1,13 +1,14 @@
 # In-repo package for libsrt (Haivision SRT). The library itself is built in
 # the fetched @libsrt repo by BUILD.srt; this package exposes the gate
-# filegroup and the startup/version + encrypted-loopback smoke test.
+# filegroup, the pin module extension, and the startup/version +
+# encrypted-loopback smoke test.
 
 load("@rules_cc//cc:defs.bzl", "cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
 exports_files(
-    ["BUILD.srt", "version.h", "pin.json"],
+    ["BUILD.srt", "libsrt-module-extension.bzl", "pin.json"],
     visibility = ["//visibility:public"],
 )
 

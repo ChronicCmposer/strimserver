@@ -3,7 +3,7 @@
 
 /*
  * Prints the libsrt ABI constants declared by `consts.rs`, read straight from
- * the real libsrt 1.5.7 headers. A Rust test runs this probe and compares each
+ * the real libsrt headers. A Rust test runs this probe and compares each
  * "NAME=value line against the Rust constant, so a wrong transcription or a
  * header/version drift fails the test. No bindgen; the probe is the source of
  * truth for the C side of the comparison.
