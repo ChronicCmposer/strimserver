@@ -745,7 +745,7 @@
     },
     {
       "source": "streamdeck manifest",
-      "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template",
+      "file": "tools/streamdeck-plugin/cc.cmposer.strimserver.sdPlugin/manifest.json.template",
       "name": "SDKVersion",
       "version": "2",
       "kind": "version",
@@ -753,7 +753,7 @@
     },
     {
       "source": "streamdeck manifest",
-      "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template",
+      "file": "tools/streamdeck-plugin/cc.cmposer.strimserver.sdPlugin/manifest.json.template",
       "name": "Software.MinimumVersion",
       "version": "6.6",
       "kind": "version",
@@ -761,7 +761,7 @@
     },
     {
       "source": "streamdeck manifest",
-      "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template",
+      "file": "tools/streamdeck-plugin/cc.cmposer.strimserver.sdPlugin/manifest.json.template",
       "name": "Nodejs.Version",
       "version": "24",
       "kind": "version",
@@ -769,7 +769,7 @@
     },
     {
       "source": "streamdeck manifest",
-      "file": "tools/streamdeck-plugin/com.chroniccmposer.strimserver.sdPlugin/manifest.json.template",
+      "file": "tools/streamdeck-plugin/cc.cmposer.strimserver.sdPlugin/manifest.json.template",
       "name": "OS.mac.MinimumVersion",
       "version": "13",
       "kind": "version",

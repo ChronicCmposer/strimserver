@@ -1,6 +1,7 @@
 import streamDeck from "@elgato/streamdeck";
 import { BUILD_COMMIT, BUILD_VERSION } from "./build-info";
-import { Endpoints } from "./config";
+import { formatError, loadClientContext, redactSecrets, type ClientContext } from "./config";
+import { connectWebSocket, requestHttps, type WebSocketHandle } from "./transport";
 import type { ControllerStatus } from "./types";
 import { formatBuild, isDevVersion, shortCommit, versionMismatch } from "./version";
 
@@ -14,21 +15,29 @@ const RECONNECT_MAX_MS = 10_000;
 const STABLE_CONNECTION_MS = 5_000;
 
 // Version probe: short enough to never stall the stream, long enough for a
-// healthy localhost controller to answer.
+// healthy controller to answer.
 const VERSION_PROBE_TIMEOUT_MS = 2_000;
-const VERSION_HEADER = "X-Strimserver-Version";
-const COMMIT_HEADER = "X-Strimserver-Commit";
+const VERSION_HEADER = "x-strimserver-version";
+const COMMIT_HEADER = "x-strimserver-commit";
 
 type ServerBuild = { version: string; commit: string | null };
 
+function headerValue(value: string | string[] | undefined): string | null {
+   if (typeof value === "string") return value;
+   if (Array.isArray(value)) return value[0] ?? null;
+   return null;
+}
+
 /** One best-effort header read; null on network error or a missing version header. */
-async function fetchServerBuild(url: string): Promise<ServerBuild | null> {
+async function fetchServerBuild(context: ClientContext, url: string): Promise<ServerBuild | null> {
    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(VERSION_PROBE_TIMEOUT_MS) });
-      // Headers.get is case-insensitive, so the wire casing does not matter.
-      const version = res.headers.get(VERSION_HEADER);
+      const response = await requestHttps(url, {
+         timeoutMs: VERSION_PROBE_TIMEOUT_MS,
+         tls: context.tls,
+      });
+      const version = headerValue(response.headers[VERSION_HEADER]);
       if (version === null) return null;
-      return { version, commit: res.headers.get(COMMIT_HEADER) };
+      return { version, commit: headerValue(response.headers[COMMIT_HEADER]) };
    } catch {
       return null;
    }
@@ -39,9 +48,11 @@ async function fetchServerBuild(url: string): Promise<ServerBuild | null> {
  * open. Never blocks the caller and never rejects: any failure degrades to a
  * single INFO line. Only real-vs-real semver differences warn.
  */
-async function probeServerVersion(): Promise<void> {
+async function probeServerVersion(context: ClientContext): Promise<void> {
    try {
-      const build = await fetchServerBuild(Endpoints.healthz()) ?? await fetchServerBuild(Endpoints.status());
+      const build =
+         (await fetchServerBuild(context, context.endpoints.healthz)) ??
+         (await fetchServerBuild(context, context.endpoints.status));
       if (build === null) {
          streamDeck.logger.info("status-stream: server version unknown");
          return;
@@ -63,35 +74,7 @@ async function probeServerVersion(): Promise<void> {
          );
       }
    } catch (e) {
-      streamDeck.logger.info(`status-stream: server version probe failed: ${String(e)}`);
-   }
-}
-
-/** Best-effort, never-throwing description of an ErrorEvent for diagnostics. */
-function describeSocketError(ev: Event): string {
-   const parts: string[] = [`type=${ev.type}`];
-   const e = ev as unknown as { error?: unknown; message?: unknown };
-
-   if (e.error !== undefined && e.error !== null) {
-      parts.push(`error=${formatUnknown(e.error)}`);
-      const cause = (e.error as { cause?: unknown }).cause;
-      if (cause !== undefined && cause !== null) parts.push(`cause=${formatUnknown(cause)}`);
-   }
-   if (typeof e.message === "string" && e.message !== "") parts.push(`message=${e.message}`);
-
-   // undici often dispatches a bare ErrorEvent with no detail on an abrupt TCP
-   // close after a clean upgrade; say so rather than emitting nothing useful.
-   if (parts.length === 1) parts.push("no error detail (abrupt close?)");
-   return parts.join(" ");
-}
-
-function formatUnknown(value: unknown): string {
-   if (value instanceof Error) return `${value.name}: ${value.message}`;
-   if (typeof value === "string") return value;
-   try {
-      return JSON.stringify(value);
-   } catch {
-      return String(value);
+      streamDeck.logger.info(`status-stream: server version probe failed: ${formatError(e)}`);
    }
 }
 
@@ -101,7 +84,7 @@ function formatUnknown(value: unknown): string {
  * first subscriber and disconnects when the last one leaves.
  */
 class StatusStream {
-   #ws: WebSocket | null = null;
+   #ws: WebSocketHandle | null = null;
    #statusHandlers = new Set<StatusHandler>();
    #stateHandlers  = new Set<StateHandler>();
    #last: ControllerStatus | null = null;
@@ -142,75 +125,74 @@ class StatusStream {
 
    #connect(): void {
       this.#closedByUs = false;
-      const url = Endpoints.subscribe();
+      let context: ClientContext;
+      try {
+         context = loadClientContext();
+      } catch (e) {
+         streamDeck.logger.error(`status-stream: config load failed: ${formatError(e)}`);
+         this.#scheduleReconnect();
+         return;
+      }
+      const url = context.endpoints.subscribe;
       streamDeck.logger.info(`status-stream: connecting to ${url}`);
 
-      let ws: WebSocket;
+      let openedAt: number | null = null;
+      let gotMessage = false;
+
+      let ws: WebSocketHandle;
       try {
-         ws = new WebSocket(url);
+         ws = connectWebSocket(url, context.tls, {
+            onOpen: () => {
+               openedAt = Date.now();
+               this.#setConnected(true);
+               // Best-effort, fire-and-forget: a slow/failed probe must never affect
+               // the connection or the reconnect/backoff/stable-timer logic.
+               void probeServerVersion(context);
+               // Only reset the backoff once the connection proves stable: a server
+               // that accepts then immediately drops must not pin the loop at 500ms.
+               this.#stableTimer = setTimeout(() => {
+                  this.#stableTimer = null;
+                  this.#backoff = RECONNECT_MIN_MS;
+               }, STABLE_CONNECTION_MS);
+            },
+            onMessage: (data) => {
+               if (!gotMessage) {
+                  gotMessage = true;
+                  this.#clearStableTimer();
+                  this.#backoff = RECONNECT_MIN_MS;    // a delivered message proves health
+               }
+               let status: ControllerStatus;
+               try {
+                  status = JSON.parse(data) as ControllerStatus;
+               } catch (e) {
+                  streamDeck.logger.warn(`status-stream: bad json: ${formatError(e)}`);
+                  return;
+               }
+               this.#last = status;
+               for (const h of this.#statusHandlers) h(status);
+            },
+            onClose: (code, reason, wasClean) => {
+               this.#clearStableTimer();
+               const wasOpen = openedAt !== null;
+               const openForMs = openedAt === null ? 0 : Date.now() - openedAt;
+               const how = wasOpen ? "dropped after open" : "failed to connect";
+               streamDeck.logger.info(
+                  `status-stream: socket ${how}: code=${code} reason=${JSON.stringify(redactSecrets(reason))} wasClean=${wasClean} wasOpen=${wasOpen} openForMs=${openForMs}`,
+               );
+               this.#ws = null;
+               this.#setConnected(false);
+               if (!this.#closedByUs) this.#scheduleReconnect();
+            },
+            onError: (error) => {
+               streamDeck.logger.info(`status-stream: socket error: ${formatError(error)}`);
+            },
+         });
       } catch (e) {
-         streamDeck.logger.error(`status-stream: construct failed: ${String(e)}`);
+         streamDeck.logger.error(`status-stream: construct failed: ${formatError(e)}`);
          this.#scheduleReconnect();
          return;
       }
       this.#ws = ws;
-
-      // Per-connection lifecycle, captured by the listeners below.
-      let openedAt: number | null = null;
-      let gotMessage = false;
-
-      ws.addEventListener("open", () => {
-         openedAt = Date.now();
-         this.#setConnected(true);
-         // Best-effort, fire-and-forget: a slow/failed probe must never affect
-         // the connection or the reconnect/backoff/stable-timer logic.
-         void probeServerVersion();
-         // Only reset the backoff once the connection proves stable: a server
-         // that accepts then immediately drops must not pin the loop at 500ms.
-         this.#stableTimer = setTimeout(() => {
-            this.#stableTimer = null;
-            this.#backoff = RECONNECT_MIN_MS;
-         }, STABLE_CONNECTION_MS);
-      });
-
-      ws.addEventListener("message", (ev: MessageEvent) => {
-         if (!gotMessage) {
-            gotMessage = true;
-            this.#clearStableTimer();
-            this.#backoff = RECONNECT_MIN_MS;    // a delivered message proves health
-         }
-         let status: ControllerStatus;
-         try {
-            status = JSON.parse(String(ev.data)) as ControllerStatus;
-         } catch (e) {
-            streamDeck.logger.warn(`status-stream: bad json: ${String(e)}`);
-            return;
-         }
-         this.#last = status;
-         for (const h of this.#statusHandlers) h(status);
-      });
-
-      ws.addEventListener("close", (ev: CloseEvent) => {
-         this.#clearStableTimer();
-         const wasOpen = openedAt !== null;
-         const openForMs = openedAt === null ? 0 : Date.now() - openedAt;
-         const how = wasOpen ? "dropped after open" : "failed to connect";
-         streamDeck.logger.info(
-            `status-stream: socket ${how}: code=${ev.code} reason=${JSON.stringify(ev.reason)} wasOpen=${wasOpen} openForMs=${openForMs}`,
-         );
-         this.#ws = null;
-         this.#setConnected(false);
-         if (!this.#closedByUs) this.#scheduleReconnect();
-      });
-
-      ws.addEventListener("error", (ev: Event) => {
-         // undici dispatches an ErrorEvent; the underlying exception lives in
-         // `.error` (e.g. `TypeError: connect ECONNREFUSED ...:4000`) with a
-         // possible `.cause`, while `.message` defaults to "". Log all of it at
-         // INFO so the reconnect loop's failure reason is visible in the logs.
-         streamDeck.logger.info(`status-stream: socket error: ${describeSocketError(ev)}`);
-         // 'close' fires after 'error'; let the close handler drive reconnect.
-      });
    }
 
    #clearStableTimer(): void {

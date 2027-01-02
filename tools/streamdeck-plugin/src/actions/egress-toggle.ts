@@ -8,7 +8,8 @@ import streamDeck, {
 
 import { statusStream } from "../client/status-stream";
 import { sendControl } from "../client/control";
-import { Endpoints } from "../client/config";
+import { loadClientContext } from "../client/config";
+import { requestHttps } from "../client/transport";
 import { Stages, stageUIState, type ControllerStatus, type StageUIState } from "../client/types";
 import { computeRemaining, evaluateWarning, type TimerLike } from "../client/timer";
 import {
@@ -55,7 +56,7 @@ function nowMono(): number {
    return Date.now();
 }
 
-@action({ UUID: "com.chroniccmposer.strimserver.egress" })
+@action({ UUID: "cc.cmposer.strimserver.egress" })
 export class EgressToggle extends SingletonAction {
    #visible = 0;
    #unsubStatus?: () => void;
@@ -255,9 +256,13 @@ export class EgressToggle extends SingletonAction {
       // Safety net for monotonic clocks that pause across suspend. Best-effort:
       // failures are ignored; the disconnect path owns real unreachability.
       try {
-         const res = await fetch(Endpoints.status());
-         if (!res.ok) return;
-         const status = (await res.json()) as ControllerStatus;
+         const context = loadClientContext();
+         const res = await requestHttps(context.endpoints.status, {
+            timeoutMs: context.settings.requestTimeoutMs,
+            tls: context.tls,
+         });
+         if (res.status < 200 || res.status >= 300) return;
+         const status = JSON.parse(res.body) as ControllerStatus;
          if (this.#connected) this.#applyStatus(status);
       } catch {
          // ignored on purpose

@@ -1312,51 +1312,6 @@ already running), or **skip** to print the manual relaunch
 command. The one-time Namecheap setup for the `strim` Dynamic
 DNS host is documented in `deploy/aws/ddns-setup.md`.
 
-### Stream Deck plugin controller URL
-
-The Stream Deck plugin reads `process.env.STRIMSERVER_URL` at
-runtime (falling back to `http://localhost:4000`) and inherits
-its environment from the Elgato Stream Deck app, so the app
-must be started with `STRIMSERVER_URL` exported for the plugin
-to reach the controller on the operator's real hostname.
-`configure-local-encoder.zsh` writes that variable; two helpers
-make sure the app picks it up:
-
-- `tools/local-encoder/launch-streamdeck.zsh` sources
-  `$LOCAL_ENCODER_ENV` and launches the Elgato Stream Deck app
-  with `STRIMSERVER_URL` exported. Install it to `/usr/local/bin`
-  (the location the LaunchAgent and `configure-local-encoder.zsh`
-  expect), then relaunch manually with:
-
-  ```bash
-  install -m 0755 tools/local-encoder/launch-streamdeck.zsh /usr/local/bin/
-  /usr/local/bin/launch-streamdeck.zsh
-  ```
-
-- `tools/local-encoder/com.chroniccmposer.strimserver.streamdeck.plist`
-  is a login LaunchAgent that runs the wrapper at login, so the
-  app always starts with the URL set. Its `ProgramArguments`
-  points at `/usr/local/bin/launch-streamdeck.zsh`, so install
-  the wrapper first, then the plist with:
-
-  ```bash
-  install -m 0755 tools/local-encoder/launch-streamdeck.zsh /usr/local/bin/
-  sed "s/USERNAME/$USER/g" tools/local-encoder/com.chroniccmposer.strimserver.streamdeck.plist \
-    > ~/Library/LaunchAgents/com.chroniccmposer.strimserver.streamdeck.plist
-  plutil -lint ~/Library/LaunchAgents/com.chroniccmposer.strimserver.streamdeck.plist
-  launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.chroniccmposer.strimserver.streamdeck.plist
-  ```
-
-  (The plist's `LOCAL_ENCODER_ENV` and log paths contain a
-  `USERNAME` placeholder; the `sed` above substitutes your macOS
-  username from `$USER`.)
-
-  and uninstall with:
-
-  ```bash
-  launchctl bootout gui/$UID/com.chroniccmposer.strimserver.streamdeck
-  ```
-
 Run the local encoder:
 
 ```bash
@@ -1376,11 +1331,25 @@ plugin (`@elgato/streamdeck` v2, Node >= 24, built with
 Rollup) that adds a **Toggle Egress** action. The action
 subscribes to the controller's WebSocket status stream and
 sends start/stop control commands, reflecting live stage
-state on the button. It targets the operator's Dynamic DNS
-hostname (e.g. `http://strim.example.com:4000`), injected via
-the `STRIMSERVER_URL` environment variable (defaulting to
-`http://localhost:4000`); the port must match
-`CONTROLLER_HTTP_PORT`. The plugin's wire types in
+state on the button. The plugin bundles as
+`cc.cmposer.strimserver.sdPlugin` with action UUID
+`cc.cmposer.strimserver.egress`, the same bundle layout the
+macOS installer places under the Stream Deck plugins
+directory.
+
+The plugin reads its non-secret controller settings from the
+shared `streamer.json` in the strimserver config directory
+(`$XDG_CONFIG_HOME/strimserver/streamer.json`, falling back
+to `~/.config/strimserver/streamer.json`): `server.host`
+(required) and `server.controller_port`
+(default `4000`, matching `CONTROLLER_HTTP_PORT`). Client
+credentials come from `client.crt`, `client.key`, and
+`ca.crt` in the sibling `pki/` directory, or in
+`STRIMSERVER_PKI_DIR` when that override is set. Every
+control, status, and WebSocket subscription request uses
+HTTPS/WSS with those client certificates and CA verification;
+plaintext URLs are rejected, and there is no environment
+variable URL override. The plugin's wire types in
 `src/client/types.generated.ts` are produced by `make
 generate` from the v2 configuration definitions.
 

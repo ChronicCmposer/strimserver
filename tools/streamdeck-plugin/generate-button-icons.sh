@@ -1,9 +1,9 @@
 
-mkdir -p com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress
-mkdir -p com.chroniccmposer.strimserver.sdPlugin/imgs/plugin
+mkdir -p cc.cmposer.strimserver.sdPlugin/imgs/actions/egress
+mkdir -p cc.cmposer.strimserver.sdPlugin/imgs/plugin
 
 # ON — green, filled, on a dark tile
-cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/on.svg <<'EOF'
+cat > cc.cmposer.strimserver.sdPlugin/imgs/actions/egress/on.svg <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" width="72" height="72">
   <rect width="72" height="72" rx="14" fill="#17171a"/>
   <g fill="#33d17a">
@@ -20,7 +20,7 @@ cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/on.svg <<'EOF'
 EOF
 
 # OFF — grey, filled, no signal waves
-cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/off.svg <<'EOF'
+cat > cc.cmposer.strimserver.sdPlugin/imgs/actions/egress/off.svg <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" width="72" height="72">
   <rect width="72" height="72" rx="14" fill="#17171a"/>
   <g fill="#6b6b6b">
@@ -31,7 +31,7 @@ cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/off.svg <<'EOF
 EOF
 
 # WARN — amber clock with red hub, on the same dark tile
-cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/warn.svg <<'EOF'
+cat > cc.cmposer.strimserver.sdPlugin/imgs/actions/egress/warn.svg <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" width="72" height="72">
   <rect width="72" height="72" rx="14" fill="#17171a"/>
   <circle cx="36" cy="36" r="21" fill="none" stroke="#f5a623" stroke-width="5"/>
@@ -44,7 +44,7 @@ cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/warn.svg <<'EO
 EOF
 
 # RED — red, filled tower, no signal waves (idle warning / termination pending)
-cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/red.svg <<'EOF'
+cat > cc.cmposer.strimserver.sdPlugin/imgs/actions/egress/red.svg <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" width="72" height="72">
   <rect width="72" height="72" rx="14" fill="#17171a"/>
   <g fill="#e01b24">
@@ -55,7 +55,7 @@ cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/red.svg <<'EOF
 EOF
 
 # Action-list icon (20x20 intent) — small tower
-cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/icon.svg <<'EOF'
+cat > cc.cmposer.strimserver.sdPlugin/imgs/actions/egress/icon.svg <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" width="20" height="20">
   <g fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
     <path d="M10 8 L6.5 16 M10 8 L13.5 16 M8 13 H12"/>
@@ -66,7 +66,7 @@ cat > com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress/icon.svg <<'EO
 EOF
 
 # Category icon (28x28 intent) — same mark
-cat > com.chroniccmposer.strimserver.sdPlugin/imgs/plugin/category.svg <<'EOF'
+cat > cc.cmposer.strimserver.sdPlugin/imgs/plugin/category.svg <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="28" height="28">
   <g fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
     <path d="M14 11 L9 23 M14 11 L19 23 M11 19 H17"/>
@@ -77,7 +77,7 @@ cat > com.chroniccmposer.strimserver.sdPlugin/imgs/plugin/category.svg <<'EOF'
 EOF
 
 # Plugin / marketplace icon (256x256) — mark on dark rounded square
-cat > com.chroniccmposer.strimserver.sdPlugin/imgs/plugin/marketplace.svg <<'EOF'
+cat > cc.cmposer.strimserver.sdPlugin/imgs/plugin/marketplace.svg <<'EOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <rect width="256" height="256" rx="56" fill="#17171a"/>
   <g fill="none" stroke="#ffffff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
@@ -90,7 +90,7 @@ cat > com.chroniccmposer.strimserver.sdPlugin/imgs/plugin/marketplace.svg <<'EOF
 EOF
 
 
-cd com.chroniccmposer.strimserver.sdPlugin/imgs/actions/egress
+cd cc.cmposer.strimserver.sdPlugin/imgs/actions/egress
 
 for state in on off warn red; do
   rsvg-convert -w 72  -h 72  "$state.svg" -o "$state.png"

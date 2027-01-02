@@ -8,7 +8,7 @@
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "outDir": "com.chroniccmposer.strimserver.sdPlugin/bin",
+    "outDir": "cc.cmposer.strimserver.sdPlugin/bin",
     "rootDir": "src"
   },
   "include": ["src/**/*"],
