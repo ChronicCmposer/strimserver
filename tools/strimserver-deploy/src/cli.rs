@@ -17,7 +17,8 @@ const INIT_USAGE: &str = "usage: strimserver-deploy pki init [--pki-dir PATH] [-
 const ISSUE_CLIENT_USAGE: &str =
     "usage: strimserver-deploy pki issue-client NAME --out DIR [--pki-dir PATH]";
 const PUBLISH_SERVER_USAGE: &str = "usage: strimserver-deploy pki publish-server [--pki-dir PATH] [--profile NAME] [--region REGION] [--overwrite]";
-const INSTALL_USAGE: &str = "usage: strimserver-deploy install [--pki-dir DIR]";
+const INSTALL_USAGE: &str =
+    "usage: strimserver-deploy install [--pki-dir DIR] [--host HOST]";
 
 const HELP: &str = "\
 strimserver-deploy operator deployment tool
@@ -28,7 +29,7 @@ Commands:
   pki issue-client NAME --out DIR [--pki-dir PATH]
   pki publish-server [--pki-dir PATH] [--profile NAME] [--region REGION]
                      [--overwrite]
-  install [--pki-dir DIR]
+  install [--pki-dir DIR] [--host HOST]
 
 Default operator PKI directory:
   $XDG_CONFIG_HOME/strimserver/operator-pki
@@ -46,17 +47,22 @@ Commands:
 Run 'strimserver-deploy pki <command> --help' for command options.";
 
 const INSTALL_HELP: &str = "\
-strimserver-deploy install [--pki-dir DIR]
+strimserver-deploy install [--pki-dir DIR] [--host HOST]
 
 Installs the macOS client environment:
   - validates and installs client PKI from DIR, or reuses installed PKI
   - creates or updates streamer.json with missing default keys
+  - requires server.host from an existing streamer.json, a legacy
+    STRIMSERVER_HOST env file, or --host HOST
   - installs the OBS strimserver-output.plugin bundle
   - installs cc.cmposer.strimserver.sdPlugin and removes the old bundle
   - migrates Stream Deck profile references with per-file backups
   - retires legacy local-encoder LaunchAgent, wrapper, and env artifacts
   - leaves OBS profile and scene configuration untouched
   - offers to restart running OBS and Stream Deck apps after install
+
+--host HOST writes server.host when streamer.json does not already
+provide a valid host.
 
 --pki-dir DIR contains client.crt, client.key, and ca.crt from
 'strimserver-deploy pki issue-client'.";
@@ -257,6 +263,7 @@ fn run_install(
 
 fn parse_install(args: &[String]) -> Result<InstallOptions, CliError> {
     let mut pki_dir = None;
+    let mut host = None;
     let mut index = 0;
 
     while index < args.len() {
@@ -266,6 +273,9 @@ fn parse_install(args: &[String]) -> Result<InstallOptions, CliError> {
             "--pki-dir" => {
                 let value = option_value(INSTALL_USAGE, args, &mut index, "--pki-dir")?;
                 pki_dir = Some(PathBuf::from(value));
+            }
+            "--host" => {
+                host = Some(option_value(INSTALL_USAGE, args, &mut index, "--host")?);
             }
             _ if arg.starts_with('-') => {
                 return Err(CliError::usage(
@@ -283,7 +293,7 @@ fn parse_install(args: &[String]) -> Result<InstallOptions, CliError> {
         index += 1;
     }
 
-    Ok(InstallOptions { pki_dir })
+    Ok(InstallOptions { pki_dir, host })
 }
 
 fn run_pki(
