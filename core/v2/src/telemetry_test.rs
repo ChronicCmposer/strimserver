@@ -587,3 +587,115 @@
             -(i128::from(u64::MAX) + i128::from(u64::MAX))
         );
     }
+
+    #[test]
+    fn trace_emits_media_timing_fields_only_when_present() {
+        let bare = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
+        let json = trace_json_for_test(&bare);
+        assert!(json.contains("\"schema_version\":1"));
+        for name in [
+            "encode_output_ns",
+            "encode_latency_ns",
+            "encode_wait_ns",
+            "residence_ns",
+        ] {
+            assert!(!json.contains(name), "{name} must be absent");
+        }
+
+        let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
+        trace.stage_mut(STAGE_SRT).mark(100, 110);
+        trace.stage_mut(STAGE_ENCODE).mark(120, 150);
+        trace.stage_mut(STAGE_MUX).mark(170, 180);
+        let derived = trace_json_for_test(&trace);
+        assert!(derived.contains("\"residence_ns\":80"));
+        assert!(!derived.contains("encode_output_ns"));
+        assert!(!derived.contains("encode_latency_ns"));
+        assert!(!derived.contains("encode_wait_ns"));
+
+        trace.encode_output_ns = Some(210);
+        trace.encode_latency_ns = Some(60);
+        trace.encode_wait_ns = Some(10);
+        let json = trace_json_for_test(&trace);
+        assert!(json.contains(
+            "\"encode_output_ns\":210,\"encode_latency_ns\":60,\"encode_wait_ns\":10,\"residence_ns\":80"
+        ));
+        assert!(json.contains("\"name\":\"srt\",\"enter_ns\":100,\"exit_ns\":110,\"bytes\":0"));
+        assert!(json.ends_with("\"drop\":null}\n"));
+    }
+
+    #[test]
+    fn trace_derives_encode_latency_only_when_output_differs_from_submit_exit() {
+        let mut standalone = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
+        standalone.stage_mut(STAGE_ENCODE).mark(160, 210);
+        standalone.encode_output_ns = Some(210);
+        let json = trace_json_for_test(&standalone);
+        assert!(json.contains("\"encode_output_ns\":210"));
+        assert!(!json.contains("encode_latency_ns"));
+
+        let mut matched = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
+        matched.stage_mut(STAGE_ENCODE).mark(100, 150);
+        matched.encode_output_ns = Some(210);
+        let json = trace_json_for_test(&matched);
+        assert!(json.contains("\"encode_output_ns\":210,\"encode_latency_ns\":60"));
+    }
+
+    #[test]
+    fn summary_serializes_residence_and_gpu_blocks_with_percentiles() {
+        let mut summary = Summary::new(0);
+        for duration in [10u64, 20, 30, 40, 50, 60, 70, 80, 90, 100] {
+            let mut trace = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
+            trace.stage_mut(STAGE_SRT).mark(0, 1);
+            trace.stage_mut(STAGE_MUX).mark(duration, duration * 2);
+            trace.residence_ns = Some(duration);
+            let filter = trace.stage_mut(STAGE_FILTER);
+            filter.mark(0, 1);
+            filter.gpu_enter_ns = 0;
+            filter.gpu_exit_ns = duration;
+            filter.gpu_present = 1;
+            let encode = trace.stage_mut(STAGE_ENCODE);
+            encode.mark(0, 1);
+            encode.gpu_enter_ns = 0;
+            encode.gpu_exit_ns = duration * 2;
+            encode.gpu_present = 1;
+            summary.absorb(&trace);
+        }
+        let json = summary.to_json(1_000, &Metrics::new("test", "test"));
+        assert!(json.contains(
+            "\"stages\":{\"srt\":{\"count\":10,\"min_ns\":1,\"mean_ns\":1,\"max_ns\":1,\"p50_ns\":1,\"p95_ns\":1,\"p99_ns\":1}"
+        ));
+        assert!(json.contains(
+            "\"residence\":{\"count\":10,\"min_ns\":10,\"mean_ns\":55,\"max_ns\":100,\"p50_ns\":50,\"p95_ns\":100,\"p99_ns\":100}"
+        ));
+        assert!(json.contains(
+            "\"gpu\":{\"filter\":{\"count\":10,\"min_ns\":10,\"mean_ns\":55,\"max_ns\":100,\"p50_ns\":50,\"p95_ns\":100,\"p99_ns\":100},\"encode\":{\"count\":10,\"min_ns\":20,\"mean_ns\":110,\"max_ns\":200,\"p50_ns\":100,\"p95_ns\":200,\"p99_ns\":200}}"
+        ));
+    }
+
+    #[test]
+    fn summary_residence_and_gpu_ignore_missing_values() {
+        let zero = "{\"count\":0,\"min_ns\":0,\"mean_ns\":0,\"max_ns\":0,\"p50_ns\":0,\"p95_ns\":0,\"p99_ns\":0}";
+        let mut summary = Summary::new(0);
+        let empty = summary.to_json(1_000, &Metrics::new("test", "test"));
+        assert!(empty.contains(&format!("\"residence\":{zero}")));
+        assert!(empty.contains(&format!("\"gpu\":{{\"filter\":{zero},\"encode\":{zero}}}")));
+
+        let mut partial = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
+        partial.stage_mut(STAGE_MUX).mark(10, 25);
+        summary.absorb(&partial);
+        let json = summary.to_json(1_000, &Metrics::new("test", "test"));
+        assert!(json.contains(&format!("\"residence\":{zero}")));
+        assert!(json.contains(&format!("\"gpu\":{{\"filter\":{zero},\"encode\":{zero}}}")));
+        assert!(json.contains(
+            "\"mux\":{\"count\":1,\"min_ns\":15,\"mean_ns\":15,\"max_ns\":15,\"p50_ns\":15,\"p95_ns\":15,\"p99_ns\":15}"
+        ));
+
+        let mut derived = FrameTrace::new(MEDIA_VIDEO, SOURCE_LIVE, 1);
+        derived.stage_mut(STAGE_SRT).mark(30, 40);
+        derived.stage_mut(STAGE_MUX).mark(50, 75);
+        let mut one = Summary::new(0);
+        one.absorb(&derived);
+        let json = one.to_json(1_000, &Metrics::new("test", "test"));
+        assert!(json.contains(
+            "\"residence\":{\"count\":1,\"min_ns\":45,\"mean_ns\":45,\"max_ns\":45,\"p50_ns\":45,\"p95_ns\":45,\"p99_ns\":45}"
+        ));
+    }

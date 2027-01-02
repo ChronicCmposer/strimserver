@@ -696,3 +696,49 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: Pre-existing global libav log-level test ordering/race in the shared v2 library test binary; not caused by Phase 11 telemetry/SRT/SEI changes.
 - Fix or disposition: Deferred as unrelated to Phase 11; no log-bridge code or test was changed. The target is rerun in the Phase 11 verification set.
 - Regression test: `bazel test --jobs=1 //core/v2:v2_lib_test` rerun pass in the Phase 11 verification commands.
+
+## Phase 12 — Telemetry media timing fields and summary blocks
+
+### D-12-01 — Pre-existing Phase 11 software-test compile failure in `group_1`
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 11 (discovered in 12)
+- Date: 2027-01-01
+- Evidence: `bazel test --jobs=1 --//core/v2:software_build=true //core/v2:strimserver_main_test` fails to compile with `E0063: missing field obs_sei_uuid in initializer of pipeline::RuntimeConfig` at `core/v2/src/runtime/software_pipeline_test/group_1.rs:123` and `:208`. The field was added by Phase 11 in `core/v2/src/runtime/pipeline.rs`; the two direct `RuntimeConfig` literals in `group_1.rs` were not updated. The default `//core/v2:strimserver_main_test`, `//core/v2:v2_lib_test` with `software_build=true`, and `//core/v2:strimserver` targets compile and pass.
+- Root cause: Phase 11 updated `software_startup_resources` but missed two direct test literals in the software-gated runtime tests.
+- Fix or disposition: Closed in the Phase 11 follow-up commit `8e86fbc` by adding `obs_sei_uuid: strimserver_v2::media::sei::DEFAULT_OBS_SEI_UUID` to both `RuntimeConfig` literals in `group_1.rs`; the Phase 12 contract was unchanged.
+- Regression test: `bazel test --jobs=1 --//core/v2:software_build=true //core/v2:strimserver_main_test` compiles and runs 101 tests (100 pass, the pre-existing D138 live-publisher test fails intermittently); `bazel test --jobs=1 --//core/v2:software_build=true //core/v2:v2_lib_test` and `bazel test --jobs=1 //core/v2:strimserver_main_test` pass.
+
+### D-12-02 — `encode_latency_ns` is measured from submit completion, not the stored `encode.exit_ns`
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 12
+- Date: 2027-01-01
+- Evidence: `core/v2/src/runtime/trace_support.rs::attribute_span` computes `encode_latency_ns` as `encode_output_ns - submit_exit_ns`, where `submit_exit_ns` is the `STAGE_ENCODE.exit_ns` captured before output attribution. The existing `STAGE_ENCODE.exit_ns` is then extended to `span.receive_exit_ns` (encoder output-ready) to preserve the existing stage span meaning. Consumers that recompute `encode_output_ns - stages.encode.exit_ns` will get zero after the stage exit is extended.
+- Root cause: The plan formula names `encode.exit_ns`, while Phase 11's existing stage span already uses `exit_ns` as the final observed output boundary for matched frames.
+- Fix or disposition: Accepted. `encode_latency_ns` is the per-frame encoder latency from submit completion to output-ready; existing `stages.encode` fields and meanings are unchanged. The JSON field is authoritative for this measurement.
+- Regression test: `core/v2/src/runtime/media_time_timer_test.rs` (`matched_frame_records_encode_output_latency_wait_and_residence`, `unmatched_packet_records_output_without_submit_latency_or_residence`); `core/v2/src/telemetry_test.rs` (`trace_emits_media_timing_fields_only_when_present`).
+
+### D-12-03 — `encode_wait_ns` measures the submit-to-output queue wait, separate from stage `wait_ns`
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 12
+- Date: 2027-01-01
+- Evidence: `core/v2/src/runtime/trace_support.rs::attribute_span` sets `encode_wait_ns` to `receive_enter_ns - submit_exit_ns` for matched pending frames, while the existing `stages.encode.wait_ns` remains the receive-block duration `receive_exit_ns - receive_enter_ns`. Standalone and flushed frames without a submit anchor omit `encode_wait_ns`.
+- Root cause: The plan names `encode_wait_ns` without fixing its start boundary against the existing stage `wait_ns` meaning.
+- Fix or disposition: Accepted. The per-frame field records the encoder output queue wait between submit completion and output polling; existing stage `wait_ns` fields and meanings are unchanged.
+- Regression test: `core/v2/src/runtime/media_time_timer_test.rs` (`matched_frame_records_encode_output_latency_wait_and_residence`, `unmatched_packet_records_output_without_submit_latency_or_residence`, `flushed_zero_packet_frame_has_no_output_or_residence_timing`).
+
+### D-12-04 — Summary `gpu` block shape and elapsed-only GPU durations
+
+- Severity: Nitpick
+- Category: Missing/Underspecified
+- Phase: 12
+- Date: 2027-01-01
+- Evidence: `core/v2/src/telemetry.rs::Summary::to_json` emits `"gpu":{"filter":<stats>,"encode":<stats>}` with the existing `StageStats` fields (`count`, `min_ns`, `mean_ns`, `max_ns`, `p50_ns`, `p95_ns`, `p99_ns`). Durations are `gpu_exit_ns - gpu_enter_ns`; the GPU-event contract stores elapsed time in `gpu_exit_ns` with `gpu_enter_ns = 0`, so the duration equals the reported elapsed nanoseconds. The existing `stages` block is unchanged, including sample limits and percentiles.
+- Root cause: The plan specifies the `gpu` summary block and filter/encode GPU enter-to-exit durations but does not fix a nested key shape or explain the elapsed-only event encoding.
+- Fix or disposition: Accepted. The shape follows existing summary stage conventions, omits zero-count or absent GPU samples, and leaves existing summary fields intact.
+- Regression test: `core/v2/src/telemetry_test.rs` (`summary_serializes_residence_and_gpu_blocks_with_percentiles`, `summary_residence_and_gpu_ignore_missing_values`).
