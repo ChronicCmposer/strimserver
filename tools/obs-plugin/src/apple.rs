@@ -30,7 +30,9 @@ type CMFormatDescriptionRef = *const c_void;
 type AudioConverterRef = *mut c_void;
 type SRTSOCKET = i32;
 
+const K_CF_NUMBER_SINT32_TYPE: c_int = 3;
 const K_CF_NUMBER_SINT64_TYPE: c_int = 4;
+const K_CF_NUMBER_INT_TYPE: c_int = 9;
 const PIXEL_FORMAT_P010_VIDEO_RANGE: u32 = 0x7834_3230;
 const PIXEL_FORMAT_P010_FULL_RANGE: u32 = 0x7866_3230;
 const PIXEL_FORMAT_NV12_VIDEO_RANGE: u32 = 0x3432_3076;
@@ -48,7 +50,13 @@ const AUDIO_CODEC_PROPERTY_BIT_RATE_CONTROL_MODE: u32 = 0x6163_6266;
 const AUDIO_CONVERTER_ENCODE_BIT_RATE: u32 = 0x6272_6174;
 const AUDIO_CONVERTER_CURRENT_OUTPUT_STREAM_DESCRIPTION: u32 = 0x6163_6f64;
 const AUDIO_CONVERTER_CODEC_QUALITY: u32 = 0x6364_7175;
-const AUDIO_CONVERTER_QUALITY_MAX: u32 = 0x7f;
+const AUDIO_CONVERTER_CODEC_QUALITY_DEFAULT: u32 = 96;
+const AUDIO_CONVERTER_APPLICABLE_ENCODE_BIT_RATES: u32 = 0x6162_7274;
+const AUDIO_CONVERTER_INPUT_CHANNEL_LAYOUT: u32 = 0x6963_6c20;
+const AUDIO_CONVERTER_OUTPUT_CHANNEL_LAYOUT: u32 = 0x6f63_6c20;
+const AUDIO_CHANNEL_LAYOUT_TAG_USE_CHANNEL_DESCRIPTIONS: u32 = 0;
+const AUDIO_CHANNEL_LAYOUT_TAG_MONO: u32 = (100 << 16) | 1;
+const AUDIO_CHANNEL_LAYOUT_TAG_STEREO: u32 = (101 << 16) | 2;
 const AUDIO_CONVERTER_NO_ERROR: OSStatus = 0;
 const AUDIO_CONVERTER_NOT_ENOUGH_DATA: OSStatus = 1;
 const SRT_OPT_TRANSTYPE: c_int = 50;
@@ -102,6 +110,20 @@ struct AudioBufferList {
 }
 
 #[repr(C)]
+struct AudioChannelDescription {
+    channel_label: u32,
+    channel_flags: u32,
+    coordinates: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AudioValueRange {
+    minimum: f64,
+    maximum: f64,
+}
+
+#[repr(C)]
 struct AudioStreamPacketDescription {
     start_offset: i64,
     variable_frames_in_packet: u32,
@@ -140,6 +162,7 @@ unsafe extern "C" {
     static kVTCompressionPropertyKey_AllowFrameReordering: CFStringRef;
     static kVTCompressionPropertyKey_ProfileLevel: CFStringRef;
     static kVTCompressionPropertyKey_ExpectedFrameRate: CFStringRef;
+    static kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: CFStringRef;
     static kVTProfileLevel_HEVC_Main10_AutoLevel: CFStringRef;
     static kVTProfileLevel_HEVC_Main_AutoLevel: CFStringRef;
     static kVTEncodeFrameOptionKey_ForceKeyFrame: CFStringRef;
@@ -195,6 +218,7 @@ unsafe extern "C" {
         session: VTCompressionSessionRef,
         complete_until_presentation_timestamp: CMTime,
     ) -> OSStatus;
+    fn VTCompressionSessionPrepareToEncodeFrames(session: VTCompressionSessionRef) -> OSStatus;
     fn VTCompressionSessionInvalidate(session: VTCompressionSessionRef);
     fn VTSessionSetProperty(
         session: VTCompressionSessionRef,
@@ -262,6 +286,12 @@ unsafe extern "C" {
         property_id: u32,
         property_size: *mut u32,
         property_data: *mut c_void,
+    ) -> OSStatus;
+    fn AudioConverterGetPropertyInfo(
+        converter: AudioConverterRef,
+        property_id: u32,
+        property_size: *mut u32,
+        property_writable: *mut u8,
     ) -> OSStatus;
     fn AudioConverterReset(converter: AudioConverterRef) -> OSStatus;
     fn AudioFormatGetProperty(
@@ -409,18 +439,34 @@ impl VtVideoEncoder {
         };
         let mut session = ptr::null_mut();
         let status = unsafe {
-            VTCompressionSessionCreate(
+            let keys: [*const c_void; 1] =
+                [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder];
+            let values: [*const c_void; 1] = [kCFBooleanTrue];
+            let encoder_specification = CFDictionaryCreate(
+                kCFAllocatorDefault,
+                keys.as_ptr(),
+                values.as_ptr(),
+                1,
+                &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+            );
+            if encoder_specification.is_null() {
+                return Err("CFDictionaryCreate encoder specification failed".to_owned());
+            }
+            let result = VTCompressionSessionCreate(
                 kCFAllocatorDefault,
                 config.width as i32,
                 config.height as i32,
                 HEVC_CODEC_TYPE,
-                ptr::null(),
+                encoder_specification,
                 ptr::null(),
                 ptr::null(),
                 Some(vt_output_callback),
                 ptr::null_mut(),
                 &mut session,
-            )
+            );
+            CFRelease(encoder_specification);
+            result
         };
         if status != 0 || session.is_null() {
             return Err(format!("VTCompressionSessionCreate failed with status {status}"));
@@ -442,40 +488,48 @@ impl VtVideoEncoder {
             unsafe { kVTCompressionPropertyKey_RealTime },
             config.realtime,
         )?;
+        let gop_size = i32::try_from(config.gop_size)
+            .map_err(|_| format!("unsupported GOP size {}", config.gop_size))?;
         encoder.set_number_property(
             "MaxKeyFrameInterval",
             unsafe { kVTCompressionPropertyKey_MaxKeyFrameInterval },
-            i64::from(config.gop_size),
+            gop_size,
+            K_CF_NUMBER_INT_TYPE,
         )?;
+        let expected_frame_rate = i32::try_from(config.fps)
+            .map_err(|_| format!("unsupported frame rate {}", config.fps))?;
         encoder.set_number_property(
             "ExpectedFrameRate",
             unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
-            i64::from(config.fps),
+            expected_frame_rate,
+            K_CF_NUMBER_SINT32_TYPE,
         )?;
-        if config.bframes > 0 {
-            encoder.set_bool_property(
-                "AllowFrameReordering",
-                unsafe { kVTCompressionPropertyKey_AllowFrameReordering },
-                true,
-            )?;
-        }
+        encoder.set_bool_property(
+            "AllowFrameReordering",
+            unsafe { kVTCompressionPropertyKey_AllowFrameReordering },
+            config.bframes > 0,
+        )?;
         encoder.set_string_property(
             "ProfileLevel",
             unsafe { kVTCompressionPropertyKey_ProfileLevel },
             profile,
         )?;
         let requested_bitrate = i64::from(config.bitrate_kbps) * 1000;
+        let bitrate = i32::try_from(requested_bitrate)
+            .map_err(|_| format!("unsupported bitrate {}", requested_bitrate))?;
         if config.constant_bit_rate {
             encoder.set_number_property(
                 "ConstantBitRate",
                 unsafe { kVTCompressionPropertyKey_ConstantBitRate },
-                requested_bitrate,
+                bitrate,
+                K_CF_NUMBER_SINT32_TYPE,
             )?;
         } else {
             encoder.set_number_property(
                 "AverageBitRate",
                 unsafe { kVTCompressionPropertyKey_AverageBitRate },
-                requested_bitrate,
+                bitrate,
+                K_CF_NUMBER_SINT32_TYPE,
             )?;
         }
         obs_log(format!(
@@ -513,6 +567,13 @@ impl VtVideoEncoder {
             unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
             i64::from(config.fps),
         );
+        let prepare_status = unsafe { VTCompressionSessionPrepareToEncodeFrames(session) };
+        if prepare_status != 0 {
+            encoder.close_session();
+            return Err(format!(
+                "VTCompressionSessionPrepareToEncodeFrames failed with status {prepare_status}"
+            ));
+        }
         Ok(encoder)
     }
 
@@ -558,11 +619,12 @@ impl VtVideoEncoder {
         &mut self,
         name: &str,
         key: CFStringRef,
-        value: i64,
+        value: i32,
+        number_type: c_int,
     ) -> Result<(), String> {
         let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
         let status = unsafe {
-            let number = cf_number_i64(value);
+            let number = cf_number_i32(value, number_type);
             if number.is_null() {
                 return Err("CFNumberCreate failed".to_owned());
             }
@@ -976,14 +1038,140 @@ fn pixel_format_type(pixel_format: PixelFormat, color_range: ColorRange) -> u32 
     }
 }
 
-unsafe fn cf_number_i64(value: i64) -> CFNumberRef {
+unsafe fn cf_number_i32(value: i32, number_type: c_int) -> CFNumberRef {
     unsafe {
         CFNumberCreate(
             kCFAllocatorDefault,
-            K_CF_NUMBER_SINT64_TYPE,
-            &value as *const i64 as *const c_void,
+            number_type,
+            &value as *const i32 as *const c_void,
         )
     }
+}
+
+fn audio_channel_label(index: usize) -> u32 {
+    match index {
+        0 => 1,
+        1 => 2,
+        2 => 3,
+        3 => 4,
+        4 => 33,
+        5 => 34,
+        6 => 5,
+        7 => 6,
+        other => (other + 1) as u32,
+    }
+}
+
+fn write_u32_ne(layout: &mut [u8], offset: usize, value: u32) {
+    layout[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+}
+
+fn audio_channel_layout(layout_tag: u32, channels: u16, use_descriptions: bool) -> Vec<u8> {
+    let description_size = std::mem::size_of::<AudioChannelDescription>();
+    let header_size = 3 * std::mem::size_of::<u32>();
+    let channel_count = usize::from(channels);
+    let mut layout = vec![0u8; header_size + channel_count * description_size];
+    write_u32_ne(&mut layout, 0, layout_tag);
+    write_u32_ne(&mut layout, 4, 0);
+    write_u32_ne(
+        &mut layout,
+        8,
+        if use_descriptions {
+            channel_count as u32
+        } else {
+            0
+        },
+    );
+    if use_descriptions {
+        for index in 0..channel_count {
+            write_u32_ne(
+                &mut layout,
+                header_size + index * description_size,
+                audio_channel_label(index),
+            );
+        }
+    }
+    layout
+}
+
+fn set_audio_channel_layout(
+    converter: AudioConverterRef,
+    property_id: u32,
+    layout: &[u8],
+) -> Result<(), String> {
+    let status = unsafe {
+        AudioConverterSetProperty(
+            converter,
+            property_id,
+            layout.len() as u32,
+            layout.as_ptr() as *const c_void,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "AudioConverterSetProperty channel layout {property_id:#x} failed with status {status}"
+        ))
+    }
+}
+
+fn clamp_audio_bitrate(converter: AudioConverterRef, requested: u32) -> u32 {
+    let property = AUDIO_CONVERTER_APPLICABLE_ENCODE_BIT_RATES;
+    let mut size = 0u32;
+    let status = unsafe {
+        AudioConverterGetPropertyInfo(converter, property, &mut size, ptr::null_mut())
+    };
+    if status != 0 || size == 0 {
+        return requested;
+    }
+    let count = (size as usize) / std::mem::size_of::<AudioValueRange>();
+    if count == 0 {
+        return requested;
+    }
+    let mut ranges = vec![
+        AudioValueRange {
+            minimum: 0.0,
+            maximum: 0.0,
+        };
+        count
+    ];
+    let mut size = size_of_ranges(&ranges);
+    let status = unsafe {
+        AudioConverterGetProperty(
+            converter,
+            property,
+            &mut size,
+            ranges.as_mut_ptr() as *mut c_void,
+        )
+    };
+    if status != 0 {
+        return requested;
+    }
+    let count = (size as usize) / std::mem::size_of::<AudioValueRange>();
+    let requested_f64 = f64::from(requested);
+    let mut new_rate = requested;
+    for range in ranges.iter().take(count) {
+        if requested_f64 >= range.minimum && requested_f64 <= range.maximum {
+            new_rate = requested;
+            break;
+        } else if requested_f64 > range.maximum {
+            new_rate = range.maximum as u32;
+        } else {
+            new_rate = range.minimum as u32;
+            break;
+        }
+    }
+    if new_rate != requested {
+        obs_log(format!(
+            "audio bitrate {requested} not allowed; changing to {new_rate}"
+        ));
+    }
+    new_rate
+}
+
+fn size_of_ranges(ranges: &[AudioValueRange]) -> u32 {
+    (ranges.len() * std::mem::size_of::<AudioValueRange>()) as u32
 }
 
 struct AudioInputContext {
@@ -1052,6 +1240,37 @@ impl AudioToolboxEncoder {
         if status != 0 || converter.is_null() {
             return Err(format!("AudioConverterNew failed with status {status}"));
         }
+        let input_layout = audio_channel_layout(
+            AUDIO_CHANNEL_LAYOUT_TAG_USE_CHANNEL_DESCRIPTIONS,
+            config.channels,
+            true,
+        );
+        if let Err(error) = set_audio_channel_layout(
+            converter,
+            AUDIO_CONVERTER_INPUT_CHANNEL_LAYOUT,
+            &input_layout,
+        ) {
+            unsafe { AudioConverterDispose(converter) };
+            return Err(error);
+        }
+        let (output_layout_tag, output_layout_descriptions) = match config.channels {
+            1 => (AUDIO_CHANNEL_LAYOUT_TAG_MONO, false),
+            2 => (AUDIO_CHANNEL_LAYOUT_TAG_STEREO, false),
+            _ => (AUDIO_CHANNEL_LAYOUT_TAG_USE_CHANNEL_DESCRIPTIONS, true),
+        };
+        let output_layout = audio_channel_layout(
+            output_layout_tag,
+            config.channels,
+            output_layout_descriptions,
+        );
+        if let Err(error) = set_audio_channel_layout(
+            converter,
+            AUDIO_CONVERTER_OUTPUT_CHANNEL_LAYOUT,
+            &output_layout,
+        ) {
+            unsafe { AudioConverterDispose(converter) };
+            return Err(error);
+        }
         let rate_control = config.aac_at_mode;
         let status = unsafe {
             AudioConverterSetProperty(
@@ -1067,7 +1286,7 @@ impl AudioToolboxEncoder {
                 "AudioConverterSetProperty bit rate control mode failed with status {status}"
             ));
         }
-        let quality = AUDIO_CONVERTER_QUALITY_MAX;
+        let quality = AUDIO_CONVERTER_CODEC_QUALITY_DEFAULT;
         let status = unsafe {
             AudioConverterSetProperty(
                 converter,
@@ -1080,7 +1299,7 @@ impl AudioToolboxEncoder {
             unsafe { AudioConverterDispose(converter) };
             return Err(format!("AudioConverterSetProperty quality failed with status {status}"));
         }
-        let bitrate = config.bitrate_kbps * 1000;
+        let bitrate = clamp_audio_bitrate(converter, config.bitrate_kbps * 1000);
         let status = unsafe {
             AudioConverterSetProperty(
                 converter,
