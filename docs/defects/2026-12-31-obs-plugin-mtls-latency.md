@@ -1206,3 +1206,91 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - `cd tools/opencode-plugin && bun run build` -> initially failed with `Could not resolve: "@opencode-ai/plugin"` (D-19-04); after temporarily repointing the ignored symlink to host package 1.19.6 -> `Bundled 77 modules in 21ms`, `dist/index.js 0.44 MB`, then symlink restored.
 - Generated bundle inspection: `https://strim.cmposer.cc:4000` -> 1, `STRIMSERVER_PKI_DIR` -> 1, `client.crt` -> 1, `client.key` -> 1, `ca.crt` -> 1, `controller TLS handshake failed` -> 1, `insecure controller URL rejected` -> 2, `http://strim.cmposer.cc:4000` -> 0; remaining `http://` strings are schema/dependency constants from the inlined host package, not controller defaults.
 - `git diff --check` -> clean (no output).
+
+## Phase 20 — `strimserver-deploy install` core behavior
+
+### D-20-01 — Installer config merging needs the OBS plugin's schema without linking libobs
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 20
+- Date: 2027-01-01
+- Evidence: `StreamerConfig`, `default_config_value`, and `fill_missing_keys` lived in `tools/obs-plugin/src/config.rs` behind the full `strimserver_obs` library, whose sources include the macOS VideoToolbox/AudioToolbox FFI and libobs bridge. `strimserver-deploy` must add only missing keys with those exact defaults, and duplicating the schema in the deploy binary would drift from the OBS plugin. Added `//tools/obs-plugin:streamer_config` with crate root `src/config_lib.rs` exposing the existing `config` and `sei` modules with only `serde`/`serde_json` dependencies; `//tools/strimserver-deploy:strimserver_deploy` now depends on it and uses `fill_missing_keys`, `default_config_value`, and `StreamerConfig::from_json_str`.
+- Root cause: The shared `streamer.json` contract is defined by the OBS plugin crate, but the deploy binary must run without libobs or macOS media frameworks.
+- Fix or disposition: Closed. The existing module layout is reused through a small library crate root; no defaults or validation rules were duplicated, and the config schema crate cross-builds for `//tools/bazel:macos_arm64`.
+- Regression test: `tools/strimserver-deploy/tests/install_test.rs` (`first_install_validates_pki_writes_config_installs_bundles_and_retires_legacy`, `rerun_is_idempotent_and_reuses_installed_pki`, `complete_config_is_preserved_byte_for_byte_and_mode_is_tightened`, `config_preserves_existing_values_adds_only_missing_keys_and_skips_legacy_host`), plus `//tools/obs-plugin:obs_components_test`.
+
+### D-20-02 — macOS-only paths need an explicit test seam and Linux rejection boundary
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 20
+- Date: 2027-01-01
+- Evidence: The plan requires macOS install behavior with fake home/app-support tests on Linux, but does not define the platform boundary. `InstallSettings` now carries `macos`, `app_support_dir`, `system_bin_dir`, and `source_root`; defaults use `cfg!(target_os = "macos")`, `$HOME/Library/Application Support`, `/usr/local/bin`, and the executable's parent directory. `cli::run_with_all_settings` passes publish and install settings separately so existing publish tests keep their `PublishSettings` shape. Default non-macOS settings fail before resolution with `install is only supported on macOS` and exit code 1; both `pki` and `install` remain present in the CLI help and dispatch on both builds.
+- Root cause: Linux tests cannot rely on real macOS platform detection or real `/Applications`/`Library` paths, while `install` must still reject non-macOS hosts clearly.
+- Fix or disposition: Closed. Accepted trade-off: production deployment bundles must keep `strimserver-output.plugin` and `cc.cmposer.strimserver.sdPlugin` beside the `strimserver-deploy` executable unless a later packaging phase supplies an explicit source root; Phase 21 owns that deployment layout and signing/packaging checks.
+- Regression test: `install_test.rs` (`install_is_rejected_outside_macos_and_help_is_available`, `first_install_validates_pki_writes_config_installs_bundles_and_retires_legacy`, `library_install_validates_before_writing_and_reports_summary`).
+
+### D-20-03 — Client PKI validation must verify key match, chain, and clientAuth EKU before any write
+
+- Severity: Major
+- Category: Risk/Privacy/Security
+- Phase: 20
+- Date: 2027-01-01
+- Evidence: Parsing `client.crt`, `client.key`, and `ca.crt` alone would accept a mismatched private key, a certificate issued by another CA, or a serverAuth-only certificate copied from the operator PKI. `load_client_pki` now parses all three files, checks `Certificate::matches_key`, checks `Certificate::verify_chain` against `ca.crt`, and requires `Eku::ClientAuth`; failures return only labels and paths, never PEM or key text. The validation and source-bundle existence checks run before config, PKI, plugin, profile, or legacy-artifact writes.
+- Root cause: The client PKI is the mTLS trust boundary for OBS credentials, Stream Deck, and CLI clients; installing unusable or wrong-purpose credentials would produce deferred runtime handshake failures and could leave a partially overwritten install.
+- Fix or disposition: Closed. All PKI and input-validation failures leave the home config tree, app-support plugin/profile paths, and legacy artifacts unchanged; successful installs write PKI and config files atomically at `0600` inside `0700` directories.
+- Regression test: `install_test.rs` (`pki_validation_failure_and_invalid_inputs_do_not_write` covers missing files, unparsable key, mismatched key, wrong CA, server cert missing clientAuth EKU, omitted PKI with no installed target, missing source bundle, and invalid existing `streamer.json`; `first_install_validates_pki_writes_config_installs_bundles_and_retires_legacy` asserts no certificate/key material appears in stdout/stderr).
+
+### D-20-04 — Stream Deck profile discovery, migrations, backups, and warning behavior were underspecified
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 20
+- Date: 2027-01-01
+- Evidence: The plan names old-ID-to-new-ID profile migration with per-file backups and warnings for unparsable files but not the on-disk profile versions or backup convention. The installer scans `~/Library/Application Support/com.elgato.StreamDeck/{ProfilesV3,ProfilesV2,Profiles}` recursively for regular `.json` files, replaces `com.chroniccmposer.strimserver` with `cc.cmposer.strimserver` in both string values and object keys, writes a sibling `<file>.bak` at `0600` before atomically rewriting the profile at `0600`, ignores non-JSON and symlink entries, and emits a warning while preserving the original for unreadable or invalid JSON files. Already-migrated profiles are untouched on rerun.
+- Root cause: Stream Deck profile storage and backup naming are not defined by the plugin API contract; differing profile versions coexist on operator Macs.
+- Fix or disposition: Closed. Accepted trade-off: migration rewrites pretty JSON formatting for changed profiles and stores backups as `<file>.bak` next to each changed file; unchanged and skipped files remain byte-identical.
+- Regression test: `install_test.rs` (`first_install_...`, `profile_migration_handles_nested_references_and_warns_per_bad_file`, `rerun_is_idempotent_and_reuses_installed_pki`).
+
+### D-20-05 — Legacy `STRIMSERVER_HOST` migration must not override an existing config and must tolerate malformed legacy files
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 20
+- Date: 2027-01-01
+- Evidence: Legacy installs stored `STRIMSERVER_HOST` in `~/.config/local-encoder/local-encoder.env` or `~/.strimserver-local-encoder.env`; those files can be missing, malformed, or disagree with an existing `streamer.json`. On first install only (no `streamer.json`), a valid bare hostname from the first legacy file is written to `server.host`; an existing `streamer.json` always wins and is never modified from legacy env data. Invalid host values emit `warning: ignoring invalid STRIMSERVER_HOST ...` and fall back to the default host. The legacy LaunchAgent plist, `/usr/local/bin/launch-streamdeck.zsh` wrapper (or injected system-bin equivalent), both env files, and the now-empty local-encoder config directory are removed after install; OBS profile and scene trees are never touched.
+- Root cause: The old local-encoder setup overlapped with the new shared config and Stream Deck plugin, and stale env values or wrapper processes would conflict with the mTLS installer.
+- Fix or disposition: Closed. Accepted trade-off: legacy env is authoritative only when no shared config exists; users with an existing shared config must edit `server.host` themselves if they want to change it.
+- Regression test: `install_test.rs` (`first_install_...`, `config_preserves_existing_values_adds_only_missing_keys_and_skips_legacy_host`, `invalid_legacy_host_warns_and_installs_default_config`; OBS basic profile/scene snapshot equality in the first test).
+
+### D-20-06 — macOS arm64 cross-build of the full deploy binary is blocked by the pinned curl `explicit_bzero` compile error
+
+- Severity: Major
+- Category: Failure-mode/Edge
+- Phase: 20
+- Date: 2027-01-01
+- Evidence: `bazel build //tools/strimserver-deploy:strimserver-deploy --host_platform=//tools/bazel:linux_arm64_glibc236 --platforms=//tools/bazel:macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` fails in `//tools/strimserver-deploy:strimserver-deploy` while compiling `external/+http_archive+curl/lib/curlx/strdup.c`: `error: call to undeclared function 'explicit_bzero'` expanded from `curl_setup.h` macro `curlx_memzero_low`. The same command without `--platforms=//tools/bazel:macos_arm64` builds and tests successfully, and `//tools/obs-plugin:streamer_config` builds for `//tools/bazel:macos_arm64` successfully.
+- Root cause: The fetched curl target for the macOS arm64 toolchain/SDK configuration has `explicit_bzero` selected without a declaration available to the Zig macOS compiler headers; this is in the external dependency build configuration, not in the Phase 20 installer Rust code.
+- Fix or disposition: Open and deferred to Phase 21 (macOS deployment packaging owns the macOS deploy binary build/packaging path; fixing the pinned curl/OpenSSL dependency configuration is outside Phase 20's installer core scope and would widen this phase's dependency surface). Phase 20 host tests, host binary build, and the shared config crate macOS compile all pass; do not treat the macOS deploy binary as buildable until this external curl configuration issue is resolved.
+- Regression test: Exact commands and failure output recorded in the Phase 20 verification record; `streamer_config` macOS build passes separately.
+
+### D-20-07 — PR #65 review: installer must require an explicit OBS `server.host` instead of relying on a default
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 20
+- Date: 2027-01-02
+- Evidence: PR #65 review propagated the PR #59 removal of the committed OBS controller host default into the installer. The Phase 20 branch created a fresh `streamer.json` without `server.host` when no legacy `STRIMSERVER_HOST` existed, relied on the shared OBS config default to fill it, accepted invalid legacy host values by falling back to the default host, and exposed no way to supply the host explicitly. This supersedes the default-host fallback part of D-20-05.
+- Root cause: The installer delegated required `server.host` selection to the OBS plugin's compiled default instead of requiring an explicit value, so fresh installs silently wrote or targeted a default controller host.
+- Fix or disposition: Closed. Removed reliance on the OBS default host: `install` now preserves a non-empty existing `server.host`, otherwise requires an explicit `--host HOST` option or a valid legacy `STRIMSERVER_HOST` on first install, and fails before any write with `server.host is required: pass --host HOST, provide a valid STRIMSERVER_HOST in a legacy env file, or set server.host in <path>` when neither provides one. `--host` is validated as a bare hostname and writes `server.host` into `streamer.json`; an existing valid `streamer.json` host is preserved even when `--host` is supplied, and legacy migration on first install is unchanged. CLI usage/help and installer README wording document `--host HOST`. No default `strim.cmposer.cc` host is inserted into `streamer.json`.
+- Regression test: `tools/strimserver-deploy/tests/install_test.rs` (`install_requires_explicit_host_when_config_and_legacy_are_absent` covers missing-host failure, invalid `--host` rejection, and explicit `--host` creation; `rerun_is_idempotent_and_reuses_installed_pki` covers explicit `--host` creation and rerun preservation; `complete_config_is_preserved_byte_for_byte_and_mode_is_tightened` covers preservation when `--host` is supplied; `first_install_validates_pki_writes_config_installs_bundles_and_retires_legacy` covers legacy migration; `invalid_legacy_host_warns_and_requires_explicit_host` covers invalid legacy input plus explicit `--host`; help assertions cover `--host HOST`). `bazel test //tools/strimserver-deploy/... --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors` -> `Executed 3 out of 3 tests: 3 tests pass.` (`install_test` 10 test cases); `git diff --check` clean.
+
+### Phase 20 verification record
+
+- `bazel test //tools/strimserver-deploy/... //tools/obs-plugin:obs_components_test //tools/streamdeck-plugin:all //tools/check-deps:all --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors` -> `Executed 11 out of 11 tests: 11 tests pass.`
+- `bazel test //tools/strimserver-deploy/... --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors` -> `Executed 3 out of 3 tests: 3 tests pass.` (`pki_cli_test`, `publish_cli_test`, `install_test`; `install_test` now has 10 test cases after the D-20-07 review fix).
+- `bazel build //tools/strimserver-deploy:strimserver-deploy --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> success.
+- `bazel build //tools/obs-plugin:streamer_config --host_platform=//tools/bazel:linux_arm64_glibc236 --platforms=//tools/bazel:macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> success.
+- `bazel build //tools/strimserver-deploy:strimserver-deploy --host_platform=//tools/bazel:linux_arm64_glibc236 --platforms=//tools/bazel:macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> fails in `external/+http_archive+curl/lib/curlx/strdup.c` with undeclared `explicit_bzero` (D-20-06).
+- `git diff --check` -> clean (no output).
