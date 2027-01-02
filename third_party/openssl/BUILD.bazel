@@ -1,4 +1,6 @@
-load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -40,4 +42,38 @@ cc_test(
         "@openssl//:crypto",
         "@openssl//:ssl",
     ],
+)
+
+cc_library(
+    name = "openssl_bridge",
+    srcs = ["openssl_bridge.c"],
+    hdrs = ["openssl_bridge.h"],
+    linkstatic = True,
+    linkopts = ["-Wl,--strip-debug"],
+    deps = ["@openssl//:crypto"],
+)
+
+cc_test(
+    name = "openssl_bridge_test",
+    srcs = ["openssl_bridge_test.c"],
+    linkstatic = True,
+    deps = [":openssl_bridge"],
+)
+
+rust_library(
+    name = "strimserver_openssl",
+    srcs = ["src/lib.rs"],
+    crate_name = "strimserver_openssl",
+    edition = "2024",
+    deps = [
+        ":openssl_bridge",
+        "//third_party/zeroize:zeroize",
+    ],
+)
+
+rust_test(
+    name = "pki_test",
+    srcs = ["tests/pki_test.rs"],
+    edition = "2024",
+    deps = [":strimserver_openssl"],
 )
