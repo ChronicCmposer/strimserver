@@ -62,6 +62,9 @@ const AUDIO_CONVERTER_NO_ERROR: OSStatus = 0;
 const AUDIO_CONVERTER_NOT_ENOUGH_DATA: OSStatus = 1;
 const SRT_OPT_SNDSYN: c_int = 1;
 const SRT_OPT_RCVSYN: c_int = 2;
+const SRT_OPT_FC: c_int = 4;
+const SRT_OPT_SNDBUF: c_int = 5;
+const SRT_OPT_RCVBUF: c_int = 6;
 const SRT_OPT_SENDER: c_int = 21;
 const SRT_OPT_TRANSTYPE: c_int = 50;
 const SRT_TRANSTYPE_LIVE: c_int = 0;
@@ -69,6 +72,7 @@ const SRT_OPT_LATENCY: c_int = 23;
 const SRT_OPT_PEER_LATENCY: c_int = 44;
 const SRT_OPT_PAYLOAD_SIZE: c_int = 49;
 const SRT_OPT_STREAM_ID: c_int = 46;
+const SRT_OPT_CONGESTION: c_int = 47;
 const SRT_OPT_PASSPHRASE: c_int = 26;
 const SRT_OPT_PBKEYLEN: c_int = 27;
 const SRT_OPT_MAXBW: c_int = 16;
@@ -1780,6 +1784,27 @@ impl SrtPublisher {
         }
     }
 
+    fn get_string(socket: SRTSOCKET, option: c_int) -> Result<String, String> {
+        let mut buffer = [0u8; 64];
+        let mut length = buffer.len() as c_int;
+        let status = unsafe {
+            srt_getsockflag(
+                socket,
+                option,
+                buffer.as_mut_ptr() as *mut c_void,
+                &mut length,
+            )
+        };
+        if status == 0 {
+            let length = length.clamp(0, buffer.len() as c_int) as usize;
+            Ok(String::from_utf8_lossy(&buffer[..length])
+                .trim_end_matches('\0')
+                .to_owned())
+        } else {
+            Err(srt_last_error("srt_getsockflag"))
+        }
+    }
+
     fn log_effective_config(&self, socket: SRTSOCKET) {
         let input_bw = Self::get_i64(socket, SRT_OPT_INPUTBW);
         let max_bw = Self::get_i64(socket, SRT_OPT_MAXBW);
@@ -1797,8 +1822,20 @@ impl SrtPublisher {
             }
             _ => "<unavailable>".to_owned(),
         };
+        let trans_type = Self::get_i32(socket, SRT_OPT_TRANSTYPE);
+        let congestion = Self::get_string(socket, SRT_OPT_CONGESTION);
+        let fc = Self::get_i32(socket, SRT_OPT_FC);
+        let rcvbuf = Self::get_i32(socket, SRT_OPT_RCVBUF);
+        let sndbuf = Self::get_i32(socket, SRT_OPT_SNDBUF);
+        let latency = Self::get_i32(socket, SRT_OPT_LATENCY);
+        let peer_latency = Self::get_i32(socket, SRT_OPT_PEER_LATENCY);
+        let payload_size = Self::get_i32(socket, SRT_OPT_PAYLOAD_SIZE);
+        let sender = Self::get_i32(socket, SRT_OPT_SENDER);
+        let sndsyn = Self::get_i32(socket, SRT_OPT_SNDSYN);
+        let rcvsyn = Self::get_i32(socket, SRT_OPT_RCVSYN);
+        let tlpktdrop = Self::get_i32(socket, SRT_OPT_TLPKTDROP);
         obs_log(format!(
-            "SRT effective: SRTO_INPUTBW={} SRTO_MAXBW={} SRTO_OHEADBW={} computed_cap_bytes_per_sec={} configured_input_bw={} configured_max_bw={} configured_overhead={}",
+            "SRT effective: SRTO_INPUTBW={} SRTO_MAXBW={} SRTO_OHEADBW={} computed_cap_bytes_per_sec={} configured_input_bw={} configured_max_bw={} configured_overhead={} SRTO_TRANSTYPE={} SRTO_CONGESTION={} SRTO_FC={} SRTO_RCVBUF={} SRTO_SNDBUF={} SRTO_LATENCY={} SRTO_PEERLATENCY={} SRTO_PAYLOADSIZE={} SRTO_SENDER={} SRTO_SNDSYN={} SRTO_RCVSYN={} SRTO_TLPKTDROP={}",
             format_result(input_bw),
             format_result(max_bw),
             format_result(overhead),
@@ -1806,6 +1843,18 @@ impl SrtPublisher {
             self.config.input_bw_bytes_per_sec,
             self.config.max_bw_bytes_per_sec,
             self.config.overhead_bw_percent,
+            format_result(trans_type),
+            format_result(congestion),
+            format_result(fc),
+            format_result(rcvbuf),
+            format_result(sndbuf),
+            format_result(latency),
+            format_result(peer_latency),
+            format_result(payload_size),
+            format_result(sender),
+            format_result(sndsyn),
+            format_result(rcvsyn),
+            format_result(tlpktdrop),
         ));
     }
 
