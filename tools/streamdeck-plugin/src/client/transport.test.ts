@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
    FrameAssembler,
+   HeartbeatMonitor,
    computeAcceptKey,
    connectWebSocket,
    decodeServerFrame,
@@ -195,6 +196,22 @@ test("requestHttps rejects plaintext and invalid controller URLs", async () => {
       /https required/,
    );
    await assert.rejects(requestHttps("not a url", { tls: TLS }), /invalid controller URL/);
+});
+
+test("HeartbeatMonitor pings after silence and times out without activity", () => {
+   const monitor = new HeartbeatMonitor(10_000, 10_000, 0);
+   assert.equal(monitor.poll(9_999), "none");
+   assert.equal(monitor.poll(10_000), "ping");
+   assert.equal(monitor.poll(19_999), "none");
+   assert.equal(monitor.poll(20_000), "timeout");
+});
+
+test("HeartbeatMonitor resets the ping deadline on activity", () => {
+   const monitor = new HeartbeatMonitor(10_000, 10_000, 0);
+   assert.equal(monitor.poll(10_000), "ping");
+   monitor.noteActivity(15_000);
+   assert.equal(monitor.poll(24_999), "none");
+   assert.equal(monitor.poll(25_000), "ping");
 });
 
 test("connectWebSocket rejects plaintext and invalid websocket URLs", () => {

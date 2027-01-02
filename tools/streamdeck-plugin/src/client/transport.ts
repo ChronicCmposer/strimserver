@@ -13,6 +13,9 @@ const OPCODE_BINARY = 0x2;
 const OPCODE_CLOSE = 0x8;
 const OPCODE_PING = 0x9;
 const OPCODE_PONG = 0xa;
+const HEARTBEAT_POLL_INTERVAL_MS = 1_000;
+const HEARTBEAT_INTERVAL_MS = 10_000;
+const HEARTBEAT_TIMEOUT_MS = 10_000;
 
 export interface HttpResponse {
    status: number;
@@ -100,6 +103,37 @@ export interface DecodedFrame {
    fin: boolean;
    opcode: number;
    payload: Buffer;
+}
+
+export type HeartbeatAction = "none" | "ping" | "timeout";
+
+export class HeartbeatMonitor {
+   #intervalMs: number;
+   #timeoutMs: number;
+   #lastActivityMs: number;
+   #pingSentAtMs: number | null = null;
+
+   constructor(intervalMs: number, timeoutMs: number, startedAtMs: number) {
+      this.#intervalMs = intervalMs;
+      this.#timeoutMs = timeoutMs;
+      this.#lastActivityMs = startedAtMs;
+   }
+
+   noteActivity(nowMs: number): void {
+      this.#lastActivityMs = nowMs;
+      this.#pingSentAtMs = null;
+   }
+
+   poll(nowMs: number): HeartbeatAction {
+      if (this.#pingSentAtMs !== null) {
+         return nowMs - this.#pingSentAtMs >= this.#timeoutMs ? "timeout" : "none";
+      }
+      if (nowMs - this.#lastActivityMs >= this.#intervalMs) {
+         this.#pingSentAtMs = nowMs;
+         return "ping";
+      }
+      return "none";
+   }
 }
 
 export function computeAcceptKey(key: string): string {
@@ -242,6 +276,20 @@ export function connectWebSocket(url: string, tls: TlsOptions, callbacks: WebSoc
    let buffer: Buffer = Buffer.alloc(0);
    let closeSent = false;
    let finished = false;
+   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+   let heartbeat: HeartbeatMonitor | null = null;
+
+   const clearHeartbeat = () => {
+      if (heartbeatTimer !== null) {
+         clearInterval(heartbeatTimer);
+         heartbeatTimer = null;
+      }
+      heartbeat = null;
+   };
+
+   const noteActivity = () => {
+      heartbeat?.noteActivity(Date.now());
+   };
 
    const sendFrame = (opcode: number, payload: Buffer) => {
       if (socket === null || socket.destroyed) return;
@@ -251,6 +299,7 @@ export function connectWebSocket(url: string, tls: TlsOptions, callbacks: WebSoc
    const finish = (code: number, reason: string, wasClean: boolean, sendClose: boolean) => {
       if (finished) return;
       finished = true;
+      clearHeartbeat();
       if (sendClose && !closeSent) {
          closeSent = true;
          const payload = Buffer.alloc(2 + Buffer.byteLength(reason));
@@ -273,6 +322,18 @@ export function connectWebSocket(url: string, tls: TlsOptions, callbacks: WebSoc
       finish(1006, "connection failed", false, false);
    };
 
+   const startHeartbeat = () => {
+      heartbeat = new HeartbeatMonitor(HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, Date.now());
+      heartbeatTimer = setInterval(() => {
+         const action = heartbeat?.poll(Date.now());
+         if (action === "ping") {
+            sendFrame(OPCODE_PING, Buffer.from("strimserver"));
+         } else if (action === "timeout") {
+            fail(new Error("websocket heartbeat timeout"));
+         }
+      }, HEARTBEAT_POLL_INTERVAL_MS);
+   };
+
    const consume = (chunk: Buffer) => {
       if (finished) return;
       buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
@@ -280,6 +341,7 @@ export function connectWebSocket(url: string, tls: TlsOptions, callbacks: WebSoc
          for (;;) {
             const decoded = decodeServerFrame(buffer);
             if (decoded === null) return;
+            noteActivity();
             buffer = decoded.rest;
             for (const event of assembler.feed(decoded.frame)) {
                switch (event.kind) {
@@ -334,6 +396,7 @@ export function connectWebSocket(url: string, tls: TlsOptions, callbacks: WebSoc
       }
       socket = upgraded;
       callbacks.onOpen();
+      startHeartbeat();
       if (head.length > 0) consume(head);
       upgraded.on("data", (chunk: Buffer) => consume(chunk));
       upgraded.on("end", () => finish(1006, "", false, false));
