@@ -1,10 +1,16 @@
     use super::*;
     use std::io::{Read, Write};
-    use std::net::{SocketAddr, TcpStream};
+    use std::net::SocketAddr;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
+    use strimserver_openssl::TlsClientContext;
     use strimserver_v2::ffi::av::log_bridge;
     use strimserver_v2::ffi::av::{AV_LOG_DEBUG, AV_LOG_INFO};
+
+    #[path = "../tests/test_tls.rs"]
+    mod test_tls;
+
+    use test_tls::{TestClient, TestPki};
 
     static GLOBAL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -380,39 +386,50 @@
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    fn http_exchange(addr: SocketAddr, raw: &[u8]) -> (String, String) {
-        let mut stream = TcpStream::connect(addr).expect("connect to control server");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("read timeout");
-        stream
-            .set_write_timeout(Some(Duration::from_secs(5)))
-            .expect("write timeout");
-        stream.write_all(raw).expect("write request");
-        let mut buffer = Vec::new();
-        stream.read_to_end(&mut buffer).expect("read response");
+    fn http_exchange(
+        addr: SocketAddr,
+        raw: &[u8],
+        context: &TlsClientContext,
+    ) -> (String, String) {
+        let mut client = TestClient::connect(addr, context, Duration::from_secs(5))
+            .expect("connect to control server");
+        client.write_all(raw).expect("write request");
+        let buffer = client
+            .read_to_end(Duration::from_secs(5))
+            .expect("read response");
+        client.shutdown();
         let text = String::from_utf8_lossy(&buffer).into_owned();
         let split = text.find("\r\n\r\n").expect("response header terminator");
         (text[..split + 4].to_owned(), text[split + 4..].to_owned())
     }
 
-    fn http_get(addr: SocketAddr, path: &str) -> (String, String) {
+    fn http_get(addr: SocketAddr, path: &str, context: &TlsClientContext) -> (String, String) {
         let request = format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
-        http_exchange(addr, request.as_bytes())
+        http_exchange(addr, request.as_bytes(), context)
     }
 
-    fn http_post(addr: SocketAddr, path: &str, body: &str) -> (String, String) {
+    fn http_post(
+        addr: SocketAddr,
+        path: &str,
+        body: &str,
+        context: &TlsClientContext,
+    ) -> (String, String) {
         let request = format!(
             "POST {path} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        http_exchange(addr, request.as_bytes())
+        http_exchange(addr, request.as_bytes(), context)
     }
 
-    fn wait_for_http(addr: SocketAddr, path: &str, needle: &str) -> String {
+    fn wait_for_http(
+        addr: SocketAddr,
+        path: &str,
+        needle: &str,
+        context: &TlsClientContext,
+    ) -> String {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let (headers, body) = http_get(addr, path);
+            let (headers, body) = http_get(addr, path, context);
             assert!(
                 headers.starts_with("HTTP/1.1 200"),
                 "{path} returned: {headers}"
@@ -469,6 +486,8 @@
                 .expect("spawn control thread")
         };
 
+        let pki = TestPki::new();
+        let client_ctx = pki.client_context();
         let context = Arc::new(ControlContext {
             control: ControlHandle::new(command_tx, bus.clone()),
             auth: Arc::new(auth::Auth::from_token(None).expect("auth disabled")),
@@ -477,6 +496,7 @@
             telemetry: Arc::new(
                 strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
             ),
+            tls: pki.server_context(),
             version: VERSION.to_owned(),
             commit: "d118".to_owned(),
         });
@@ -487,7 +507,7 @@
         .expect("start control server");
         let addr = server.local_addr();
 
-        let (headers, body) = http_get(addr, "/healthz");
+        let (headers, body) = http_get(addr, "/healthz", &client_ctx);
         assert!(headers.starts_with("HTTP/1.1 503"), "headers: {headers}");
         assert!(
             body.contains("\"status\":\"starting\""),
@@ -495,7 +515,7 @@
         );
 
         publish_ready_health(&health);
-        let (headers, body) = http_get(addr, "/healthz");
+        let (headers, body) = http_get(addr, "/healthz", &client_ctx);
         assert!(headers.starts_with("HTTP/1.1 200"), "headers: {headers}");
         assert_eq!(body, "ok\n");
 
@@ -508,6 +528,7 @@
             addr,
             "/status",
             "\"health\":{\"status\":\"ok\",\"supervisor\":\"healthy\"",
+            &client_ctx,
         );
         assert!(
             status.contains(&format!("\"gpu\":\"{expected_gpu}\"")),
@@ -518,6 +539,7 @@
             addr,
             "/metrics",
             "strimserver_health_status{status=\"ok\"} 1",
+            &client_ctx,
         );
         assert!(
             metrics_body.contains("strimserver_supervisor_state{state=\"healthy\"} 1"),
@@ -528,6 +550,7 @@
             addr,
             "/control",
             r#"{"component":"egress","action":"start","durationSec":30}"#,
+            &client_ctx,
         );
         assert!(headers.starts_with("HTTP/1.1 204"), "headers: {headers}");
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -542,7 +565,7 @@
             }
         }
         let metrics_body =
-            wait_for_http(addr, "/metrics", "strimserver_egress_desired 1");
+            wait_for_http(addr, "/metrics", "strimserver_egress_desired 1", &client_ctx);
         assert!(
             metrics_body.contains("strimserver_egress_actual 0"),
             "desired must lead actual: {metrics_body}"
@@ -556,12 +579,12 @@
                 cause: None,
             }))
             .expect("send actual state");
-        let metrics_body = wait_for_http(addr, "/metrics", "strimserver_egress_actual 1");
+        let metrics_body = wait_for_http(addr, "/metrics", "strimserver_egress_actual 1", &client_ctx);
         assert!(
             metrics_body.contains("strimserver_egress_desired 1"),
             "metrics: {metrics_body}"
         );
-        let status = wait_for_http(addr, "/status", "\"actual\":\"running\"");
+        let status = wait_for_http(addr, "/status", "\"actual\":\"running\"", &client_ctx);
         assert!(
             status.contains("\"desired\":\"running\""),
             "status: {status}"

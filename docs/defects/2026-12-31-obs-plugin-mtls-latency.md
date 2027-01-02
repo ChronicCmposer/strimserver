@@ -377,3 +377,72 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: Phase 6 is configuration and bridge only; the stateless UDP echo listener is Phase 8 and the security-group ingress update is Phase 9.
 - Fix or disposition: Deferred by plan. Phase 8 must bind the configured `udp_probe_port` and Phase 9 must add UDP `9001` to the operator ingress example and rendering tests; until then the config field is intentionally inert.
 - Regression test: `latency_and_probe_bounds`; `tls_latency_probe_defaults`.
+
+
+## Phase 7 — Control server mTLS-only integration
+
+### D-07-01 — Connections over `MAX_CONNECTIONS` are closed before TLS instead of receiving 503
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 7
+- Date: 2027-01-01
+- Evidence: `control::server::accept_all` drops an accepted socket as soon as `connections.len() >= MAX_CONNECTIONS` (64), with only a debug log. The pre-Phase-7 plaintext path called `reject_over_capacity`, which wrote an HTTP `503` `service unavailable\n` response on the clear stream.
+- Root cause: Completing a TLS+mTLS handshake requires a tracked connection slot and must not block the epoll accept loop; over-capacity rejection cannot be sent as plaintext HTTP anymore.
+- Fix or disposition: Accepted trade-off. The bounded connection table remains the hard cap, the accepted socket is closed without entering HTTP processing, and clients retry. No new queued pre-handshake slot was added because it would duplicate the connection cap and add unauthenticated buffering.
+- Regression test: Not directly covered; `missing_and_untrusted_client_certificates_are_rejected`, `control_server_e2e_serves_the_frozen_wire_contract`, and `ws_slow_reader_receives_latest_snapshot_after_flush_would_block` cover the normal accepted path and bounded blocked writes.
+
+### D-07-02 — TLS handshake and control I/O share the fixed 5-second `HTTP_IO_TIMEOUT`
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 7
+- Date: 2027-01-01
+- Evidence: `accept_all` starts the TLS handshake with `Instant::now() + HTTP_IO_TIMEOUT` and resets the same 5-second deadline after handshake completion; `expire_deadlines` closes states without a completion timeout. There is no separate handshake-timeout configuration field from Phase 6.
+- Root cause: Phase 6 added TLS certificate paths but no control-handshake timeout setting, and Phase 7 requires a bounded handshake without widening configuration.
+- Fix or disposition: Accepted trade-off. The existing 5-second I/O bound closes stalled or partial handshakes, and the epoll loop remains non-blocking because the bridge runs with timeout `0`. A configurable handshake timeout can be added if operators need a different bound.
+- Regression test: `stalled_tls_handshakes_are_closed_at_the_io_timeout`, `tls_partial_reads_and_mid_request_disconnects_are_bounded`.
+
+### D-07-03 — Bearer authentication remains an additional per-route check, not a uniform gate
+
+- Severity: Minor
+- Category: Behavior/Compatibility
+- Phase: 7
+- Date: 2027-01-01
+- Evidence: `control::http::authorize` still allows `/healthz` and `/telemetry` without checking a configured bearer token, while `/status`, `/control`, `/event`, and `/subscribe` apply the existing bearer/query/subprotocol token policy. Every connection now completes CA-verified TLS+mTLS before any route is reachable, so a bearer token alone no longer reaches HTTP on any route.
+- Root cause: Phase 7 preserves the existing route bearer contract while making mTLS mandatory at the transport boundary; changing `/healthz` or `/telemetry` token requirements would alter existing response semantics.
+- Fix or disposition: Accepted trade-off. `CONTROLLER_AUTH_TOKEN` is only an additional check after mTLS, never a substitute; clients and probes must present a CA-signed certificate on every route.
+- Regression test: `bearer_token_is_only_an_additional_check_after_mtls`, `plaintext_control_request_is_rejected_before_http`, `missing_and_untrusted_client_certificates_are_rejected`.
+
+### D-07-04 — Peer CN is carried per connection, but CN allowlist enforcement is deferred to Phase 8
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 7
+- Date: 2027-01-01
+- Evidence: `drive_tls_handshake` verifies the client certificate and stores `PeerIdentity { common_name }` on the connection after `peer_common_name()` succeeds. No route reads the peer CN yet, and `POST /ingest/credentials` does not exist; the configured `INGEST_CREDENTIAL_CLIENT_CNS` list remains in `Config` without a control-route consumer.
+- Root cause: The Phase 7 plan explicitly excludes the credential route and the Phase 8 `403` allowlist behavior, while requiring the authenticated CN to be available for that phase.
+- Fix or disposition: Deferred by plan. Phase 8 must compare the connection's stored peer CN against `INGEST_CREDENTIAL_CLIENT_CNS` before returning ingest credentials and return `403` on a mismatch.
+- Regression test: `control_server_e2e_serves_the_frozen_wire_contract`, `missing_and_untrusted_client_certificates_are_rejected`, `bearer_token_is_only_an_additional_check_after_mtls` prove certificate acceptance/rejection and route behavior; CN allowlist behavior is explicitly out of scope.
+
+### D-07-05 — Control TLS shutdown is a single best-effort non-blocking attempt
+
+- Severity: Nitpick
+- Category: Failure-mode/Edge
+- Phase: 7
+- Date: 2027-01-01
+- Evidence: `TlsStream::shutdown` calls the bridge's non-blocking `session.shutdown()` once and ignores `WantRead`/`WantWrite`. Clean HTTP responses and shutdown tests complete, but a peer with a full socket receive buffer may not receive `close_notify` before the server drops the socket.
+- Root cause: Connection cleanup runs inside the bounded epoll loop and cannot wait on a peer that is not draining TLS records.
+- Fix or disposition: Accepted trade-off. Normal clients receive `close_notify`; stalled peers are closed by socket drop after best-effort shutdown, keeping shutdown bounded by `CONTROLLER_SHUTDOWN_TIMEOUT`.
+- Regression test: `telemetry_sse_streams_a_framed_event_over_loopback`, `subscribe_initial_and_update_frames_carry_exact_instance_idle_shape`, and `tls_partial_reads_and_mid_request_disconnects_are_bounded` exercise clean shutdown and disconnect paths.
+
+### D-07-06 — Test TLS clients poll with 1 ms sleeps instead of epoll
+
+- Severity: Nitpick
+- Category: Consistency
+- Phase: 7
+- Date: 2027-01-01
+- Evidence: `core/v2/tests/test_tls.rs::TestClient` drives bridge sessions with timeout `0`, retries `WantRead`/`WantWrite` in 1 ms sleep loops, and enforces its own deadlines. The production server uses epoll and never sleeps for TLS readiness.
+- Root cause: Test-only helper reuses the public non-blocking bridge API without adding a second epoll test harness; sleeps keep the helper small and deterministic.
+- Fix or disposition: Accepted test-only trade-off. No production path depends on polling, and every test call carries an explicit deadline so failures stay bounded.
+- Regression test: `control_server_e2e_serves_the_frozen_wire_contract`, `missing_and_untrusted_client_certificates_are_rejected`, `telemetry_sse_streams_a_framed_event_over_loopback`, `stalled_tls_handshakes_are_closed_at_the_io_timeout`.
