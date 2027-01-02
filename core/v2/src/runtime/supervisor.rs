@@ -1,5 +1,15 @@
 use super::*;
 
+pub(super) fn srt_listener_config(
+    config: &Config,
+) -> Result<ListenerConfig, strimserver_v2::media::ingest_srt::SrtConfigError> {
+    ListenerConfig::new(
+        config.srt_port,
+        config.srt_latency_floor_ms,
+        config.srt_publish_passphrase.expose().to_owned(),
+    )
+}
+
 pub struct MediaRuntime {
     pub(super) desired_tx: Sender<DesiredCommand>,
     pub(super) report: Receiver<DrainReport>,
@@ -29,12 +39,8 @@ impl MediaRuntime {
         )?)));
         install_runtime_config(runtime_config)?;
 
-        let listener_config = ListenerConfig::new(
-            config.srt_port,
-            config.srt_latency_ms,
-            config.srt_publish_passphrase.expose().to_owned(),
-        )
-        .map_err(|error| format!("SRT config: {error}"))?;
+        let listener_config = srt_listener_config(config)
+            .map_err(|error| format!("SRT config: {error}"))?;
         let listener = SrtListener::bind(&listener_config).map_err(|error| {
             format!("SRT bind 0.0.0.0:{}: {error}", config.srt_port)
         })?;

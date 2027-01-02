@@ -13,6 +13,7 @@ pub enum Route {
     Healthz,
     Metrics,
     Telemetry,
+    IngestCredentials,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,7 @@ pub fn resolve(method: &str, path: &str) -> Resolution {
         "/healthz" => (Route::Healthz, "GET"),
         "/metrics" => (Route::Metrics, "GET"),
         "/telemetry" => (Route::Telemetry, "GET"),
+        "/ingest/credentials" => (Route::IngestCredentials, "POST"),
         _ => return Resolution::NotFound,
     };
     if method == expected {

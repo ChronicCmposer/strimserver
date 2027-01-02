@@ -45,6 +45,35 @@ fn listener_config_validates_and_redacts_the_passphrase() {
 }
 
 #[test]
+fn listener_config_honors_the_configured_latency_floor_and_rejects_out_of_range() {
+    let listener = ListenerConfig::new(9000, 20, "test-passphrase").expect("valid floor");
+    assert_eq!(listener.latency_ms(), 20);
+    let options = live_socket_options(&listener);
+    let latency = options
+        .iter()
+        .find(|option| option.name == "SRTO_LATENCY")
+        .expect("SRTO_LATENCY present");
+    match &latency.value {
+        SockOptValue::Int(value) => assert_eq!(*value, 20),
+        SockOptValue::Str(_) => panic!("latency must be an int"),
+    }
+    assert_eq!(
+        ListenerConfig::new(9000, 3_000, "test-passphrase")
+            .expect("high latency is valid")
+            .latency_ms(),
+        3_000
+    );
+    assert_eq!(
+        ListenerConfig::new(9000, 0, "test-passphrase").unwrap_err(),
+        SrtConfigError::LatencyOutOfRange(0)
+    );
+    assert_eq!(
+        ListenerConfig::new(9000, 8001, "test-passphrase").unwrap_err(),
+        SrtConfigError::LatencyOutOfRange(8001)
+    );
+}
+
+#[test]
 fn live_socket_options_are_the_v1_listener_set_in_order() {
     let options = live_socket_options(&config());
     let names: Vec<&str> = options.iter().map(|option| option.name).collect();

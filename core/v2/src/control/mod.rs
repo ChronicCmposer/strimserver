@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod http;
 pub mod idle;
+pub mod ingest;
 pub mod metrics;
 pub mod routes;
 pub mod server;
@@ -183,6 +184,7 @@ pub struct ControlContext {
     pub health: Arc<RwLock<runtime_health::HealthSnapshot>>,
     pub telemetry: Arc<telemetry::TelemetryBus>,
     pub tls: Arc<strimserver_openssl::TlsServerContext>,
+    pub ingest: ingest::IngestSettings,
     pub version: String,
     pub commit: String,
 }

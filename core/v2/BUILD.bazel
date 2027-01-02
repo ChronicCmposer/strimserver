@@ -283,6 +283,13 @@ rust_test(
 )
 
 rust_test(
+    name = "probe_echo_test",
+    srcs = ["tests/probe_echo_test.rs"],
+    edition = "2024",
+    deps = [":v2_lib"],
+)
+
+rust_test(
     name = "http_test",
     srcs = ["tests/http_test.rs", "tests/test_tls.rs"],
     edition = "2024",

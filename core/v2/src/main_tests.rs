@@ -497,6 +497,9 @@
                 strimserver_v2::control::telemetry::TelemetryBus::new(16, 8),
             ),
             tls: pki.server_context(),
+            ingest: strimserver_v2::control::ingest::IngestSettings::from_config(
+                &Config::default(),
+            ),
             version: VERSION.to_owned(),
             commit: "d118".to_owned(),
         });

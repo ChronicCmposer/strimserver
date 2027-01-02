@@ -4,6 +4,7 @@ pub mod health;
 pub mod logging;
 pub mod media;
 pub mod preflight;
+pub mod probe;
 pub mod secret;
 pub mod supervisor;
 pub mod telemetry;
