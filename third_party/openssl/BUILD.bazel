@@ -50,7 +50,10 @@ cc_library(
     hdrs = ["openssl_bridge.h"],
     linkstatic = True,
     linkopts = ["-Wl,--strip-debug"],
-    deps = ["@openssl//:crypto"],
+    deps = [
+        "@openssl//:crypto",
+        "@openssl//:ssl",
+    ],
 )
 
 cc_test(
@@ -74,6 +77,13 @@ rust_library(
 rust_test(
     name = "pki_test",
     srcs = ["tests/pki_test.rs"],
+    edition = "2024",
+    deps = [":strimserver_openssl"],
+)
+
+rust_test(
+    name = "tls_test",
+    srcs = ["tests/tls_test.rs"],
     edition = "2024",
     deps = [":strimserver_openssl"],
 )

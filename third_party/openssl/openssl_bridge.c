@@ -1,8 +1,13 @@
 #include "openssl_bridge.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include <openssl/asn1.h>
 #include <openssl/bio.h>
@@ -13,6 +18,7 @@
 #include <openssl/objects.h>
 #include <openssl/pem.h>
 #include <openssl/rand.h>
+#include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 
@@ -920,9 +926,8 @@ out:
     return result;
 }
 
-int strim_pki_cert_common_name(const struct strim_pki_cert *cert, char *out,
-                               size_t out_size, char *error,
-                               size_t error_size)
+static int x509_common_name(X509 *x509, char *out, size_t out_size,
+                            char *error, size_t error_size)
 {
     X509_NAME *subject;
     int index;
@@ -932,14 +937,7 @@ int strim_pki_cert_common_name(const struct strim_pki_cert *cert, char *out,
     int length;
     int rc = -1;
 
-    clear_error_buffer(error, error_size);
-    if (out && out_size > 0)
-        out[0] = '\0';
-    if (!cert || !cert->x509 || !out || out_size == 0) {
-        set_error(error, error_size, "invalid arguments");
-        return -1;
-    }
-    subject = X509_get_subject_name(cert->x509);
+    subject = X509_get_subject_name(x509);
     if (!subject) {
         set_openssl_error(error, error_size,
                           "failed to read certificate subject");
@@ -980,6 +978,20 @@ int strim_pki_cert_common_name(const struct strim_pki_cert *cert, char *out,
 out:
     OPENSSL_free(utf8);
     return rc;
+}
+
+int strim_pki_cert_common_name(const struct strim_pki_cert *cert, char *out,
+                               size_t out_size, char *error,
+                               size_t error_size)
+{
+    clear_error_buffer(error, error_size);
+    if (out && out_size > 0)
+        out[0] = '\0';
+    if (!cert || !cert->x509 || !out || out_size == 0) {
+        set_error(error, error_size, "invalid arguments");
+        return -1;
+    }
+    return x509_common_name(cert->x509, out, out_size, error, error_size);
 }
 
 int strim_pki_cert_has_eku(const struct strim_pki_cert *cert,
@@ -1029,4 +1041,665 @@ int strim_pki_cert_has_eku(const struct strim_pki_cert *cert,
     EXTENDED_KEY_USAGE_free(usage);
     *out_has = has;
     return 0;
+}
+
+struct strim_tls_context {
+    SSL_CTX *ctx;
+    int role;
+    char server_name[256];
+};
+
+struct strim_tls_session {
+    SSL *ssl;
+    int fd;
+    int role;
+    unsigned int timeout_ms;
+};
+
+enum tls_role {
+    TLS_ROLE_SERVER = 1,
+    TLS_ROLE_CLIENT = 2,
+};
+
+#define TLS_MAX_TIMEOUT_MS 600000U
+
+static void set_errno_error(char *error, size_t error_size, const char *prefix)
+{
+    int code = errno;
+
+    if (error && error_size > 0) {
+        snprintf(error, error_size, "%s: %s", prefix, strerror(code));
+        error[error_size - 1] = '\0';
+    }
+}
+
+static uint64_t monotonic_milliseconds(void)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
+}
+
+static uint64_t deadline_from_timeout(unsigned int timeout_ms)
+{
+    return monotonic_milliseconds() + (uint64_t)timeout_ms;
+}
+
+static int set_fd_nonblocking(int fd, int *saved_flags, int *changed,
+                              char *error, size_t error_size)
+{
+    int flags = fcntl(fd, F_GETFL, 0);
+
+    if (flags < 0) {
+        set_errno_error(error, error_size, "failed to read socket flags");
+        return -1;
+    }
+    *saved_flags = flags;
+    *changed = 0;
+    if ((flags & O_NONBLOCK) == 0) {
+        if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+            set_errno_error(error, error_size,
+                            "failed to set socket non-blocking mode");
+            return -1;
+        }
+        *changed = 1;
+    }
+    return 0;
+}
+
+static void restore_fd_flags(int fd, int saved_flags, int changed)
+{
+    if (changed)
+        (void)fcntl(fd, F_SETFL, saved_flags);
+}
+
+static int wait_for_socket(int fd, short events, uint64_t deadline,
+                           const char *timeout_message, char *error,
+                           size_t error_size)
+{
+    for (;;) {
+        uint64_t now = monotonic_milliseconds();
+        uint64_t remaining;
+        int wait_ms;
+        struct pollfd poll_fd;
+        int rc;
+
+        if (now >= deadline) {
+            set_error(error, error_size, timeout_message);
+            return -1;
+        }
+        remaining = deadline - now;
+        wait_ms = remaining > (uint64_t)INT_MAX ? INT_MAX : (int)remaining;
+        poll_fd.fd = fd;
+        poll_fd.events = events;
+        poll_fd.revents = 0;
+        rc = poll(&poll_fd, 1, wait_ms);
+        if (rc > 0)
+            return 0;
+        if (rc == 0) {
+            set_error(error, error_size, timeout_message);
+            return -1;
+        }
+        if (errno == EINTR)
+            continue;
+        set_errno_error(error, error_size, "failed to wait for TLS socket");
+        return -1;
+    }
+}
+
+static int tls_want_status(int ssl_error)
+{
+    return ssl_error == SSL_ERROR_WANT_READ ? STRIM_TLS_WANT_READ
+                                            : STRIM_TLS_WANT_WRITE;
+}
+
+static short tls_want_events(int ssl_error)
+{
+    return ssl_error == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT;
+}
+
+static int validate_tls_session(const struct strim_tls_session *session,
+                                char *error, size_t error_size)
+{
+    if (!session || !session->ssl) {
+        set_error(error, error_size, "invalid TLS session");
+        return -1;
+    }
+    return 0;
+}
+
+static struct strim_tls_context *build_tls_context(
+    int role, const struct strim_pki_cert *cert,
+    const struct strim_pki_key *key, const struct strim_pki_cert *ca_cert,
+    const char *server_name, char *error, size_t error_size)
+{
+    struct strim_tls_context *context = NULL;
+    SSL_CTX *ssl_ctx = NULL;
+    int verify_mode;
+
+    if (!ca_cert || !ca_cert->x509) {
+        set_error(error, error_size, "CA certificate is required");
+        return NULL;
+    }
+    if (role == TLS_ROLE_SERVER) {
+        if (!cert || !cert->x509 || !key || !key->pkey) {
+            set_error(error, error_size,
+                      "server certificate and key are required");
+            return NULL;
+        }
+    } else {
+        if ((cert == NULL) != (key == NULL)) {
+            set_error(error, error_size,
+                      "client certificate and key must be provided together");
+            return NULL;
+        }
+        if (cert && (!cert->x509 || !key->pkey)) {
+            set_error(error, error_size, "invalid client certificate or key");
+            return NULL;
+        }
+        if (!server_name || server_name[0] == '\0') {
+            set_error(error, error_size, "server name must not be empty");
+            return NULL;
+        }
+        if (validate_dns_name(server_name, error, error_size) != 0)
+            return NULL;
+    }
+    ssl_ctx = SSL_CTX_new(role == TLS_ROLE_SERVER ? TLS_server_method()
+                                                 : TLS_client_method());
+    if (!ssl_ctx) {
+        set_openssl_error(error, error_size,
+                          "failed to allocate TLS context");
+        return NULL;
+    }
+    if (SSL_CTX_set_min_proto_version(ssl_ctx, TLS1_2_VERSION) != 1) {
+        set_openssl_error(error, error_size,
+                          "failed to set TLS minimum version");
+        goto fail;
+    }
+    (void)SSL_CTX_set_options(ssl_ctx, SSL_OP_NO_COMPRESSION);
+    (void)SSL_CTX_set_mode(ssl_ctx,
+                           SSL_MODE_ENABLE_PARTIAL_WRITE |
+                               SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+    verify_mode = role == TLS_ROLE_SERVER
+                      ? (SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT)
+                      : SSL_VERIFY_PEER;
+    SSL_CTX_set_verify(ssl_ctx, verify_mode, NULL);
+    if (X509_STORE_add_cert(SSL_CTX_get_cert_store(ssl_ctx), ca_cert->x509) !=
+        1) {
+        set_openssl_error(error, error_size,
+                          "failed to load CA certificate into TLS context");
+        goto fail;
+    }
+    if (cert) {
+        if (SSL_CTX_use_certificate(ssl_ctx, cert->x509) != 1) {
+            set_openssl_error(error, error_size,
+                              "failed to load certificate into TLS context");
+            goto fail;
+        }
+    }
+    if (key) {
+        if (SSL_CTX_use_PrivateKey(ssl_ctx, key->pkey) != 1) {
+            set_openssl_error(error, error_size,
+                              "failed to load private key into TLS context");
+            goto fail;
+        }
+    }
+    if (cert && key && SSL_CTX_check_private_key(ssl_ctx) != 1) {
+        set_openssl_error(error, error_size,
+                          "certificate and private key do not match");
+        goto fail;
+    }
+    context = OPENSSL_zalloc(sizeof(*context));
+    if (!context) {
+        set_error(error, error_size, "memory allocation failed");
+        goto fail;
+    }
+    context->ctx = ssl_ctx;
+    context->role = role;
+    if (server_name)
+        snprintf(context->server_name, sizeof(context->server_name), "%s",
+                 server_name);
+    return context;
+fail:
+    SSL_CTX_free(ssl_ctx);
+    ERR_clear_error();
+    return NULL;
+}
+
+int strim_tls_context_new_server(const struct strim_pki_cert *cert,
+                                 const struct strim_pki_key *key,
+                                 const struct strim_pki_cert *ca_cert,
+                                 struct strim_tls_context **out, char *error,
+                                 size_t error_size)
+{
+    struct strim_tls_context *context;
+
+    clear_error_buffer(error, error_size);
+    if (out)
+        *out = NULL;
+    if (!out) {
+        set_error(error, error_size, "output pointer must not be null");
+        return -1;
+    }
+    context = build_tls_context(TLS_ROLE_SERVER, cert, key, ca_cert, NULL,
+                                error, error_size);
+    if (!context)
+        return -1;
+    *out = context;
+    return 0;
+}
+
+int strim_tls_context_new_client(const struct strim_pki_cert *cert,
+                                 const struct strim_pki_key *key,
+                                 const struct strim_pki_cert *ca_cert,
+                                 const char *server_name,
+                                 struct strim_tls_context **out, char *error,
+                                 size_t error_size)
+{
+    struct strim_tls_context *context;
+
+    clear_error_buffer(error, error_size);
+    if (out)
+        *out = NULL;
+    if (!out) {
+        set_error(error, error_size, "output pointer must not be null");
+        return -1;
+    }
+    context = build_tls_context(TLS_ROLE_CLIENT, cert, key, ca_cert,
+                                server_name, error, error_size);
+    if (!context)
+        return -1;
+    *out = context;
+    return 0;
+}
+
+void strim_tls_context_free(struct strim_tls_context *context)
+{
+    if (!context)
+        return;
+    SSL_CTX_free(context->ctx);
+    OPENSSL_clear_free(context, sizeof(*context));
+}
+
+int strim_tls_session_new(const struct strim_tls_context *context, int fd,
+                          unsigned int timeout_ms,
+                          struct strim_tls_session **out, char *error,
+                          size_t error_size)
+{
+    struct strim_tls_session *session = NULL;
+    SSL *ssl = NULL;
+
+    clear_error_buffer(error, error_size);
+    if (out)
+        *out = NULL;
+    if (!context || !context->ctx || !out) {
+        set_error(error, error_size, "invalid arguments");
+        return -1;
+    }
+    if (fd < 0) {
+        set_error(error, error_size, "file descriptor must not be negative");
+        return -1;
+    }
+    if (timeout_ms > TLS_MAX_TIMEOUT_MS) {
+        set_error(error, error_size,
+                  "timeout_ms must be between 0 and 600000");
+        return -1;
+    }
+    ssl = SSL_new(context->ctx);
+    if (!ssl) {
+        set_openssl_error(error, error_size,
+                          "failed to allocate TLS session");
+        return -1;
+    }
+    if (SSL_set_fd(ssl, fd) != 1) {
+        set_openssl_error(error, error_size,
+                          "failed to bind TLS session to socket");
+        goto fail;
+    }
+    if (context->role == TLS_ROLE_CLIENT) {
+        if (SSL_set_tlsext_host_name(ssl, context->server_name) != 1) {
+            set_openssl_error(error, error_size,
+                              "failed to set TLS server name");
+            goto fail;
+        }
+        if (SSL_set1_host(ssl, context->server_name) != 1) {
+            set_openssl_error(error, error_size,
+                              "failed to set TLS hostname verification");
+            goto fail;
+        }
+    }
+    session = OPENSSL_zalloc(sizeof(*session));
+    if (!session) {
+        set_error(error, error_size, "memory allocation failed");
+        goto fail;
+    }
+    session->ssl = ssl;
+    session->fd = fd;
+    session->role = context->role;
+    session->timeout_ms = timeout_ms;
+    *out = session;
+    return 0;
+fail:
+    SSL_free(ssl);
+    ERR_clear_error();
+    return -1;
+}
+
+void strim_tls_session_free(struct strim_tls_session *session)
+{
+    if (!session)
+        return;
+    SSL_free(session->ssl);
+    OPENSSL_clear_free(session, sizeof(*session));
+}
+
+int strim_tls_session_handshake(struct strim_tls_session *session, char *error,
+                                size_t error_size)
+{
+    int saved_flags = 0;
+    int changed = 0;
+    uint64_t deadline;
+    int result = -1;
+
+    clear_error_buffer(error, error_size);
+    if (validate_tls_session(session, error, error_size) != 0)
+        return -1;
+    if (set_fd_nonblocking(session->fd, &saved_flags, &changed, error,
+                           error_size) != 0)
+        return -1;
+    deadline = deadline_from_timeout(session->timeout_ms);
+    for (;;) {
+        int rc;
+        int ssl_error;
+
+        ERR_clear_error();
+        rc = session->role == TLS_ROLE_SERVER ? SSL_accept(session->ssl)
+                                              : SSL_connect(session->ssl);
+        if (rc == 1) {
+            result = STRIM_TLS_OK;
+            break;
+        }
+        ssl_error = SSL_get_error(session->ssl, rc);
+        if (ssl_error == SSL_ERROR_WANT_READ ||
+            ssl_error == SSL_ERROR_WANT_WRITE) {
+            if (session->timeout_ms == 0) {
+                result = tls_want_status(ssl_error);
+                break;
+            }
+            if (wait_for_socket(session->fd, tls_want_events(ssl_error),
+                                deadline, "TLS handshake timed out", error,
+                                error_size) != 0) {
+                result = -1;
+                break;
+            }
+            continue;
+        }
+        set_openssl_error(error, error_size, "TLS handshake failed");
+        result = -1;
+        break;
+    }
+    if (result != STRIM_TLS_OK)
+        ERR_clear_error();
+    restore_fd_flags(session->fd, saved_flags, changed);
+    return result;
+}
+
+int strim_tls_session_read(struct strim_tls_session *session, void *buf,
+                           size_t buf_size, size_t *out_read, char *error,
+                           size_t error_size)
+{
+    int saved_flags = 0;
+    int changed = 0;
+    uint64_t deadline;
+    int result = -1;
+
+    clear_error_buffer(error, error_size);
+    if (out_read)
+        *out_read = 0;
+    if (validate_tls_session(session, error, error_size) != 0)
+        return -1;
+    if (!buf || buf_size == 0 || !out_read) {
+        set_error(error, error_size, "invalid arguments");
+        return -1;
+    }
+    if (buf_size > (size_t)INT_MAX)
+        buf_size = (size_t)INT_MAX;
+    if (set_fd_nonblocking(session->fd, &saved_flags, &changed, error,
+                           error_size) != 0)
+        return -1;
+    deadline = deadline_from_timeout(session->timeout_ms);
+    for (;;) {
+        int rc;
+        int ssl_error;
+
+        ERR_clear_error();
+        rc = SSL_read(session->ssl, buf, (int)buf_size);
+        if (rc > 0) {
+            *out_read = (size_t)rc;
+            result = STRIM_TLS_OK;
+            break;
+        }
+        ssl_error = SSL_get_error(session->ssl, rc);
+        if (ssl_error == SSL_ERROR_ZERO_RETURN) {
+            *out_read = 0;
+            result = STRIM_TLS_CLOSED;
+            break;
+        }
+        if (ssl_error == SSL_ERROR_WANT_READ ||
+            ssl_error == SSL_ERROR_WANT_WRITE) {
+            if (session->timeout_ms == 0) {
+                result = tls_want_status(ssl_error);
+                break;
+            }
+            if (wait_for_socket(session->fd, tls_want_events(ssl_error),
+                                deadline, "TLS read timed out", error,
+                                error_size) != 0) {
+                result = -1;
+                break;
+            }
+            continue;
+        }
+        if (ssl_error == SSL_ERROR_SYSCALL && rc == 0) {
+            set_error(error, error_size,
+                      "TLS peer closed connection without close_notify");
+        } else {
+            set_openssl_error(error, error_size, "TLS read failed");
+        }
+        result = -1;
+        break;
+    }
+    if (result != STRIM_TLS_OK)
+        ERR_clear_error();
+    restore_fd_flags(session->fd, saved_flags, changed);
+    return result;
+}
+
+int strim_tls_session_write(struct strim_tls_session *session, const void *buf,
+                            size_t buf_size, size_t *out_written, char *error,
+                            size_t error_size)
+{
+    int saved_flags = 0;
+    int changed = 0;
+    uint64_t deadline;
+    size_t total = 0;
+    int result = -1;
+
+    clear_error_buffer(error, error_size);
+    if (out_written)
+        *out_written = 0;
+    if (validate_tls_session(session, error, error_size) != 0)
+        return -1;
+    if (!out_written || (buf_size > 0 && !buf)) {
+        set_error(error, error_size, "invalid arguments");
+        return -1;
+    }
+    if (buf_size == 0)
+        return STRIM_TLS_OK;
+    if (set_fd_nonblocking(session->fd, &saved_flags, &changed, error,
+                           error_size) != 0)
+        return -1;
+    deadline = deadline_from_timeout(session->timeout_ms);
+    while (total < buf_size) {
+        size_t chunk = buf_size - total;
+        int rc;
+        int ssl_error;
+
+        if (chunk > (size_t)INT_MAX)
+            chunk = (size_t)INT_MAX;
+        ERR_clear_error();
+        rc = SSL_write(session->ssl,
+                       (const unsigned char *)buf + total, (int)chunk);
+        if (rc > 0) {
+            total += (size_t)rc;
+            if (total == buf_size) {
+                result = STRIM_TLS_OK;
+                break;
+            }
+            continue;
+        }
+        ssl_error = SSL_get_error(session->ssl, rc);
+        if (ssl_error == SSL_ERROR_WANT_READ ||
+            ssl_error == SSL_ERROR_WANT_WRITE) {
+            if (session->timeout_ms == 0) {
+                *out_written = total;
+                result = total > 0 ? STRIM_TLS_OK
+                                   : tls_want_status(ssl_error);
+                break;
+            }
+            if (wait_for_socket(session->fd, tls_want_events(ssl_error),
+                                deadline, "TLS write timed out", error,
+                                error_size) != 0) {
+                result = -1;
+                break;
+            }
+            continue;
+        }
+        set_openssl_error(error, error_size, "TLS write failed");
+        result = -1;
+        break;
+    }
+    *out_written = total;
+    if (result == STRIM_TLS_OK && total != buf_size)
+        result = STRIM_TLS_WANT_WRITE;
+    if (result != STRIM_TLS_OK)
+        ERR_clear_error();
+    restore_fd_flags(session->fd, saved_flags, changed);
+    return result;
+}
+
+int strim_tls_session_shutdown(struct strim_tls_session *session, char *error,
+                               size_t error_size)
+{
+    int saved_flags = 0;
+    int changed = 0;
+    uint64_t deadline;
+    int result = -1;
+
+    clear_error_buffer(error, error_size);
+    if (validate_tls_session(session, error, error_size) != 0)
+        return -1;
+    if (set_fd_nonblocking(session->fd, &saved_flags, &changed, error,
+                           error_size) != 0)
+        return -1;
+    deadline = deadline_from_timeout(session->timeout_ms);
+    for (;;) {
+        int rc;
+        int ssl_error;
+
+        ERR_clear_error();
+        rc = SSL_shutdown(session->ssl);
+        if (rc == 0) {
+            ERR_clear_error();
+            rc = SSL_shutdown(session->ssl);
+        }
+        if (rc == 1) {
+            result = STRIM_TLS_OK;
+            break;
+        }
+        if (rc == 0) {
+            if (session->timeout_ms == 0) {
+                result = STRIM_TLS_WANT_READ;
+                break;
+            }
+            if (wait_for_socket(session->fd, POLLIN, deadline,
+                                "TLS shutdown timed out", error,
+                                error_size) != 0) {
+                result = -1;
+                break;
+            }
+            continue;
+        }
+        ssl_error = SSL_get_error(session->ssl, rc);
+        if (ssl_error == SSL_ERROR_WANT_READ ||
+            ssl_error == SSL_ERROR_WANT_WRITE) {
+            if (session->timeout_ms == 0) {
+                result = tls_want_status(ssl_error);
+                break;
+            }
+            if (wait_for_socket(session->fd, tls_want_events(ssl_error),
+                                deadline, "TLS shutdown timed out", error,
+                                error_size) != 0) {
+                result = -1;
+                break;
+            }
+            continue;
+        }
+        set_openssl_error(error, error_size, "TLS shutdown failed");
+        result = -1;
+        break;
+    }
+    if (result != STRIM_TLS_OK)
+        ERR_clear_error();
+    restore_fd_flags(session->fd, saved_flags, changed);
+    return result;
+}
+
+int strim_tls_session_peer_verified(const struct strim_tls_session *session,
+                                   int *out_verified, char *error,
+                                   size_t error_size)
+{
+    X509 *peer;
+
+    clear_error_buffer(error, error_size);
+    if (out_verified)
+        *out_verified = 0;
+    if (validate_tls_session(session, error, error_size) != 0 ||
+        !out_verified) {
+        if (!out_verified)
+            set_error(error, error_size, "invalid arguments");
+        return -1;
+    }
+    peer = SSL_get1_peer_certificate(session->ssl);
+    if (!peer)
+        return 0;
+    *out_verified = SSL_get_verify_result(session->ssl) == X509_V_OK ? 1 : 0;
+    X509_free(peer);
+    return 0;
+}
+
+int strim_tls_session_peer_common_name(const struct strim_tls_session *session,
+                                       char *out, size_t out_size,
+                                       char *error, size_t error_size)
+{
+    X509 *peer;
+    int rc;
+
+    clear_error_buffer(error, error_size);
+    if (out && out_size > 0)
+        out[0] = '\0';
+    if (validate_tls_session(session, error, error_size) != 0)
+        return -1;
+    if (!out || out_size == 0) {
+        set_error(error, error_size, "invalid arguments");
+        return -1;
+    }
+    peer = SSL_get1_peer_certificate(session->ssl);
+    if (!peer) {
+        set_error(error, error_size, "TLS session has no peer certificate");
+        return -1;
+    }
+    rc = x509_common_name(peer, out, out_size, error, error_size);
+    X509_free(peer);
+    return rc;
 }

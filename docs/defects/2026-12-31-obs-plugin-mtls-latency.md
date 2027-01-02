@@ -331,3 +331,49 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: libaws's Rust wrapper has no transport injection API, and the repo's established fake-transport pattern is the loopback HTTP endpoint with an injected settings struct.
 - Fix or disposition: Accepted trade-off. The fake server exercises the real libaws request encoding, SigV4 signing, credential profile selection, error mapping and response parsing, so the seam stays at the transport boundary without changing libaws.
 - Regression test: All `publish_cli_test` tests run against `FakeSsm`; `publish_server_keeps_secret_values_out_of_output` also asserts the exact values the fake server received.
+
+## Phase 6 — Server TLS/mTLS bridge and configuration
+
+### D-06-01 — Env names for the probe port and latency formula constants are not fixed by the plan
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 6
+- Date: 2027-01-01
+- Evidence: Phase 6 asks for "UDP probe port (default `9001`)" and "latency-formula constants (`4`, `20`, `60`, `1000` defaults)" without naming the environment keys. The implementation uses `UDP_PROBE_PORT`, `LATENCY_FORMULA_MULTIPLIER`, `LATENCY_FORMULA_OFFSET_MS`, `LATENCY_FORMULA_MIN_MS`, and `LATENCY_FORMULA_MAX_MS`; `core/v2/tests/config_test.rs` pins those names and `core/strimserver.env.example` documents them.
+- Root cause: The plan fixes defaults and the formula (`clamp(ceil(max_rtt_ms * 4 + 20), 60, 1000)`) but leaves the configuration surface names to implementation.
+- Fix or disposition: Accepted trade-off. The names follow the repo's uppercase env convention and map one-to-one to the Phase 8 formula operands; Phase 7/8 should consume these `Config` fields without renaming them.
+- Regression test: `tls_latency_probe_defaults`, `tls_latency_probe_overrides`, `env_example_lists_tls_and_latency_probe_configuration`.
+
+### D-06-02 — A TLS timeout of zero means non-blocking, not "no timeout"
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 6
+- Date: 2027-01-01
+- Evidence: `strim_tls_session_handshake`, `read`, `write`, and `shutdown` treat `timeout_ms == 0` as immediate non-blocking operation returning `STRIM_TLS_WANT_READ` or `STRIM_TLS_WANT_WRITE`, while positive values bound each call to at most 600000 ms. `third_party/openssl/openssl_bridge_test.c` proves the zero-timeout `WANT_READ` path and the 50 ms handshake timeout error; `tls_test::reports_invalid_arguments_and_bounded_timeout_errors` covers the Rust wrapper.
+- Root cause: The bridge supports both integration styles, non-blocking event-loop ownership by the server and polling ownership inside the wrapper, and the plan did not state which value represents unbounded waiting.
+- Fix or disposition: Accepted trade-off. Zero never blocks indefinitely, callers must tolerate `WantRead`/`WantWrite`, and a 600001 ms timeout is rejected as invalid; Phase 7 must drive the handshake with a bounded deadline.
+- Regression test: `openssl_bridge_test::test_tls_rejections`; `tls_test::reports_invalid_arguments_and_bounded_timeout_errors`.
+
+### D-06-03 — Client TLS verification accepts DNS names only, not IP-literal server names
+
+- Severity: Nitpick
+- Category: Missing/Underspecified
+- Phase: 6
+- Date: 2027-01-01
+- Evidence: `TlsClientContext::new` passes the server name through the existing DNS-name validator, sets SNI with `SSL_set_tlsext_host_name`, and verifies the peer with `SSL_set1_host`; empty, whitespace-invalid, and NUL-containing names fail context creation. No IP-address verification call is exposed.
+- Root cause: The existing PKI issuance validates and embeds DNS SANs, and the control API is reached through the operator's DDNS hostname rather than an IP literal.
+- Fix or disposition: Accepted trade-off for Phase 6. Operators must configure a DNS name for the control server; adding IP-literal verification is deferred until a client requirement names it.
+- Regression test: `tls_test::rejects_untrusted_ca_wrong_hostname_and_missing_client_cert`; `tls_test::reports_invalid_arguments_and_bounded_timeout_errors`.
+
+### D-06-04 — Probe port configuration is not bound or opened until Phases 8 and 9
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 6
+- Date: 2027-01-01
+- Evidence: `udp_probe_port` is parsed and validated (`1..=65535`, default `9001`) but no UDP listener exists in this phase; `deploy/aws/.env.example` still opens only UDP `9000` in `INGRESS_UDP`, matching the Phase 6 "not in scope" list for the probe listener and the Phase 9 ingress task.
+- Root cause: Phase 6 is configuration and bridge only; the stateless UDP echo listener is Phase 8 and the security-group ingress update is Phase 9.
+- Fix or disposition: Deferred by plan. Phase 8 must bind the configured `udp_probe_port` and Phase 9 must add UDP `9001` to the operator ingress example and rendering tests; until then the config field is intentionally inert.
+- Regression test: `latency_and_probe_bounds`; `tls_latency_probe_defaults`.

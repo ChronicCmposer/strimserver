@@ -19,6 +19,16 @@ pub use envfile::{load_env_file, parse_env_file, EnvFileError};
 
 pub const DEFAULT_ENV_FILE: &str = "/strimserver.env";
 pub const DEFAULT_SRT_PASSPHRASE_FILE: &str = "/run/secrets/srt-passphrase";
+pub const DEFAULT_CONTROLLER_TLS_CERT_FILE: &str = "/run/secrets/tls/server.crt";
+pub const DEFAULT_CONTROLLER_TLS_KEY_FILE: &str = "/run/secrets/tls/server.key";
+pub const DEFAULT_CONTROLLER_TLS_CA_FILE: &str = "/run/secrets/tls/ca.crt";
+pub const DEFAULT_INGEST_CREDENTIAL_CLIENT_CNS: &str = "streamer-mac";
+pub const DEFAULT_SRT_LATENCY_FLOOR_MS: u32 = 20;
+pub const DEFAULT_UDP_PROBE_PORT: u16 = 9001;
+pub const DEFAULT_LATENCY_FORMULA_MULTIPLIER: u32 = 4;
+pub const DEFAULT_LATENCY_FORMULA_OFFSET_MS: u32 = 20;
+pub const DEFAULT_LATENCY_FORMULA_MIN_MS: u32 = 60;
+pub const DEFAULT_LATENCY_FORMULA_MAX_MS: u32 = 1000;
 pub const DEFAULT_OFFLINE_FILE: &str = "/video-files/strimserver-offline-2160p60.mp4";
 pub const DEFAULT_EGRESS_VIDEO_BITRATE: u64 = 2_500_000;
 pub const DEFAULT_EGRESS_AUDIO_BITRATE: u64 = 160_000;
@@ -162,8 +172,13 @@ pub struct Config {
     pub controller_http_port: u16,
     pub controller_bind_addr: IpAddr,
     pub controller_auth_token: Option<String>,
+    pub controller_tls_cert_file: PathBuf,
+    pub controller_tls_key_file: PathBuf,
+    pub controller_tls_ca_file: PathBuf,
     pub controller_reconcile_interval: Duration,
     pub controller_actions_buffer_size: u8,
+
+    pub ingest_credential_client_cns: Vec<String>,
 
     pub stream_target_duration: Duration,
     pub stream_target_duration_secs: u64,
@@ -188,6 +203,12 @@ pub struct Config {
 
     pub srt_port: u16,
     pub srt_latency_ms: u32,
+    pub srt_latency_floor_ms: u32,
+    pub udp_probe_port: u16,
+    pub latency_formula_multiplier: u32,
+    pub latency_formula_offset_ms: u32,
+    pub latency_formula_min_ms: u32,
+    pub latency_formula_max_ms: u32,
     pub srt_publish_passphrase: SecretString,
     pub srt_publish_passphrase_file: PathBuf,
 
@@ -223,8 +244,12 @@ impl Default for Config {
             controller_http_port: 4000,
             controller_bind_addr: IpAddr::from([0, 0, 0, 0]),
             controller_auth_token: None,
+            controller_tls_cert_file: PathBuf::from(DEFAULT_CONTROLLER_TLS_CERT_FILE),
+            controller_tls_key_file: PathBuf::from(DEFAULT_CONTROLLER_TLS_KEY_FILE),
+            controller_tls_ca_file: PathBuf::from(DEFAULT_CONTROLLER_TLS_CA_FILE),
             controller_reconcile_interval: Duration::from_secs(5),
             controller_actions_buffer_size: 16,
+            ingest_credential_client_cns: vec![DEFAULT_INGEST_CREDENTIAL_CLIENT_CNS.to_string()],
             stream_target_duration: Duration::ZERO,
             stream_target_duration_secs: 0,
             ffmpeg_nice: -5,
@@ -245,6 +270,12 @@ impl Default for Config {
             egress_nvenc_temporal_aq: true,
             srt_port: 9000,
             srt_latency_ms: 200,
+            srt_latency_floor_ms: DEFAULT_SRT_LATENCY_FLOOR_MS,
+            udp_probe_port: DEFAULT_UDP_PROBE_PORT,
+            latency_formula_multiplier: DEFAULT_LATENCY_FORMULA_MULTIPLIER,
+            latency_formula_offset_ms: DEFAULT_LATENCY_FORMULA_OFFSET_MS,
+            latency_formula_min_ms: DEFAULT_LATENCY_FORMULA_MIN_MS,
+            latency_formula_max_ms: DEFAULT_LATENCY_FORMULA_MAX_MS,
             srt_publish_passphrase: SecretString::new(String::new()),
             srt_publish_passphrase_file: PathBuf::from(DEFAULT_SRT_PASSPHRASE_FILE),
             rtmp_write_stall_ms: 2000,
@@ -279,6 +310,9 @@ impl fmt::Debug for Config {
                 "controller_auth_token",
                 &self.controller_auth_token.as_ref().map(|_| "<redacted>"),
             )
+            .field("controller_tls_cert_file", &self.controller_tls_cert_file)
+            .field("controller_tls_key_file", &self.controller_tls_key_file)
+            .field("controller_tls_ca_file", &self.controller_tls_ca_file)
             .field(
                 "controller_reconcile_interval",
                 &self.controller_reconcile_interval,
@@ -286,6 +320,10 @@ impl fmt::Debug for Config {
             .field(
                 "controller_actions_buffer_size",
                 &self.controller_actions_buffer_size,
+            )
+            .field(
+                "ingest_credential_client_cns",
+                &self.ingest_credential_client_cns,
             )
             .field("stream_target_duration", &self.stream_target_duration)
             .field(
@@ -313,6 +351,18 @@ impl fmt::Debug for Config {
             .field("egress_nvenc_temporal_aq", &self.egress_nvenc_temporal_aq)
             .field("srt_port", &self.srt_port)
             .field("srt_latency_ms", &self.srt_latency_ms)
+            .field("srt_latency_floor_ms", &self.srt_latency_floor_ms)
+            .field("udp_probe_port", &self.udp_probe_port)
+            .field(
+                "latency_formula_multiplier",
+                &self.latency_formula_multiplier,
+            )
+            .field(
+                "latency_formula_offset_ms",
+                &self.latency_formula_offset_ms,
+            )
+            .field("latency_formula_min_ms", &self.latency_formula_min_ms)
+            .field("latency_formula_max_ms", &self.latency_formula_max_ms)
             .field("srt_publish_passphrase", &"<redacted>")
             .field(
                 "srt_publish_passphrase_file",
@@ -444,6 +494,9 @@ impl Config {
         if self.srt_port == 0 {
             errors.push(ConfigError::new("STRIMSERVER_SRT_PORT", "must be in 1..=65535"));
         }
+        if self.udp_probe_port == 0 {
+            errors.push(ConfigError::new("UDP_PROBE_PORT", "must be in 1..=65535"));
+        }
         if self.controller_http_port != 0 && self.controller_http_port == self.srt_port {
             errors.push(ConfigError::new(
                 "CONTROLLER_HTTP_PORT",
@@ -527,6 +580,47 @@ impl Config {
         );
 
         in_range(&mut errors, "SRT_LATENCY_MS", self.srt_latency_ms, 1, 8000);
+        in_range(
+            &mut errors,
+            "SRT_LATENCY_FLOOR_MS",
+            self.srt_latency_floor_ms,
+            1,
+            8000,
+        );
+        in_range(
+            &mut errors,
+            "LATENCY_FORMULA_MULTIPLIER",
+            self.latency_formula_multiplier,
+            1,
+            100,
+        );
+        in_range(
+            &mut errors,
+            "LATENCY_FORMULA_OFFSET_MS",
+            self.latency_formula_offset_ms,
+            0,
+            8000,
+        );
+        in_range(
+            &mut errors,
+            "LATENCY_FORMULA_MIN_MS",
+            self.latency_formula_min_ms,
+            1,
+            8000,
+        );
+        in_range(
+            &mut errors,
+            "LATENCY_FORMULA_MAX_MS",
+            self.latency_formula_max_ms,
+            1,
+            8000,
+        );
+        if self.latency_formula_min_ms > self.latency_formula_max_ms {
+            errors.push(ConfigError::new(
+                "LATENCY_FORMULA_MIN_MS",
+                "must be <= LATENCY_FORMULA_MAX_MS",
+            ));
+        }
         in_range(
             &mut errors,
             "RTMP_WRITE_STALL_MS",
@@ -624,6 +718,22 @@ impl Config {
             }
         }
 
+        for (key, path) in [
+            ("CONTROLLER_TLS_CERT_FILE", &self.controller_tls_cert_file),
+            ("CONTROLLER_TLS_KEY_FILE", &self.controller_tls_key_file),
+            ("CONTROLLER_TLS_CA_FILE", &self.controller_tls_ca_file),
+        ] {
+            if path.as_os_str().is_empty() {
+                errors.push(ConfigError::new(key, "must not be empty"));
+            }
+        }
+        for cn in &self.ingest_credential_client_cns {
+            if let Err(message) = validate_client_cn(cn) {
+                errors.push(ConfigError::new("INGEST_CREDENTIAL_CLIENT_CNS", message));
+                break;
+            }
+        }
+
         errors
     }
 }
@@ -698,6 +808,29 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         None => config.controller_bind_addr,
     };
     config.controller_auth_token = environment.get("CONTROLLER_AUTH_TOKEN").cloned();
+    config.controller_tls_cert_file = parse_path(
+        environment,
+        "CONTROLLER_TLS_CERT_FILE",
+        &config.controller_tls_cert_file,
+    );
+    config.controller_tls_key_file = parse_path(
+        environment,
+        "CONTROLLER_TLS_KEY_FILE",
+        &config.controller_tls_key_file,
+    );
+    config.controller_tls_ca_file = parse_path(
+        environment,
+        "CONTROLLER_TLS_CA_FILE",
+        &config.controller_tls_ca_file,
+    );
+    config.ingest_credential_client_cns =
+        match parse_client_cns(environment.get("INGEST_CREDENTIAL_CLIENT_CNS")) {
+            Ok(cns) => cns,
+            Err(message) => {
+                errors.push(ConfigError::new("INGEST_CREDENTIAL_CLIENT_CNS", message));
+                vec![DEFAULT_INGEST_CREDENTIAL_CLIENT_CNS.to_string()]
+            }
+        };
     config.controller_reconcile_interval = parse_duration(
         environment,
         "CONTROLLER_RECONCILE_INTERVAL",
@@ -845,6 +978,42 @@ fn parse_map(environment: &HashMap<String, String>) -> (Config, ConfigErrors) {
         environment,
         "SRT_LATENCY_MS",
         config.srt_latency_ms,
+        &mut errors,
+    );
+    config.srt_latency_floor_ms = parse_num(
+        environment,
+        "SRT_LATENCY_FLOOR_MS",
+        config.srt_latency_floor_ms,
+        &mut errors,
+    );
+    config.udp_probe_port = parse_num(
+        environment,
+        "UDP_PROBE_PORT",
+        config.udp_probe_port,
+        &mut errors,
+    );
+    config.latency_formula_multiplier = parse_num(
+        environment,
+        "LATENCY_FORMULA_MULTIPLIER",
+        config.latency_formula_multiplier,
+        &mut errors,
+    );
+    config.latency_formula_offset_ms = parse_num(
+        environment,
+        "LATENCY_FORMULA_OFFSET_MS",
+        config.latency_formula_offset_ms,
+        &mut errors,
+    );
+    config.latency_formula_min_ms = parse_num(
+        environment,
+        "LATENCY_FORMULA_MIN_MS",
+        config.latency_formula_min_ms,
+        &mut errors,
+    );
+    config.latency_formula_max_ms = parse_num(
+        environment,
+        "LATENCY_FORMULA_MAX_MS",
+        config.latency_formula_max_ms,
         &mut errors,
     );
     config.rtmp_write_stall_ms = parse_num(
@@ -1035,6 +1204,49 @@ fn parse_bitrate_value(
         },
         None => default,
     }
+}
+
+fn parse_path(
+    environment: &HashMap<String, String>,
+    key: &str,
+    default: &PathBuf,
+) -> PathBuf {
+    environment
+        .get(key)
+        .map(|raw| raw.trim())
+        .filter(|raw| !raw.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default.clone())
+}
+
+fn validate_client_cn(cn: &str) -> Result<(), &'static str> {
+    if cn.is_empty() {
+        return Err("contains an empty common name");
+    }
+    if cn.len() > 64 {
+        return Err("common name exceeds 64 bytes");
+    }
+    if cn.chars().any(char::is_control) {
+        return Err("common name contains control characters");
+    }
+    Ok(())
+}
+
+fn parse_client_cns(raw: Option<&String>) -> Result<Vec<String>, String> {
+    let Some(raw) = raw else {
+        return Ok(vec![DEFAULT_INGEST_CREDENTIAL_CLIENT_CNS.to_string()]);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for part in trimmed.split(',') {
+        let cn = part.trim();
+        validate_client_cn(cn)?;
+        entries.push(cn.to_string());
+    }
+    Ok(entries)
 }
 
 fn parse_string(environment: &HashMap<String, String>, key: &str, default: &str) -> String {
@@ -1372,9 +1584,69 @@ pub fn env_example() -> String {
         ),
         (
             "Control (v2)",
+            Some("TLS certificate chain served by the control listener"),
+            "CONTROLLER_TLS_CERT_FILE",
+            DEFAULT_CONTROLLER_TLS_CERT_FILE,
+        ),
+        (
+            "Control (v2)",
+            Some("TLS private key for the control listener"),
+            "CONTROLLER_TLS_KEY_FILE",
+            DEFAULT_CONTROLLER_TLS_KEY_FILE,
+        ),
+        (
+            "Control (v2)",
+            Some("CA bundle used to verify control client certificates"),
+            "CONTROLLER_TLS_CA_FILE",
+            DEFAULT_CONTROLLER_TLS_CA_FILE,
+        ),
+        (
+            "Control (v2)",
             Some("path to the sourced env file"),
             "STRIMSERVER_ENV_FILE",
             DEFAULT_ENV_FILE,
+        ),
+        (
+            "Ingest credentials / latency probe",
+            Some("comma-separated exact client certificate CNs; empty denies all"),
+            "INGEST_CREDENTIAL_CLIENT_CNS",
+            DEFAULT_INGEST_CREDENTIAL_CLIENT_CNS,
+        ),
+        (
+            "Ingest credentials / latency probe",
+            Some("minimum SRT receive latency in milliseconds (1-8000)"),
+            "SRT_LATENCY_FLOOR_MS",
+            "20",
+        ),
+        (
+            "Ingest credentials / latency probe",
+            Some("UDP echo probe port"),
+            "UDP_PROBE_PORT",
+            "9001",
+        ),
+        (
+            "Ingest credentials / latency probe",
+            Some("max-RTT latency formula multiplier (1-100)"),
+            "LATENCY_FORMULA_MULTIPLIER",
+            "4",
+        ),
+        (
+            "Ingest credentials / latency probe",
+            None,
+            "LATENCY_FORMULA_OFFSET_MS",
+            "20",
+        ),
+        (
+            "Ingest credentials / latency probe",
+            None,
+            "LATENCY_FORMULA_MIN_MS",
+            "60",
+        ),
+        (
+            "Ingest credentials / latency probe",
+            None,
+            "LATENCY_FORMULA_MAX_MS",
+            "1000",
         ),
         (
             "Instance idle / self-termination",
