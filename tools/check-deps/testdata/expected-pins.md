@@ -70,8 +70,6 @@ from the **actual working tree** (no invented values).
 | MODULE.bazel:http_archive | `MODULE.bazel` | cares:sha256 | 9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f | integrity | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | yyjson | 0.13.0 | version | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | yyjson:sha256 | 34e0f62a2bc11ab20d601e8ca1cc2b2079503aa45119a19133d89d19b94a0fae | integrity | yes |
-| MODULE.bazel:http_archive | `MODULE.bazel` | libsrt | 1.5.7 | version | yes |
-| MODULE.bazel:http_archive | `MODULE.bazel` | libsrt:sha256 | 017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b | integrity | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | libfdk_aac | 3.0.0 | version | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | libfdk_aac:sha256 | 8538ea8f0f9915e460c106a13e1866a9e13c7ee48c1b67d0b2cf7b4e8159bd1a | integrity | yes |
 | MODULE.bazel:http_archive | `MODULE.bazel` | libav | 519e42c103de98a34fc07c2a52c0d6d7b25031f2bd4e42d544bc409fe9fb6477 | integrity | no |

@@ -1,9 +1,10 @@
 # Overlaid BUILD for the upstream Haivision SRT repo (applied as BUILD.bazel).
 #
 # This file executes inside the external @libsrt repository, so every
-# self-label is //:.... version.h is overlaid at the repo root by MODULE.bazel's
-# http_archive(files = ...), because SRT normally generates it at configure
-# time and srtcore/srt.h does `#include "version.h"`.
+# self-label is //:.... version.h is generated at the repo root by
+# third_party/libsrt/libsrt-module-extension.bzl from the extracted upstream
+# srtcore/version.h.in, because SRT normally generates it at configure time and
+# srtcore/srt.h does `#include "version.h"`.
 #
 # Build shape:
 #   - Static C/C++ SRT core library with the OpenSSL EVP crypto backend
@@ -12,8 +13,8 @@
 #     upstream's Linux CMake Release configuration, including NDEBUG (below).
 #   - Source list from upstream srtcore/filelist.maf + haicrypt/
 #     filelist-openssl-evp.maf (the non-bonding, non-STDCXX_SYNC, OpenSSL EVP set).
-#   - version.h is the committed configure-generated header (target-arch
-#     independent), not upstream's srtcore/version.h.in.
+#   - version.h is generated from upstream's srtcore/version.h.in using the
+#     version components in third_party/libsrt/pin.json.
 #   - Consumers link a C++ library: the SRT core is C++, so a C consumer (or
 #     cc_test) must link through the C++ driver or depend on a target that
 #     pulls in the C++ runtime.
