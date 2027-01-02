@@ -1,3 +1,4 @@
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use strimserver_obs::probe::*;
@@ -88,4 +89,22 @@ fn summary_computes_all_statistics_and_empty_case() {
     assert_eq!(even.min_rtt_us, 1_001);
     assert_eq!(even.max_rtt_us, 4_001);
     assert_eq!(even.median_rtt_us, 2_500);
+}
+
+#[test]
+fn udp_probe_honors_a_cancelled_request() {
+    let selection = strimserver_obs::interface::EgressSelection {
+        interface: "lo0".to_owned(),
+        address: "127.0.0.1".parse().expect("ip"),
+    };
+    let target = "127.0.0.1:9".parse().expect("target");
+    let config = strimserver_obs::config::ProbeConfig {
+        port: 9,
+        count: 1,
+        timeout_ms: 1000,
+    };
+    let cancel = AtomicBool::new(true);
+    let error = run_udp_probe_cancellable(&selection, target, &config, 1, &cancel)
+        .expect_err("cancelled probe");
+    assert_eq!(error, "UDP probe cancelled");
 }

@@ -1,5 +1,7 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use strimserver_obs::config::{ColorRange, PixelFormat, StreamerConfig};
 use strimserver_obs::credentials::{CredentialError, CredentialResponse, SrtDescriptor};
@@ -319,4 +321,73 @@ fn engine_start_with_retry_surfaces_errors_and_drops_frames_until_credentials_su
     std::thread::sleep(Duration::from_millis(20));
     engine.stop();
     assert!(engine.dropped_frames() >= 1);
+}
+
+#[test]
+fn engine_stop_returns_promptly_while_credentials_are_blocked() {
+    struct BlockingProvider {
+        started: Arc<AtomicBool>,
+        release: Arc<AtomicBool>,
+    }
+    impl CredentialProvider for BlockingProvider {
+        fn fetch(&mut self) -> Result<CredentialResponse, CredentialError> {
+            self.started.store(true, Ordering::SeqCst);
+            while !self.release.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(descriptor())
+        }
+    }
+    static STARTED: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+    static RELEASE: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+    fn started_flag() -> Arc<AtomicBool> {
+        Arc::clone(STARTED.get_or_init(|| Arc::new(AtomicBool::new(false))))
+    }
+    fn release_flag() -> Arc<AtomicBool> {
+        Arc::clone(RELEASE.get_or_init(|| Arc::new(AtomicBool::new(false))))
+    }
+    struct BlockingPlatform;
+    impl RuntimePlatform for BlockingPlatform {
+        type Video = TestVideoEncoder;
+        type Audio = TestAudioEncoder;
+        type Publisher = TestPublisher;
+        type Credentials = BlockingProvider;
+
+        fn create_pipeline(
+            config: StreamerConfig,
+            session_id: u64,
+        ) -> Result<RuntimePipeline<Self::Video, Self::Audio, Self::Publisher, Self::Credentials>, String>
+        {
+            let started = started_flag();
+            let release = release_flag();
+            RuntimePipeline::new(
+                config,
+                session_id,
+                TestVideoEncoder::new(Duration::ZERO),
+                TestAudioEncoder,
+                TestPublisher {
+                    connect_error: None,
+                    sent: 0,
+                },
+                BlockingProvider { started, release },
+            )
+            .map_err(|error| error.to_string())
+        }
+    }
+    let started_flag = started_flag();
+    let release_flag = release_flag();
+    started_flag.store(false, Ordering::SeqCst);
+    release_flag.store(false, Ordering::SeqCst);
+    let engine = StrimserverEngine::<BlockingPlatform>::create_with_config(config()).expect("engine");
+    engine.start_with_retry().expect("start");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !started_flag.load(Ordering::SeqCst) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(started_flag.load(Ordering::SeqCst));
+    let started = Instant::now();
+    engine.stop();
+    assert!(started.elapsed() < Duration::from_millis(750));
+    release_flag.store(true, Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(30));
 }

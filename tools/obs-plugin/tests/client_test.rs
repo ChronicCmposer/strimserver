@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::net::{IpAddr, TcpListener, UdpSocket};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::thread;
@@ -212,6 +213,7 @@ impl strimserver_obs::client::CredentialTransport for FakeTransport {
         &mut self,
         selection: &EgressSelection,
         body: &[u8],
+        _cancel: &AtomicBool,
     ) -> Result<HttpResponse, String> {
         self.selections.lock().expect("selections").push(selection.clone());
         self.requests
@@ -247,6 +249,7 @@ impl ProbeRunner for FakeProbeRunner {
         _target: std::net::SocketAddr,
         config: &ProbeConfig,
         _nonce: u64,
+        _cancel: &AtomicBool,
     ) -> Result<strimserver_obs::probe::ProbeSummary, String> {
         self.selections.lock().expect("selections").push(selection.clone());
         if let Some(error) = &self.error {
@@ -558,7 +561,7 @@ fn mtls_transport_rejects_plaintext_server_and_reports_tls_failure() {
         address: ip("127.0.0.1"),
     };
     let error = transport
-        .post_ingest(&selection, b"{}")
+        .post_ingest(&selection, b"{}", &AtomicBool::new(false))
         .expect_err("handshake failure");
     assert!(error.contains("TLS"), "{error}");
     let _ = server.join();
@@ -700,7 +703,7 @@ fn mtls_transport_fetches_over_verified_client_certificate() {
         address: ip("::1"),
     };
     let response = transport
-        .post_ingest(&selection, br#"{"schema_version":1}"#)
+        .post_ingest(&selection, br#"{"schema_version":1}"#, &AtomicBool::new(false))
         .expect("response");
     let parsed = parse_credential_response(&response).expect("descriptor");
     assert_eq!(parsed.srt.port, 9000);
@@ -730,7 +733,7 @@ fn mtls_transport_rejects_client_certificate_from_untrusted_ca() {
         address: ip("::1"),
     };
     let error = transport
-        .post_ingest(&selection, b"{}")
+        .post_ingest(&selection, b"{}", &AtomicBool::new(false))
         .expect_err("untrusted client certificate");
     assert!(
         error.contains("TLS handshake failed") || error.contains("TLS connection closed") || error.contains("TLS read failed"),

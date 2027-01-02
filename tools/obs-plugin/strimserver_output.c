@@ -106,11 +106,15 @@ static void check_engine_error(struct strimserver_output *context)
 		return;
 	pthread_mutex_lock(&context->error_mutex);
 	error[0] = '\0';
-	if (strimserver_engine_error(context->engine, error, sizeof(error)) &&
-	    strcmp(context->last_reported_error, error) != 0) {
-		snprintf(context->last_reported_error, sizeof(context->last_reported_error), "%s", error);
-		obs_output_set_last_error(context->output, error);
-		blog(LOG_WARNING, "strimserver: %s", error);
+	if (strimserver_engine_error(context->engine, error, sizeof(error))) {
+		if (strcmp(context->last_reported_error, error) != 0) {
+			snprintf(context->last_reported_error, sizeof(context->last_reported_error), "%s", error);
+			obs_output_set_last_error(context->output, error);
+			blog(LOG_WARNING, "strimserver: %s", error);
+		}
+	} else if (context->last_reported_error[0] != '\0') {
+		context->last_reported_error[0] = '\0';
+		blog(LOG_INFO, "strimserver: runtime recovered");
 	}
 	pthread_mutex_unlock(&context->error_mutex);
 }

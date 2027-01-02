@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -166,6 +167,20 @@ pub fn run_udp_probe(
     config: &ProbeConfig,
     nonce: u64,
 ) -> Result<ProbeSummary, String> {
+    let cancel = AtomicBool::new(false);
+    run_udp_probe_cancellable(selection, target, config, nonce, &cancel)
+}
+
+pub fn run_udp_probe_cancellable(
+    selection: &EgressSelection,
+    target: SocketAddr,
+    config: &ProbeConfig,
+    nonce: u64,
+    cancel: &AtomicBool,
+) -> Result<ProbeSummary, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("UDP probe cancelled".to_owned());
+    }
     let socket = bind_udp_socket(selection)
         .map_err(|error| format!("bind UDP probe socket on {}: {error}", selection.address))?;
     socket
@@ -175,6 +190,9 @@ pub fn run_udp_probe(
     let mut tracker = ProbeTracker::new(nonce, config.count, timeout);
     let started = Instant::now();
     for _ in 0..config.count {
+        if cancel.load(Ordering::Acquire) {
+            return Err("UDP probe cancelled".to_owned());
+        }
         let now = started.elapsed();
         let Some((_, datagram)) = tracker.start_probe(now) else {
             break;
@@ -186,13 +204,17 @@ pub fn run_udp_probe(
     let deadline = started.elapsed() + timeout;
     let mut buffer = [0u8; PROBE_DATAGRAM_BYTES];
     while !tracker.is_complete() {
+        if cancel.load(Ordering::Acquire) {
+            return Err("UDP probe cancelled".to_owned());
+        }
         let now = started.elapsed();
         if now >= deadline {
             tracker.expire(now);
             break;
         }
         let remaining = deadline.saturating_sub(now).max(Duration::from_millis(1));
-        let _ = socket.set_read_timeout(Some(remaining));
+        let slice = remaining.min(Duration::from_millis(25));
+        let _ = socket.set_read_timeout(Some(slice));
         match socket.recv(&mut buffer) {
             Ok(received) => {
                 let now = started.elapsed();

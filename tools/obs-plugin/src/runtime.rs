@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crate::config::{ColorRange, PixelFormat, StreamerConfig, VideoCodec};
@@ -133,6 +135,7 @@ pub trait Publisher {
 
 pub trait CredentialProvider {
     fn fetch(&mut self) -> Result<CredentialResponse, CredentialError>;
+    fn set_cancel_token(&mut self, _cancel: Arc<AtomicBool>) {}
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,6 +234,10 @@ where
 
     pub fn config(&self) -> &StreamerConfig {
         &self.config
+    }
+
+    pub fn set_cancel_token(&mut self, cancel: Arc<AtomicBool>) {
+        self.credentials.set_cancel_token(cancel);
     }
 
     pub fn publisher(&self) -> &P {

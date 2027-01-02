@@ -20,6 +20,7 @@ use crate::runtime::{
 
 const ENGINE_COMMAND_CAPACITY: usize = VIDEO_QUEUE_CAPACITY + AUDIO_QUEUE_CAPACITY;
 const WORKER_IDLE_TIMEOUT_MS: u64 = 5;
+const WORKER_STOP_TIMEOUT_MS: u64 = 200;
 
 pub trait RuntimePlatform: 'static {
     type Video: VideoEncoder + Send + 'static;
@@ -45,7 +46,7 @@ enum EngineCommand {
 struct EngineShared {
     error: Mutex<Option<String>>,
     running: AtomicBool,
-    shutting_down: AtomicBool,
+    shutting_down: Arc<AtomicBool>,
     runtime_video_dropped: AtomicU64,
     runtime_audio_dropped: AtomicU64,
     channel_dropped: AtomicU64,
@@ -97,8 +98,9 @@ impl<F: RuntimePlatform> StrimserverEngine<F> {
             channels: config.audio.channels,
         };
         let session_id = unix_ns();
-        let pipeline = F::create_pipeline(config, session_id)?;
         let shared = Arc::new(EngineShared::default());
+        let mut pipeline = F::create_pipeline(config, session_id)?;
+        pipeline.set_cancel_token(Arc::clone(&shared.shutting_down));
         let pipeline = Arc::new(Mutex::new(Some(pipeline)));
         Ok(Self {
             pipeline,
@@ -125,7 +127,12 @@ impl<F: RuntimePlatform> StrimserverEngine<F> {
         }
         if let Ok(mut guard) = self.worker.lock() {
             if let Some(handle) = guard.take() {
-                let _ = handle.join();
+                if handle.is_finished() {
+                    let _ = handle.join();
+                } else {
+                    *guard = Some(handle);
+                    return Err("previous runtime shutdown is still in progress".to_owned());
+                }
             }
         }
         let pipeline = {
@@ -183,8 +190,10 @@ impl<F: RuntimePlatform> StrimserverEngine<F> {
     }
 
     pub fn stop(&self) {
+        if self.shared.shutting_down.swap(true, Ordering::SeqCst) {
+            return;
+        }
         self.shared.running.store(false, Ordering::SeqCst);
-        self.shared.shutting_down.store(true, Ordering::SeqCst);
         if let Ok(tx_guard) = self.tx.lock() {
             if let Some(tx) = tx_guard.as_ref() {
                 let _ = tx.try_send(EngineCommand::Shutdown);
@@ -192,7 +201,15 @@ impl<F: RuntimePlatform> StrimserverEngine<F> {
         }
         if let Ok(mut guard) = self.worker.lock() {
             if let Some(handle) = guard.take() {
-                let _ = handle.join();
+                let deadline = Instant::now() + Duration::from_millis(WORKER_STOP_TIMEOUT_MS);
+                while !handle.is_finished() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                if handle.is_finished() {
+                    let _ = handle.join();
+                } else {
+                    *guard = Some(handle);
+                }
             }
         }
         if let Ok(mut guard) = self.tx.lock() {
@@ -276,7 +293,11 @@ fn run_worker<F: RuntimePlatform>(
         if Instant::now() < *next_attempt {
             return true;
         }
-        match pipeline.bootstrap_attempt(reconnect) {
+        let outcome = pipeline.bootstrap_attempt(reconnect);
+        if shared.shutting_down.load(Ordering::SeqCst) {
+            return false;
+        }
+        match outcome {
             BootstrapOutcome::Connected { .. } => {
                 if let Ok(mut error) = shared.error.lock() {
                     *error = None;

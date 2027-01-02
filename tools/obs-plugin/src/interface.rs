@@ -2,7 +2,8 @@ use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InterfaceKind {
@@ -121,7 +122,11 @@ pub fn connect_tcp_socket(
     selection: &EgressSelection,
     target: SocketAddr,
     timeout: Duration,
+    cancel: &AtomicBool,
 ) -> io::Result<TcpStream> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "connection cancelled"));
+    }
     if selection.address.is_ipv4() != target.is_ipv4() {
         return Err(io::Error::new(
             io::ErrorKind::AddrNotAvailable,
@@ -174,13 +179,31 @@ pub fn connect_tcp_socket(
             events: libc::POLLOUT,
             revents: 0,
         };
-        let timeout_ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX).max(1);
-        let rc = unsafe { libc::poll(&mut poll_fd, 1, timeout_ms) };
-        if rc <= 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "timed out connecting controller",
-            ));
+        let deadline = Instant::now() + timeout;
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "connection cancelled"));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "timed out connecting controller",
+                ));
+            }
+            let slice = remaining.min(Duration::from_millis(25));
+            let timeout_ms = i32::try_from(slice.as_millis()).unwrap_or(i32::MAX).max(1);
+            let rc = unsafe { libc::poll(&mut poll_fd, 1, timeout_ms) };
+            if rc < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            if rc > 0 {
+                break;
+            }
         }
         let mut code: libc::c_int = 0;
         let mut length = std::mem::size_of::<libc::c_int>() as libc::socklen_t;

@@ -1,6 +1,7 @@
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use strimserver_openssl::{Certificate, Key, TlsClientContext, TlsSession, TlsStatus};
@@ -11,7 +12,7 @@ use crate::credentials::{
     CredentialError, CredentialRequest, CredentialResponse, endpoint_authority, redact_secrets,
 };
 use crate::interface::{EgressRefresh, EgressSelection, EgressSource, EgressTracker};
-use crate::probe::{ProbeSummary, run_udp_probe};
+use crate::probe::{ProbeSummary, run_udp_probe_cancellable};
 
 pub const PKI_DIR_ENV: &str = "STRIMSERVER_PKI_DIR";
 pub const CLIENT_CERT_FILE: &str = "client.crt";
@@ -139,6 +140,7 @@ pub trait CredentialTransport {
         &mut self,
         selection: &EgressSelection,
         body: &[u8],
+        cancel: &AtomicBool,
     ) -> Result<HttpResponse, String>;
 }
 
@@ -169,13 +171,21 @@ impl MtlsTransport {
         &self,
         selection: &EgressSelection,
         body: &[u8],
+        cancel: &AtomicBool,
     ) -> Result<HttpResponse, String> {
+        if cancel.load(Ordering::Acquire) {
+            return Err("credential request cancelled".to_owned());
+        }
         let target = crate::interface::resolve_target_address(&self.host, self.port, selection.address)
             .map_err(|error| format!("resolve controller {}: {error}", self.host))?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("credential request cancelled".to_owned());
+        }
         let socket = crate::interface::connect_tcp_socket(
             selection,
             target,
             std::time::Duration::from_millis(self.timeout_ms),
+            cancel,
         )
             .map_err(|error| format!("connect controller {}: {error}", target))?;
         let timeout = u32::try_from(self.timeout_ms)
@@ -184,7 +194,13 @@ impl MtlsTransport {
             .context
             .session(std::os::fd::AsRawFd::as_raw_fd(&socket), timeout)
             .map_err(|error| format!("create TLS session: {error}"))?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("credential request cancelled".to_owned());
+        }
         handshake(&mut session)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("credential request cancelled".to_owned());
+        }
         let request = build_request(&self.host, self.port, body);
         write_all(&mut session, request.as_bytes())?;
         write_all(&mut session, body)?;
@@ -199,8 +215,9 @@ impl CredentialTransport for MtlsTransport {
         &mut self,
         selection: &EgressSelection,
         body: &[u8],
+        cancel: &AtomicBool,
     ) -> Result<HttpResponse, String> {
-        self.exchange(selection, body)
+        self.exchange(selection, body, cancel)
     }
 }
 
@@ -387,6 +404,7 @@ pub trait ProbeRunner: Send {
         target: SocketAddr,
         config: &ProbeConfig,
         nonce: u64,
+        cancel: &AtomicBool,
     ) -> Result<ProbeSummary, String>;
 }
 
@@ -405,8 +423,9 @@ impl ProbeRunner for UdpProbeRunner {
         target: SocketAddr,
         config: &ProbeConfig,
         nonce: u64,
+        cancel: &AtomicBool,
     ) -> Result<ProbeSummary, String> {
-        run_udp_probe(selection, target, config, nonce)
+        run_udp_probe_cancellable(selection, target, config, nonce, cancel)
     }
 }
 
@@ -421,6 +440,7 @@ pub struct ProbeCredentialProvider<S: EgressSource, T: CredentialTransport, R: P
     host: String,
     probe_port: u16,
     nonce_counter: u64,
+    cancel: Arc<AtomicBool>,
 }
 
 impl<S: EgressSource, T: CredentialTransport>
@@ -478,6 +498,7 @@ impl<S: EgressSource, T: CredentialTransport, R: ProbeRunner>
             host,
             probe_port,
             nonce_counter: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -508,20 +529,30 @@ impl<S: EgressSource, T: CredentialTransport, R: ProbeRunner>
 impl<S: EgressSource, T: CredentialTransport, R: ProbeRunner> crate::runtime::CredentialProvider
     for ProbeCredentialProvider<S, T, R>
 {
+    fn set_cancel_token(&mut self, cancel: Arc<AtomicBool>) {
+        self.cancel = cancel;
+    }
+
     fn fetch(&mut self) -> Result<CredentialResponse, CredentialError> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(CredentialError::Unavailable("credential fetch cancelled".to_owned()));
+        }
         let refresh = self.refresh_selection()?;
         let selection = refresh.selection;
         let target = resolve_probe_target(&self.host, self.probe_port, selection.address)?;
         self.nonce_counter = self.nonce_counter.wrapping_add(1);
         let summary = self
             .runner
-            .probe(&selection, target, &self.probe, self.nonce_counter)
+            .probe(&selection, target, &self.probe, self.nonce_counter, self.cancel.as_ref())
             .map_err(CredentialError::Unavailable)?;
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(CredentialError::Unavailable("credential fetch cancelled".to_owned()));
+        }
         let request = CredentialRequest::new(summary);
         let body = request
             .to_json()
             .map_err(|error| CredentialError::Json(redact_secrets(&error.to_string())))?;
-        let response = self.transport.post_ingest(&selection, body.as_bytes()).map_err(|error| {
+        let response = self.transport.post_ingest(&selection, body.as_bytes(), self.cancel.as_ref()).map_err(|error| {
             CredentialError::Unavailable(redact_secrets(&error))
         })?;
         parse_credential_response(&response)
