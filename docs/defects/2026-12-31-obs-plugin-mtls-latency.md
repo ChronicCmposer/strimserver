@@ -913,3 +913,14 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: The Phase 14 pure component trait returns one `EncodedVideo` per input and the runtime pipeline is built around one access unit per input; true B-frame reordering requires delaying output and mapping SEI/frame IDs to reordered output access units.
 - Fix or disposition: Accepted as a documented configuration limit for this phase. `video.bframes` remains configurable and wired to the VideoToolbox reordering property; the default live-OBS setting of 0 is verified by tests. Any nonzero B-frame configuration should be treated as unsupported until the trait/runtime scheduling contract changes.
 - Regression test: `runtime_test::video_and_audio_errors_fault_the_pipeline_and_close_the_publisher`, `runtime_test::b_frame_timestamps_are_muxed_in_decode_order_and_invalid_order_faults`, and `config_test::defaults_mirror_live_obs_settings` passed in the 56-test host run.
+
+### D-15-07 — SRT version literal duplicated in BUILD.srt; derive it from version.h
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 15
+- Date: 2027-01-02
+- Evidence: PR #60 review noted that `third_party/libsrt/BUILD.srt` hardcoded `SRT_VERSION=\"1.5.7\"` in both macOS and Linux define lists, duplicating the version also recorded in `third_party/libsrt/pin.json` and `third_party/libsrt/version.h`.
+- Root cause: The compile define carried the version string independently instead of consuming the overlaid configure-generated header already supplied by the package.
+- Fix or disposition: Closed. Removed the `SRT_VERSION` compile defines from `BUILD.srt`; `third_party/libsrt/version.h` now defines `SRT_VERSION` from `SRT_VERSION_STRING`, so `socketconfig.cpp` receives the same version while the build file carries no version number.
+- Regression test: `bazel build @libsrt//:srt //third_party/libsrt:libsrt --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build @libsrt//:srt --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` also passed.
