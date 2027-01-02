@@ -1,15 +1,17 @@
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr};
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::client::{MtlsTransport, ProbeCredentialProvider, create_system_provider};
 use crate::config::{AudioConfig, ColorRange, PixelFormat, SrtConfig, StreamerConfig, VideoConfig};
-use crate::credentials::{CredentialError, CredentialResponse, SrtDescriptor};
+use crate::credentials::SrtDescriptor;
 use crate::engine::RuntimePlatform;
+use crate::interface::{EgressSelection, SystemEgressSource, resolve_target_address};
 use crate::runtime::{
-    AudioEncoder, AudioFrame, CredentialProvider, EncodedAudio, EncodedVideo, Publisher,
-    RuntimePipeline, VideoEncoder, VideoFrame,
+    AudioEncoder, AudioFrame, EncodedAudio, EncodedVideo, Publisher, RuntimePipeline,
+    VideoEncoder, VideoFrame,
 };
 
 type OSStatus = i32;
@@ -291,6 +293,7 @@ unsafe extern "C" {
         option_value: *const c_void,
         option_len: c_int,
     ) -> c_int;
+    fn srt_bind(socket: SRTSOCKET, address: *const c_void, name_length: c_int) -> c_int;
     fn srt_connect(socket: SRTSOCKET, address: *const c_void, name_length: c_int) -> c_int;
     fn srt_sendmsg(
         socket: SRTSOCKET,
@@ -1186,6 +1189,7 @@ fn adts_header(payload_length: usize, sample_rate: u32, channels: u16) -> Result
 pub struct SrtPublisher {
     host: String,
     config: SrtConfig,
+    selection: Arc<Mutex<Option<EgressSelection>>>,
     socket: Option<SRTSOCKET>,
     packet_size: usize,
     descriptor: Option<SrtDescriptor>,
@@ -1194,10 +1198,15 @@ pub struct SrtPublisher {
 unsafe impl Send for SrtPublisher {}
 
 impl SrtPublisher {
-    pub fn new(host: String, config: SrtConfig) -> Self {
+    pub fn new(
+        host: String,
+        config: SrtConfig,
+        selection: Arc<Mutex<Option<EgressSelection>>>,
+    ) -> Self {
         Self {
             host,
             config,
+            selection,
             socket: None,
             packet_size: 1316,
             descriptor: None,
@@ -1293,13 +1302,52 @@ impl SrtPublisher {
         Ok(())
     }
 
-    fn resolve_address(&self, port: u16) -> Result<SocketAddr, String> {
-        let mut addrs = (self.host.as_str(), port)
-            .to_socket_addrs()
-            .map_err(|error| format!("failed to resolve SRT host {}: {error}", self.host))?;
-        addrs
-            .next()
-            .ok_or_else(|| format!("SRT host {} resolved to no address", self.host))
+    fn resolve_address(&self, port: u16, local: IpAddr) -> Result<SocketAddr, String> {
+        resolve_target_address(&self.host, port, local)
+            .map_err(|error| format!("failed to resolve SRT host {}: {error}", self.host))
+    }
+
+    fn bind_local(socket: SRTSOCKET, local: IpAddr) -> Result<(), String> {
+        let status = match local {
+            IpAddr::V4(ip) => {
+                let sockaddr = SockaddrIn {
+                    sin_len: 16,
+                    sin_family: 2,
+                    sin_port: 0u16.to_be_bytes(),
+                    sin_addr: ip.octets(),
+                    sin_zero: [0; 8],
+                };
+                unsafe {
+                    srt_bind(
+                        socket,
+                        &sockaddr as *const SockaddrIn as *const c_void,
+                        std::mem::size_of::<SockaddrIn>() as c_int,
+                    )
+                }
+            }
+            IpAddr::V6(ip) => {
+                let sockaddr = SockaddrIn6 {
+                    sin6_len: 28,
+                    sin6_family: 30,
+                    sin6_port: 0u16.to_be_bytes(),
+                    sin6_flowinfo: 0,
+                    sin6_addr: ip.octets(),
+                    sin6_scope_id: 0,
+                };
+                unsafe {
+                    srt_bind(
+                        socket,
+                        &sockaddr as *const SockaddrIn6 as *const c_void,
+                        std::mem::size_of::<SockaddrIn6>() as c_int,
+                    )
+                }
+            }
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(srt_last_error("srt_bind"))
+        }
     }
 }
 
@@ -1316,7 +1364,19 @@ impl Publisher for SrtPublisher {
             self.close();
             return Err(message);
         }
-        let address = match self.resolve_address(descriptor.port) {
+        let selection = match self.selection.lock() {
+            Ok(guard) => guard.clone(),
+            Err(_) => None,
+        };
+        let Some(selection) = selection else {
+            self.close();
+            return Err("egress interface selection is unavailable".to_owned());
+        };
+        if let Err(message) = Self::bind_local(socket, selection.address) {
+            self.close();
+            return Err(message);
+        }
+        let address = match self.resolve_address(descriptor.port, selection.address) {
             Ok(address) => address,
             Err(message) => {
                 self.close();
@@ -1427,39 +1487,35 @@ fn srt_last_error(context: &str) -> String {
     format!("{context}: {detail}")
 }
 
-pub struct StubCredentialProvider;
-
-impl CredentialProvider for StubCredentialProvider {
-    fn fetch(&mut self) -> Result<CredentialResponse, CredentialError> {
-        Err(CredentialError::Unavailable(
-            "phase 16 credential provider is not installed".to_owned(),
-        ))
-    }
-}
-
 pub struct ApplePlatform;
 
 impl RuntimePlatform for ApplePlatform {
     type Video = VtVideoEncoder;
     type Audio = AudioToolboxEncoder;
     type Publisher = SrtPublisher;
-    type Credentials = StubCredentialProvider;
+    type Credentials = ProbeCredentialProvider<SystemEgressSource, MtlsTransport>;
 
     fn create_pipeline(
         config: StreamerConfig,
         session_id: u64,
     ) -> Result<RuntimePipeline<Self::Video, Self::Audio, Self::Publisher, Self::Credentials>, String>
     {
+        let credentials = create_system_provider(&config)?;
+        let selection = credentials.selection_handle();
         let video_encoder = VtVideoEncoder::new(&config.video)?;
         let audio_encoder = AudioToolboxEncoder::new(&config.audio)?;
-        let publisher = SrtPublisher::new(config.server.host.clone(), config.srt.clone());
+        let publisher = SrtPublisher::new(
+            config.server.host.clone(),
+            config.srt.clone(),
+            selection,
+        );
         RuntimePipeline::new(
             config,
             session_id,
             video_encoder,
             audio_encoder,
             publisher,
-            StubCredentialProvider,
+            credentials,
         )
         .map_err(|error| error.to_string())
     }

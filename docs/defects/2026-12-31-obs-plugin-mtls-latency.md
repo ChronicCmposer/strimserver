@@ -946,3 +946,49 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: libsrt was still wired as a plain `MODULE.bazel` `http_archive` with a `files` overlay for a committed configure-generated `version.h`, unlike the OpenSSL/libobs/PureDarwin pin-driven module-extension convention.
 - Fix or disposition: Closed. Added `third_party/libsrt/libsrt-module-extension.bzl` with the `libsrt` module extension and `archive` tag carrying `name` and `pin`. The private repository rule validates the required `pin.json` fields (`name`, `version`, `upstream`, `sha256`, `strip_prefix`), parses the version as `major.minor.patch`, downloads and extracts the archive, renders `version.h` from the extracted upstream `srtcore/version.h.in` by substituting the parsed version components and version string, replaces the `#cmakedefine SRT_VERSION_BUILD` line so no `#cmakedefine` remains, and adds the `SRT_VERSION` define from `SRT_VERSION_STRING`. It writes the fetched root `BUILD.bazel` from `BUILD.srt`. Added `strip_prefix` to `pin.json`, replaced the `MODULE.bazel` `http_archive` block with `use_extension` / `libsrt.archive` / `use_repo` wiring and refreshed `MODULE.bazel.lock`, exported the extension file in `third_party/libsrt/BUILD.bazel`, deleted the committed `third_party/libsrt/version.h`, removed the stale `MODULE.bazel` ignore entry and expected-pin rows, added `TestLibsrtModuleExtension` in `tools/deps-pins`, and scrubbed the remaining version literal from the smoke-test comment, probe comment, README table, and this log. `third_party/libsrt/pin.json` is now the only place the SRT version literal lives. Supersedes D-15-07.
 - Regression test: `bazel build @libsrt//:srt //third_party/libsrt:libsrt --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build @libsrt//:srt --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build //tools/obs-plugin:strimserver_output_plugin --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; focused `//tools/deps-pins:all` and check-deps tests passed; `git diff --check` clean.
+
+## Phase 16
+
+### D-16-01 — mTLS credential request initially omitted the HTTP body
+
+- Severity: Major
+- Category: Correctness
+- Phase: 16
+- Date: 2027-01-01
+- Evidence: The first `MtlsTransport::exchange` implementation wrote only the request headers produced by `build_request` and never wrote the JSON body. The new real-mTLS integration test `client_test::mtls_transport_fetches_over_verified_client_certificate` failed with `TLS read timed out` because the test server waited for `Content-Length` bytes before replying.
+- Root cause: Header serialization and body transport were handled in separate helpers, and only the header helper was passed to the TLS write path.
+- Fix or disposition: Closed. `MtlsTransport::exchange` now writes the header block and then writes the body before reading the response. The integration test verifies the server receives `POST /ingest/credentials`, the `Host` header, the request body, and the response descriptor is parsed.
+- Regression test: `client_test::mtls_transport_fetches_over_verified_client_certificate` and the full 77-test host run passed; `bazel test //tools/obs-plugin:obs_components_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true`.
+
+### D-16-02 — macOS interface enumeration and socket source-address binding are compile-verified only on the Linux host
+
+- Severity: Minor
+- Category: Compatibility
+- Phase: 16
+- Date: 2027-01-01
+- Evidence: The Linux host can execute deterministic tests for `select_egress_interface`, `EgressTracker`, credential probe protocol, mTLS exchange, retry/backoff, credential refresh, IDR forcing, redaction, and startup failures (77 tests). It cannot execute `getifaddrs`/`SIOCGIFMEDIA` media classification, `srt_bind` with a selected IPv4/IPv6 source address, or the actual macOS socket stack; those paths compile into the arm64 Mach-O plugin and passed the bundle checks.
+- Root cause: macOS-only interface APIs, libsrt runtime, and OBS host callbacks are unavailable on the Linux build host.
+- Fix or disposition: Accepted as the documented host limitation; manual Mac smoke validation in Phase 22 must confirm wired Ethernet preference over Wi-Fi, explicit missing-interface startup failure, SRT/credential socket binding, address-change rebinding, and `obs_output_set_last_error`/log output. No host test claims to have executed those macOS runtime paths.
+- Regression test: 77 host tests, arm64 plugin build, and Mach-O/reproducibility checks passed; manual Mac smoke test remains pending.
+
+### D-16-03 — Raw `libc` socket bind/poll dependency added for egress-address binding
+
+- Severity: Minor
+- Category: Design/Dependency
+- Phase: 16
+- Date: 2027-01-01
+- Evidence: The plugin must bind the credential-fetch TCP socket and UDP probe socket to the selected interface address. The repository's Rust `std` surface does not expose source-address binding or connect polling with a timeout, and `TcpSocket` is unavailable on this toolchain. `tools/obs-plugin` now depends on `//third_party/libc:libc` and uses `socket`/`bind`/`connect`/`poll` in `interface::connect_tcp_socket`.
+- Root cause: Required socket-level control is below the available standard-library API.
+- Fix or disposition: Accepted with justification. The dependency is already vendored, used only for the bind/connect/poll path, and keeps the selected egress address as the source for credential HTTP; the UDP probe and SRT publisher bind with the standard library/libsrt respectively. No new third-party source was introduced and no `SRTO_BINDTODEVICE` dependency was added on macOS (omitted by D-15-02).
+- Regression test: `client_test::mtls_transport_fetches_over_verified_client_certificate`, `client_test::mtls_transport_rejects_plaintext_server_and_reports_tls_failure`, and the 77-test host run passed; arm64 plugin rebuilt successfully.
+
+### D-16-04 — Client PKI directory override and strict response-header policy
+
+- Severity: Minor
+- Category: Security/Contract
+- Phase: 16
+- Date: 2027-01-01
+- Evidence: The settled design specifies fixed client filenames (`client.crt`, `client.key`, `ca.crt`) under the client PKI directory but does not name an override variable. The implementation resolves `STRIMSERVER_PKI_DIR`, then `$XDG_CONFIG_HOME/strimserver/pki`, then `$HOME/.config/strimserver/pki`, and rejects empty override/environment values. Credential responses are accepted only for HTTP 200 with `Content-Type: application/json` and `Cache-Control` containing `no-store`; other statuses map to unavailable retry errors.
+- Root cause: Phase 20 installer/packaging must place files in the same directory and the server response must send both headers, so the client enforces the contract early.
+- Fix or disposition: Accepted. `client_test::pki_resolution_prefers_override_then_xdg_then_home`, `credential_response_requires_no_store_and_parses_descriptor`, and status-mapping/redaction tests cover the policy. Phase 20 must use the same XDG path or set `STRIMSERVER_PKI_DIR`; server ingest responses must include `Cache-Control: no-store` and JSON content type. Passphrase values remain memory-only in `SrtDescriptor`, are excluded from logs/errors by redaction, and are not persisted to config.
+- Regression test: `client_test` PKI/redaction/status tests and `credentials_test` passed in the 77-test host run.

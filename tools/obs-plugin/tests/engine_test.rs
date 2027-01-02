@@ -267,3 +267,56 @@ fn engine_surfaces_credential_errors_and_reports_channel_drops() {
     assert!(engine.dropped_frames() > 0);
     engine.stop();
 }
+
+#[test]
+fn engine_start_with_retry_surfaces_errors_and_drops_frames_until_credentials_succeed() {
+    struct RecoveringPlatform;
+    struct RecoverProvider {
+        attempts: u32,
+    }
+    impl CredentialProvider for RecoverProvider {
+        fn fetch(&mut self) -> Result<CredentialResponse, CredentialError> {
+            self.attempts += 1;
+            Err(CredentialError::Unavailable("probe not answered".to_owned()))
+        }
+    }
+    impl RuntimePlatform for RecoveringPlatform {
+        type Video = TestVideoEncoder;
+        type Audio = TestAudioEncoder;
+        type Publisher = TestPublisher;
+        type Credentials = RecoverProvider;
+
+        fn create_pipeline(
+            config: StreamerConfig,
+            session_id: u64,
+        ) -> Result<RuntimePipeline<Self::Video, Self::Audio, Self::Publisher, Self::Credentials>, String>
+        {
+            RuntimePipeline::new(
+                config,
+                session_id,
+                TestVideoEncoder::new(Duration::ZERO),
+                TestAudioEncoder,
+                TestPublisher {
+                    connect_error: None,
+                    sent: 0,
+                },
+                RecoverProvider { attempts: 0 },
+            )
+            .map_err(|error| error.to_string())
+        }
+    }
+    let engine = StrimserverEngine::<RecoveringPlatform>::create_with_config(config()).expect("engine");
+    engine.start_with_retry().expect("bootstrap runtime starts");
+    let _ = engine.push_video(video_frame(0));
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while engine.last_error().is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        engine.last_error().is_some_and(|message| message.contains("probe not answered")),
+        "last error must surface credential bootstrap failure"
+    );
+    std::thread::sleep(Duration::from_millis(20));
+    engine.stop();
+    assert!(engine.dropped_frames() >= 1);
+}

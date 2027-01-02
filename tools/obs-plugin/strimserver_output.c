@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 OBS_DECLARE_MODULE()
@@ -28,7 +29,7 @@ extern bool strimserver_engine_error(struct strimserver_engine *engine, char *er
 struct strimserver_output {
 	obs_output_t *output;
 	struct strimserver_engine *engine;
-	bool error_reported;
+	char last_logged_error[512];
 };
 
 static obs_output_t *active_output;
@@ -99,12 +100,15 @@ static void check_engine_error(struct strimserver_output *context)
 {
 	char error[512];
 
-	if (!context || !context->output || !context->engine || context->error_reported)
+	if (!context || !context->output || !context->engine)
 		return;
 	error[0] = '\0';
-	if (strimserver_engine_error(context->engine, error, sizeof(error))) {
-		obs_output_set_last_error(context->output, error);
-		context->error_reported = true;
+	if (!strimserver_engine_error(context->engine, error, sizeof(error)))
+		return;
+	obs_output_set_last_error(context->output, error);
+	if (strcmp(context->last_logged_error, error) != 0) {
+		snprintf(context->last_logged_error, sizeof(context->last_logged_error), "%s", error);
+		blog(LOG_WARNING, "strimserver: %s", error);
 	}
 }
 
@@ -129,7 +133,9 @@ static void *strimserver_output_create(obs_data_t *settings, obs_output_t *outpu
 		error[0] = '\0';
 		context->engine = strimserver_engine_create(error, sizeof(error));
 		if (!context->engine) {
-			obs_output_set_last_error(output, error[0] ? error : "failed to create runtime engine");
+			const char *message = error[0] ? error : "failed to create runtime engine";
+			obs_output_set_last_error(output, message);
+			blog(LOG_ERROR, "strimserver: %s", message);
 			return context;
 		}
 	}
@@ -187,15 +193,18 @@ static bool strimserver_output_start(void *data)
 
 	if (!context || !context->engine)
 		return false;
-	context->error_reported = false;
+	context->last_logged_error[0] = '\0';
 	error[0] = '\0';
 	if (!strimserver_engine_start(context->engine, error, sizeof(error))) {
-		obs_output_set_last_error(context->output, error[0] ? error : "failed to start runtime engine");
+		const char *message = error[0] ? error : "failed to start runtime engine";
+		obs_output_set_last_error(context->output, message);
+		blog(LOG_ERROR, "strimserver: %s", message);
 		return false;
 	}
 	if (!obs_output_begin_data_capture(context->output, 0)) {
 		strimserver_engine_stop(context->engine);
 		obs_output_set_last_error(context->output, "failed to begin OBS data capture");
+		blog(LOG_ERROR, "strimserver: failed to begin OBS data capture");
 		return false;
 	}
 	return true;

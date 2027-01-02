@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::{ColorRange, PixelFormat, StreamerConfig, VideoConfig, VideoCodec};
+use crate::reconnect::ReconnectState;
 use crate::runtime::{
-    AUDIO_QUEUE_CAPACITY, AudioEncoder, AudioFrame, Publisher, PushOutcome, RuntimeError,
-    CredentialProvider, RuntimePipeline, RuntimeState, VIDEO_QUEUE_CAPACITY, VideoEncoder,
-    VideoFrame,
+    AUDIO_QUEUE_CAPACITY, AudioEncoder, AudioFrame, BootstrapOutcome, Publisher, PushOutcome,
+    RuntimeError, CredentialProvider, RuntimePipeline, RuntimeState, VIDEO_QUEUE_CAPACITY,
+    VideoEncoder, VideoFrame,
 };
 
 const ENGINE_COMMAND_CAPACITY: usize = VIDEO_QUEUE_CAPACITY + AUDIO_QUEUE_CAPACITY;
@@ -111,6 +112,14 @@ impl<F: RuntimePlatform> StrimserverEngine<F> {
     }
 
     pub fn start(&self) -> Result<(), String> {
+        self.start_internal(false)
+    }
+
+    pub fn start_with_retry(&self) -> Result<(), String> {
+        self.start_internal(true)
+    }
+
+    fn start_internal(&self, allow_bootstrap: bool) -> Result<(), String> {
         if self.shared.running.load(Ordering::SeqCst) {
             return Err(RuntimeError::AlreadyRunning.to_string());
         }
@@ -124,13 +133,15 @@ impl<F: RuntimePlatform> StrimserverEngine<F> {
             guard.take().ok_or_else(|| "engine pipeline is unavailable".to_owned())?
         };
         let mut pipeline = pipeline;
-        if let Err(error) = pipeline.start() {
-            let message = error.to_string();
-            set_shared_error(&self.shared, message.clone());
-            if let Ok(mut guard) = self.pipeline.lock() {
-                *guard = Some(pipeline);
+        if !allow_bootstrap {
+            if let Err(error) = pipeline.start() {
+                let message = error.to_string();
+                set_shared_error(&self.shared, message.clone());
+                if let Ok(mut guard) = self.pipeline.lock() {
+                    *guard = Some(pipeline);
+                }
+                return Err(message);
             }
-            return Err(message);
         }
         let (tx, rx) = sync_channel(ENGINE_COMMAND_CAPACITY);
         {
@@ -254,14 +265,63 @@ fn run_worker<F: RuntimePlatform>(
     shared: Arc<EngineShared>,
     pipeline_slot: Arc<Mutex<Option<RuntimePipeline<F::Video, F::Audio, F::Publisher, F::Credentials>>>>,
 ) {
+    let mut reconnect = ReconnectState::from_config(&pipeline.config().reconnect);
+    let mut next_attempt = Instant::now();
+    let bootstrap = |pipeline: &mut RuntimePipeline<F::Video, F::Audio, F::Publisher, F::Credentials>,
+                         reconnect: &mut ReconnectState,
+                         next_attempt: &mut Instant| -> bool {
+        if pipeline.state() == RuntimeState::Running {
+            return true;
+        }
+        if Instant::now() < *next_attempt {
+            return true;
+        }
+        match pipeline.bootstrap_attempt(reconnect) {
+            BootstrapOutcome::Connected { .. } => {
+                if let Ok(mut error) = shared.error.lock() {
+                    *error = None;
+                }
+                update_stats::<F>(&shared, pipeline);
+                true
+            }
+            BootstrapOutcome::Retry { delay, error } => {
+                set_shared_error(&shared, error.to_string());
+                *next_attempt = Instant::now() + delay;
+                true
+            }
+            BootstrapOutcome::Exhausted(error) => {
+                set_shared_error(&shared, error.to_string());
+                false
+            }
+        }
+    };
     loop {
         if shared.shutting_down.load(Ordering::SeqCst) {
             break;
         }
-        match rx.recv_timeout(Duration::from_millis(WORKER_IDLE_TIMEOUT_MS)) {
+        if !bootstrap(&mut pipeline, &mut reconnect, &mut next_attempt) {
+            break;
+        }
+        let wait = if pipeline.state() == RuntimeState::Running {
+            Duration::from_millis(WORKER_IDLE_TIMEOUT_MS)
+        } else {
+            let remaining = next_attempt.saturating_duration_since(Instant::now());
+            remaining
+                .min(Duration::from_millis(WORKER_IDLE_TIMEOUT_MS))
+                .max(Duration::from_millis(1))
+        };
+        match rx.recv_timeout(wait) {
             Ok(EngineCommand::Video(frame)) => {
                 let _ = pipeline.push_video(frame);
                 if let Err(error) = pump_pipeline::<F>(&mut pipeline, &shared) {
+                    if matches!(error, RuntimeError::Publisher(_)) {
+                        if let Some(delay) = pipeline.mark_disconnected(&mut reconnect) {
+                            set_shared_error(&shared, error.to_string());
+                            next_attempt = Instant::now() + delay;
+                            update_stats::<F>(&shared, &pipeline);
+                            continue;
+                        }
+                    }
                     set_shared_error(&shared, error.to_string());
                     break;
                 }
@@ -269,6 +329,14 @@ fn run_worker<F: RuntimePlatform>(
             Ok(EngineCommand::Audio(frame)) => {
                 let _ = pipeline.push_audio(frame);
                 if let Err(error) = pump_pipeline::<F>(&mut pipeline, &shared) {
+                    if matches!(error, RuntimeError::Publisher(_)) {
+                        if let Some(delay) = pipeline.mark_disconnected(&mut reconnect) {
+                            set_shared_error(&shared, error.to_string());
+                            next_attempt = Instant::now() + delay;
+                            update_stats::<F>(&shared, &pipeline);
+                            continue;
+                        }
+                    }
                     set_shared_error(&shared, error.to_string());
                     break;
                 }
@@ -284,11 +352,6 @@ fn run_worker<F: RuntimePlatform>(
             break;
         }
         update_stats::<F>(&shared, &pipeline);
-    }
-    if let Some(error) = pipeline.last_error() {
-        if pipeline.state() == RuntimeState::Faulted {
-            set_shared_error(&shared, error.to_owned());
-        }
     }
     pipeline.stop();
     update_stats::<F>(&shared, &pipeline);
@@ -438,7 +501,7 @@ pub extern "C" fn strimserver_engine_start(
         return false;
     }
     let engine = unsafe { &*engine };
-    match engine.start() {
+    match engine.start_with_retry() {
         Ok(()) => true,
         Err(message) => {
             write_error(error_buffer, error_length, &message);

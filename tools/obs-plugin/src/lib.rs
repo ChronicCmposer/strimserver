@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 pub mod apple;
 
+pub mod client;
 pub mod config;
 pub mod credentials;
 pub mod engine;
