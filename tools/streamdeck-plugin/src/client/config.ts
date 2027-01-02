@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const DEFAULT_SERVER_HOST = "strim.cmposer.cc";
 export const DEFAULT_CONTROLLER_PORT = 4000;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
 export const CONFIG_SCHEMA_VERSION = 1;
@@ -116,19 +115,22 @@ export function parseStreamerConfig(text: string): ServerSettings {
          `unsupported schema_version ${String(root.schema_version)} (expected ${CONFIG_SCHEMA_VERSION})`,
       );
    }
-   if (
-      root.server !== undefined &&
-      (typeof root.server !== "object" || root.server === null || Array.isArray(root.server))
-   ) {
+   if (root.server === undefined) {
+      throw new ConfigError("server.host is required in streamer.json");
+   }
+   if (typeof root.server !== "object" || root.server === null || Array.isArray(root.server)) {
       throw new ConfigError("invalid streamer.json: server must be an object");
    }
-   const server = (root.server ?? {}) as {
+   const server = root.server as {
       host?: unknown;
       controller_port?: unknown;
       request_timeout_ms?: unknown;
    };
+   if (server.host === undefined) {
+      throw new ConfigError("server.host is required in streamer.json");
+   }
    return {
-      host: server.host === undefined ? DEFAULT_SERVER_HOST : validateHost(server.host),
+      host: validateHost(server.host),
       controllerPort:
          server.controller_port === undefined
             ? DEFAULT_CONTROLLER_PORT
@@ -146,11 +148,7 @@ export function loadStreamerSettings(path: string): ServerSettings {
       text = readFileSync(path, "utf8");
    } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-         return {
-            host: DEFAULT_SERVER_HOST,
-            controllerPort: DEFAULT_CONTROLLER_PORT,
-            requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
-         };
+         throw new ConfigError(`streamer.json is missing: ${path}`);
       }
       throw new ConfigError(`cannot read streamer.json: ${path} (${(e as NodeJS.ErrnoException).code ?? "error"})`);
    }

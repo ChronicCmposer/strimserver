@@ -1341,7 +1341,7 @@ The plugin reads its non-secret controller settings from the
 shared `streamer.json` in the strimserver config directory
 (`$XDG_CONFIG_HOME/strimserver/streamer.json`, falling back
 to `~/.config/strimserver/streamer.json`): `server.host`
-(default `strim.cmposer.cc`) and `server.controller_port`
+(required) and `server.controller_port`
 (default `4000`, matching `CONTROLLER_HTTP_PORT`). Client
 credentials come from `client.crt`, `client.key`, and
 `ca.crt` in the sibling `pki/` directory, or in
@@ -1369,8 +1369,8 @@ with mutual TLS. Its settings live in
 `~/.config/strimserver/config.json`:
 
 - `opencodeApiToken` (required): bearer token for the inference API.
-- `strimserverBaseUrl` (optional): controller base URL, default
-  `https://strim.cmposer.cc:4000`. Plaintext `http` URLs are rejected.
+- `strimserverBaseUrl` (required): controller base URL. Plaintext `http`
+  URLs are rejected.
 - `strimserverAuthToken` (optional): bearer token sent to the
   controller alongside the client certificate.
 

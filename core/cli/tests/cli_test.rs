@@ -21,7 +21,7 @@ fn help_prints_usage() {
     assert_eq!(code, 0);
     let output = String::from_utf8(out).unwrap();
     assert!(output.contains("usage: strimserver-cli"));
-    assert!(output.contains("https://strim.cmposer.cc:4000"));
+    assert!(output.contains("strimserverBaseUrl"));
     assert!(output.contains("STRIMSERVER_PKI_DIR"));
     assert!(output.contains("client.crt"));
     assert!(output.contains("client.key"));

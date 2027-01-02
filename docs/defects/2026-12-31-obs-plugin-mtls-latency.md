@@ -1033,6 +1033,17 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Fix or disposition: Closed. Updated the extractor path and fixtures; kept S3 object keys unchanged so existing publish/install references remain valid. Publish script behavior unchanged.
 - Regression test: `bazel test //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test //tools/check-deps:expected_pins_values_test --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 3 out of 3 tests: 3 tests pass.`
 
+### D-17-06 — PR #62 review: committed production host default in Stream Deck config
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 17
+- Date: 2027-01-02
+- Evidence: PR #62 review comment on `tools/streamdeck-plugin/src/client/config.ts:4`: do not commit `DEFAULT_SERVER_HOST`; demand the server host from configuration with no default value. The branch committed a production controller hostname in `DEFAULT_SERVER_HOST`, fell back to it when `server.host` was omitted, returned default settings when `streamer.json` was missing, and used the production host in `config.test.ts`, `transport.test.ts`, and the `README.md` Stream Deck section.
+- Root cause: The Phase 17 plugin inherited a hardcoded controller hostname and default-settings fallback instead of requiring the shared `streamer.json` configuration, which risks shipping the production identifier and silently targeting an unintended controller when configuration is absent.
+- Fix or disposition: Closed. Removed `DEFAULT_SERVER_HOST` and all runtime fallback behavior: `parseStreamerConfig` now requires a `server` object with a non-empty `server.host`, and `loadStreamerSettings` raises `ConfigError` for a missing (`streamer.json is missing: ...`) or unreadable (`cannot read streamer.json: ...`) file instead of returning defaults. `server.controller_port` and `server.request_timeout_ms` retain their defaults. `README.md` now documents `server.host` as required; tests use `controller.example.test` and no longer commit a production hostname.
+- Regression test: `bazel test //tools/streamdeck-plugin:all --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors` -> `Executed 1 out of 1 test: 1 test passes.` (config 23 tests, including missing/empty host and missing/unreadable file cases); `bazel build //tools/streamdeck-plugin:build //tools/streamdeck-plugin:streamdeck_plugin_bundle //tools/streamdeck-plugin:streamdeck_plugin_tar_gz //tools/streamdeck-plugin:manifest --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `git diff --check` clean.
+
 ### Phase 17 verification record
 
 - `bazel test //tools/streamdeck-plugin:all --jobs=1 --nocache_test_results --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 1 out of 1 test: 1 test passes.` (all five client test files).
@@ -1088,6 +1099,17 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: The CLI's existing error model has one transport class carrying a `transport_kind`; a separate error class would be a new taxonomy beyond Phase 18.
 - Fix or disposition: Accepted as the Phase 18 classification: TLS failures are distinguishable by `transport_kind == Tls` (metadata and tool messages) and by the message prefix, are non-retryable, and the message never contains key material or the auth token (both are passed through `StrimserverClient::safe`). Missing or non-PEM PKI files fail earlier as `ErrorClass::InvalidRequest` naming the file.
 - Regression test: `core/cli/tests/curl_test.rs` (`https_request_without_client_certificate_is_tls_error`, `https_request_with_untrusted_certificate_is_tls_error`, `https_request_to_plaintext_listener_is_tls_error`, `missing_client_certificate_file_is_tls_error`), `core/cli/tests/strimserver_test.rs` (`client_handshake_with_untrusted_pki_is_tls_transport_error`, `client_from_config_reports_missing_pki`, `client_new_reports_missing_pki`), `core/cli/tests/pki_test.rs`.
+
+### D-18-05 — PR #63 review: committed production controller URL default in CLI config
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 18
+- Date: 2027-01-02
+- Evidence: PR #63 review on the Phase 18 commit: do not commit the controller URL default or its production identifier; require explicit configuration. The branch committed `DEFAULT_STRIMSERVER_BASE_URL = "https://strim.cmposer.cc:4000"`, applied it as the serde default for `strimserverBaseUrl`, offered it as the bootstrap prompt default and accepted blank input, documented the default in `README.md` and `--help`, and used the production URL in config tests. This supersedes the default-URL part of D-18-03.
+- Root cause: The Phase 18 mTLS work carried over a hardcoded production controller URL from earlier CLI behavior instead of requiring the controller URL from explicit configuration, risking shipping the production identifier and silently targeting an unintended controller when configuration is absent.
+- Fix or disposition: Closed. Removed `DEFAULT_STRIMSERVER_BASE_URL` and `default_strimserver_base_url`; `strimserverBaseUrl` is now a required JSON field with no serde default. The bootstrap prompt is `strimserverBaseUrl: ` (no bracketed default) and rejects blank input with `strimserverBaseUrl must not be empty` before writing the config file. `--help` explains that `strimserverBaseUrl` is required in `config.json`, and the `README.md` Standalone CLI section marks the key required with no default URL. Tests use `https://controller.example.test:4000` and assert missing-field and blank-bootstrap rejection.
+- Regression test: `core/cli/tests/config_test.rs` (`missing_token_and_missing_base_url_are_rejected`, `bootstrap_blank_base_url_is_rejected_without_writing_file`, `bootstrap_writes_atomic_0600_file_and_returns_config` prompt assertion, `defaults_and_trailing_slash_are_applied`), `core/cli/tests/cli_test.rs` (`help_prints_usage`); `bazel test //core/cli:cli_test //core/cli:config_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results` passed; `git diff --check` clean.
 
 ### Phase 18 verification record
 

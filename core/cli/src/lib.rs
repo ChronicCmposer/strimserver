@@ -31,8 +31,7 @@ pub fn run(args: &[String], out: &mut dyn std::io::Write, err: &mut dyn std::io:
             let _ = writeln!(out, "Strimserver command-line client.");
             let _ = writeln!(
                 out,
-                "Default controller URL: {}",
-                config::DEFAULT_STRIMSERVER_BASE_URL
+                "Controller URL: required strimserverBaseUrl in config.json"
             );
             let _ = writeln!(
                 out,
