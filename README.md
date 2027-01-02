@@ -1369,8 +1369,8 @@ with mutual TLS. Its settings live in
 `~/.config/strimserver/config.json`:
 
 - `opencodeApiToken` (required): bearer token for the inference API.
-- `strimserverBaseUrl` (optional): controller base URL, default
-  `https://strim.cmposer.cc:4000`. Plaintext `http` URLs are rejected.
+- `strimserverBaseUrl` (required): controller base URL. Plaintext `http`
+  URLs are rejected.
 - `strimserverAuthToken` (optional): bearer token sent to the
   controller alongside the client certificate.
 
