@@ -161,7 +161,6 @@ unsafe extern "C" {
     static kVTCompressionPropertyKey_MaxKeyFrameInterval: CFStringRef;
     static kVTCompressionPropertyKey_AllowFrameReordering: CFStringRef;
     static kVTCompressionPropertyKey_ProfileLevel: CFStringRef;
-    static kVTCompressionPropertyKey_ExpectedFrameRate: CFStringRef;
     static kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: CFStringRef;
     static kVTProfileLevel_HEVC_Main10_AutoLevel: CFStringRef;
     static kVTProfileLevel_HEVC_Main_AutoLevel: CFStringRef;
@@ -600,14 +599,6 @@ impl VtVideoEncoder {
             gop_size,
             K_CF_NUMBER_INT_TYPE,
         )?;
-        let expected_frame_rate = i32::try_from(config.fps)
-            .map_err(|_| format!("unsupported frame rate {}", config.fps))?;
-        encoder.set_number_property(
-            "ExpectedFrameRate",
-            unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
-            expected_frame_rate,
-            K_CF_NUMBER_SINT32_TYPE,
-        )?;
         encoder.set_bool_property(
             "AllowFrameReordering",
             unsafe { kVTCompressionPropertyKey_AllowFrameReordering },
@@ -665,12 +656,6 @@ impl VtVideoEncoder {
                 requested_bitrate,
             );
         }
-        log_number_property(
-            session,
-            "ExpectedFrameRate",
-            unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
-            i64::from(config.fps),
-        );
         let prepare_status = unsafe { VTCompressionSessionPrepareToEncodeFrames(session) };
         if prepare_status != 0 {
             encoder.close_session();
