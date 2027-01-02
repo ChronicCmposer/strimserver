@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod pki;
+pub mod publish;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -8,6 +9,9 @@ use std::io::Write;
 pub struct Env {
     pub home: Option<OsString>,
     pub xdg_config_home: Option<OsString>,
+    pub aws_region: Option<OsString>,
+    pub aws_default_region: Option<OsString>,
+    pub aws_shared_credentials_file: Option<OsString>,
 }
 
 impl Env {
@@ -15,6 +19,9 @@ impl Env {
         Self {
             home: std::env::var_os("HOME"),
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
+            aws_region: std::env::var_os("AWS_REGION"),
+            aws_default_region: std::env::var_os("AWS_DEFAULT_REGION"),
+            aws_shared_credentials_file: std::env::var_os("AWS_SHARED_CREDENTIALS_FILE"),
         }
     }
 }

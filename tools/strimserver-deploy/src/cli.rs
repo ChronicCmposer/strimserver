@@ -5,13 +5,16 @@ use crate::pki::{
     self, DEFAULT_CA_VALIDITY_DAYS, DEFAULT_HOSTNAME, DEFAULT_SERVER_VALIDITY_DAYS,
     InitOptions, IssueClientOptions, MAX_VALIDITY_DAYS,
 };
+use crate::publish::{self, DEFAULT_PROFILE, PublishOptions, PublishSettings};
 use crate::Env;
 
 pub const USAGE: &str = "usage: strimserver-deploy <command> [options]";
-const PKI_USAGE: &str = "usage: strimserver-deploy pki <init|issue-client> [options]";
+const PKI_USAGE: &str =
+    "usage: strimserver-deploy pki <init|issue-client|publish-server> [options]";
 const INIT_USAGE: &str = "usage: strimserver-deploy pki init [--pki-dir PATH] [--hostname HOST] [--ca-validity-days DAYS] [--server-validity-days DAYS]";
 const ISSUE_CLIENT_USAGE: &str =
     "usage: strimserver-deploy pki issue-client NAME --out DIR [--pki-dir PATH]";
+const PUBLISH_SERVER_USAGE: &str = "usage: strimserver-deploy pki publish-server [--pki-dir PATH] [--profile NAME] [--region REGION] [--overwrite]";
 
 const HELP: &str = "\
 strimserver-deploy operator deployment tool
@@ -20,6 +23,8 @@ Commands:
   pki init [--pki-dir PATH] [--hostname HOST]
            [--ca-validity-days DAYS] [--server-validity-days DAYS]
   pki issue-client NAME --out DIR [--pki-dir PATH]
+  pki publish-server [--pki-dir PATH] [--profile NAME] [--region REGION]
+                     [--overwrite]
 
 Default operator PKI directory:
   $XDG_CONFIG_HOME/strimserver/operator-pki
@@ -29,8 +34,10 @@ const PKI_HELP: &str = "\
 strimserver-deploy pki commands
 
 Commands:
-  init          Create the operator CA and server certificate
-  issue-client  Issue a client certificate using the operator CA
+  init            Create the operator CA and server certificate
+  issue-client    Issue a client certificate using the operator CA
+  publish-server  Publish the server certificate, server key, and CA
+                  certificate as SSM SecureString parameters
 
 Run 'strimserver-deploy pki <command> --help' for command options.";
 
@@ -48,6 +55,23 @@ const ISSUE_CLIENT_HELP: &str = "\
 strimserver-deploy pki issue-client NAME --out DIR [--pki-dir PATH]
 
 Writes client.crt, client.key, and ca.crt into DIR.";
+
+const PUBLISH_SERVER_HELP: &str = "\
+strimserver-deploy pki publish-server [--pki-dir PATH] [--profile NAME]
+                                      [--region REGION] [--overwrite]
+
+Publishes the operator PKI server material as SSM SecureString parameters:
+  /strimserver/tls/server-cert
+  /strimserver/tls/server-key
+  /strimserver/tls/ca-cert
+
+Defaults:
+  profile  strimserver
+  region   AWS_REGION, then AWS_DEFAULT_REGION
+  credentials file
+           AWS_SHARED_CREDENTIALS_FILE, then ~/.aws/credentials
+
+Existing parameters are never replaced unless --overwrite is passed.";
 
 enum CliError {
     Usage {
@@ -71,7 +95,17 @@ impl CliError {
 }
 
 pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    match dispatch(args, env, out) {
+    run_with_settings(args, env, out, err, &PublishSettings::default())
+}
+
+pub fn run_with_settings(
+    args: &[String],
+    env: &Env,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    settings: &PublishSettings,
+) -> u8 {
+    match dispatch(args, env, out, settings) {
         Ok(code) => code,
         Err(CliError::Usage { usage, message }) => {
             let _ = writeln!(err, "strimserver-deploy: {message}");
@@ -85,7 +119,12 @@ pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write)
     }
 }
 
-fn dispatch(args: &[String], env: &Env, out: &mut dyn Write) -> Result<u8, CliError> {
+fn dispatch(
+    args: &[String],
+    env: &Env,
+    out: &mut dyn Write,
+    settings: &PublishSettings,
+) -> Result<u8, CliError> {
     let Some(command) = args.first() else {
         return Err(CliError::usage(USAGE, "missing command"));
     };
@@ -94,7 +133,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write) -> Result<u8, CliEr
             let _ = writeln!(out, "{HELP}");
             Ok(0)
         }
-        "pki" => run_pki(&args[1..], env, out),
+        "pki" => run_pki(&args[1..], env, out, settings),
         other if other.starts_with('-') => {
             Err(CliError::usage(USAGE, format!("unknown option: {other}")))
         }
@@ -105,7 +144,12 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write) -> Result<u8, CliEr
     }
 }
 
-fn run_pki(args: &[String], env: &Env, out: &mut dyn Write) -> Result<u8, CliError> {
+fn run_pki(
+    args: &[String],
+    env: &Env,
+    out: &mut dyn Write,
+    settings: &PublishSettings,
+) -> Result<u8, CliError> {
     let Some(command) = args.first() else {
         return Err(CliError::usage(PKI_USAGE, "missing pki command"));
     };
@@ -116,6 +160,7 @@ fn run_pki(args: &[String], env: &Env, out: &mut dyn Write) -> Result<u8, CliErr
         }
         "init" => run_init(&args[1..], env, out),
         "issue-client" => run_issue_client(&args[1..], env, out),
+        "publish-server" => run_publish_server(&args[1..], env, out, settings),
         other if other.starts_with('-') => {
             Err(CliError::usage(PKI_USAGE, format!("unknown option: {other}")))
         }
@@ -163,6 +208,77 @@ fn run_issue_client(
         summary.validity_days
     );
     Ok(0)
+}
+
+fn run_publish_server(
+    args: &[String],
+    env: &Env,
+    out: &mut dyn Write,
+    settings: &PublishSettings,
+) -> Result<u8, CliError> {
+    if has_help(args) {
+        let _ = writeln!(out, "{PUBLISH_SERVER_HELP}");
+        return Ok(0);
+    }
+    let options = parse_publish_server(args)?;
+    let summary = publish::publish_server(options, env, settings).map_err(CliError::runtime)?;
+    let _ = writeln!(
+        out,
+        "published server TLS parameters to SSM in {} (profile {})",
+        summary.region, summary.profile
+    );
+    for parameter in &summary.parameters {
+        let _ = writeln!(out, "  {} version {}", parameter.name, parameter.version);
+    }
+    Ok(0)
+}
+
+fn parse_publish_server(args: &[String]) -> Result<PublishOptions, CliError> {
+    let mut pki_dir = None;
+    let mut profile = DEFAULT_PROFILE.to_owned();
+    let mut region = None;
+    let mut overwrite = false;
+    let mut index = 0;
+
+    while index < args.len() {
+        let arg = &args[index];
+        let flag = arg.split_once('=').map(|(name, _)| name).unwrap_or(arg);
+        match flag {
+            "--pki-dir" => {
+                let value = option_value(PUBLISH_SERVER_USAGE, args, &mut index, "--pki-dir")?;
+                pki_dir = Some(PathBuf::from(value));
+            }
+            "--profile" => {
+                profile = option_value(PUBLISH_SERVER_USAGE, args, &mut index, "--profile")?;
+            }
+            "--region" => {
+                region = Some(option_value(PUBLISH_SERVER_USAGE, args, &mut index, "--region")?);
+            }
+            "--overwrite" if arg == "--overwrite" => {
+                overwrite = true;
+            }
+            _ if arg.starts_with('-') => {
+                return Err(CliError::usage(
+                    PUBLISH_SERVER_USAGE,
+                    format!("unknown option: {arg}"),
+                ));
+            }
+            _ => {
+                return Err(CliError::usage(
+                    PUBLISH_SERVER_USAGE,
+                    format!("unexpected argument: {arg}"),
+                ));
+            }
+        }
+        index += 1;
+    }
+
+    Ok(PublishOptions {
+        pki_dir,
+        profile,
+        region,
+        overwrite,
+    })
 }
 
 fn parse_init(args: &[String]) -> Result<InitOptions, CliError> {

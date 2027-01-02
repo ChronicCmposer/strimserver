@@ -10,10 +10,12 @@ rust_library(
         "src/cli.rs",
         "src/lib.rs",
         "src/pki.rs",
+        "src/publish.rs",
     ],
     crate_name = "strimserver_deploy",
     edition = "2024",
     deps = [
+        "//third_party/libaws:libaws_rs",
         "//third_party/openssl:strimserver_openssl",
         "//third_party/zeroize:zeroize",
     ],
@@ -34,5 +36,15 @@ rust_test(
     deps = [
         ":strimserver_deploy",
         "//third_party/openssl:strimserver_openssl",
+    ],
+)
+
+rust_test(
+    name = "publish_cli_test",
+    srcs = ["tests/publish_cli_test.rs"],
+    edition = "2024",
+    deps = [
+        ":strimserver_deploy",
+        "//third_party/serde_json:serde_json",
     ],
 )

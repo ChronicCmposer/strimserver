@@ -263,3 +263,71 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: The Phase 4 scope calls for SecureString handling and overwrite support without defining KMS key selection.
 - Fix or disposition: Accepted trade-off. `SecureString` parameters use the account's default AWS-managed SSM key; adding a `KeyId` parameter was left out to avoid speculative API surface until a later phase or operator requirement asks for a customer-managed key.
 - Regression test: `test_put_parameter_secure_string` and `ssm_put_parameter_with_fake_transport` assert the `SecureString` request type and JSON encoding.
+
+## Phase 5 — `pki publish-server`
+
+### D-05-01 — Profile credential failures report `ENOENT` and look like a missing parameter
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 5
+- Date: 2027-01-01
+- Evidence: `publish_server` treats `rc == 2` from `GetParameter` as "parameter absent". The libaws profile provider also returns `ENOENT` when the profile is missing or incomplete, so `--profile absent` passes the pre-flight read and then fails on the first write with `failed to publish SSM parameter /strimserver/tls/server-cert in us-east-1 with profile absent (rc 2)`; the real cause is only visible in libaws's own stderr line `libaws: credential provider failed: profile not found or incomplete`.
+- Root cause: libaws maps both SSM `ParameterNotFound` and profile-read `ENOENT` to errno 2, and its Rust wrapper exposes no distinct credential error code.
+- Fix or disposition: Deferred as a libaws error-mapping gap outside Phase 5. The command still fails closed before any parameter is created, checks the credentials file path up front, and names the profile and region in the error. No libaws API change was made.
+- Regression test: `publish_cli_test::publish_server_uses_default_profile_and_honours_profile_override` asserts the missing-profile run fails and leaves the parameter store empty.
+
+### D-05-02 — A failing write leaves the earlier parameters published
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 5
+- Date: 2027-01-01
+- Evidence: The three `PutParameter` calls are independent, so a failure on the second or third write exits 1 after `server-cert` (and possibly `server-key`) were already written. Verified for a first-write failure: `publish_cli_test::publish_server_keeps_secret_values_out_of_output` returns exit 1 with `failed to publish SSM parameter /strimserver/tls/server-cert ... (rc 121)`.
+- Root cause: SSM has no multi-parameter transaction, and the command performs one `PutParameter` per parameter.
+- Fix or disposition: Accepted trade-off. A rerun with `--overwrite` converges all three parameters and prints the resulting versions, and SSM parameter versions make the mixed state visible. No rollback was added.
+- Regression test: `publish_cli_test::publish_server_keeps_secret_values_out_of_output`.
+
+### D-05-03 — `--overwrite` still reads the parameters, so publishing needs `ssm:GetParameter`
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 5
+- Date: 2027-01-01
+- Evidence: Every publish run, with or without `--overwrite`, issues three `GetParameter` (no decryption) requests before the three `PutParameter` requests; `publish_cli_test::publish_server_overwrite_replaces_existing_parameters` asserts that six-request sequence. The plan's Phase 5 scope defers IAM policy changes to Phase 6.
+- Root cause: The existence check always runs so that a run either refuses before any write or writes all three parameters, keeping refusal and overwrite on one deterministic request sequence.
+- Fix or disposition: Accepted trade-off. Phase 6 IAM work must grant `ssm:GetParameter` on the three parameters in addition to `ssm:PutParameter`. The write path itself never requests decrypted values.
+- Regression test: `publish_cli_test::publish_server_overwrite_replaces_existing_parameters` and `publish_cli_test::publish_server_refuses_existing_parameters_without_overwrite`.
+
+### D-05-04 — Region is not read from the AWS profile configuration
+
+- Severity: Nitpick
+- Category: Missing/Underspecified
+- Phase: 5
+- Date: 2027-01-01
+- Evidence: `publish_server` resolves the region from `--region`, then `AWS_REGION`, then `AWS_DEFAULT_REGION`, and otherwise fails with `no AWS region configured: set --region, AWS_REGION, or AWS_DEFAULT_REGION`. A region configured for the `strimserver` profile in `~/.aws/config` is not consulted, which matches the Phase 5 plan text but differs from SDK behavior that falls back to profile configuration.
+- Root cause: libaws's profile provider reads credentials only, and the plan limits region resolution to the flag and the two environment variables.
+- Fix or disposition: Accepted trade-off matching the plan; the error text names all three accepted sources so the fix is obvious to the operator.
+- Regression test: `publish_cli_test::publish_server_requires_region_and_honours_region_sources`.
+
+### D-05-05 — libaws request diagnostics go to the process stderr, outside the CLI error writer
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 5
+- Date: 2027-01-01
+- Evidence: `bazel test //tools/strimserver-deploy/... --jobs=1 --test_output=all` shows libaws lines such as `libaws: request ok service=ssm operation=none method=POST http_status=200 request_id=none body_len=31` and `libaws: SSM GetParameter failed: ParameterNotFound: parameter not found` on the real process stderr. The CLI tests capture the injected `err` writer, so those lines never appear in CLI stderr assertions.
+- Root cause: Pre-existing libaws 0.1.5 C diagnostics call `fprintf(stderr, ...)` directly instead of routing through the caller's writer.
+- Fix or disposition: Deferred as pre-existing libaws behavior outside Phase 5. The logged fields are service, status, request id and body length only; no parameter values or PEM material are emitted.
+- Regression test: `publish_cli_test::publish_server_keeps_secret_values_out_of_output` asserts the CLI stdout and stderr carry no PEM material.
+
+### D-05-06 — Fake SSM transport is an in-process HTTP endpoint, not the C transport hook
+
+- Severity: Nitpick
+- Category: Missing/Underspecified
+- Phase: 5
+- Date: 2027-01-01
+- Evidence: The plan asks for a "fake SSM transport". libaws's `libaws_ctx_set_request_transport` is declared only in `libaws/internal/aws_internal.h` and needs the private `libaws_ctx` pointer that the Rust wrapper does not expose, so `publish_cli_test` instead starts an in-process fake SSM HTTP server and points libaws at it through `PublishSettings { ssm_endpoint }` (the `endpoint_override` seam already used by `core/v2` `PreflightSettings`). `cli::run_with_settings` threads that setting; the production binary always passes the default and no environment variable exposes the override.
+- Root cause: libaws's Rust wrapper has no transport injection API, and the repo's established fake-transport pattern is the loopback HTTP endpoint with an injected settings struct.
+- Fix or disposition: Accepted trade-off. The fake server exercises the real libaws request encoding, SigV4 signing, credential profile selection, error mapping and response parsing, so the seam stays at the transport boundary without changing libaws.
+- Regression test: All `publish_cli_test` tests run against `FakeSsm`; `publish_server_keeps_secret_values_out_of_output` also asserts the exact values the fake server received.

@@ -15,10 +15,10 @@ pub const DEFAULT_SERVER_VALIDITY_DAYS: u32 = 825;
 pub const DEFAULT_CLIENT_VALIDITY_DAYS: u32 = 825;
 pub const MAX_VALIDITY_DAYS: u32 = 36500;
 
-const CA_CERT_FILE: &str = "ca.crt";
+pub(crate) const CA_CERT_FILE: &str = "ca.crt";
 const CA_KEY_FILE: &str = "ca.key";
-const SERVER_CERT_FILE: &str = "server.crt";
-const SERVER_KEY_FILE: &str = "server.key";
+pub(crate) const SERVER_CERT_FILE: &str = "server.crt";
+pub(crate) const SERVER_KEY_FILE: &str = "server.key";
 const CLIENT_CERT_FILE: &str = "client.crt";
 const CLIENT_KEY_FILE: &str = "client.key";
 

@@ -40,14 +40,14 @@ impl Drop for TempDir {
 fn env_with_home(home: &Path) -> Env {
     Env {
         home: Some(home.as_os_str().to_os_string()),
-        xdg_config_home: None,
+        ..Env::default()
     }
 }
 
 fn env_with_xdg(xdg: &Path) -> Env {
     Env {
-        home: None,
         xdg_config_home: Some(xdg.as_os_str().to_os_string()),
+        ..Env::default()
     }
 }
 
@@ -55,6 +55,7 @@ fn env_with_home_and_xdg(home: &Path, xdg: &Path) -> Env {
     Env {
         home: Some(home.as_os_str().to_os_string()),
         xdg_config_home: Some(xdg.as_os_str().to_os_string()),
+        ..Env::default()
     }
 }
 
@@ -184,6 +185,7 @@ fn init_falls_back_to_home_config_when_xdg_is_absent_or_empty() {
         let env = Env {
             home: Some(home.as_os_str().to_os_string()),
             xdg_config_home: xdg,
+            ..Env::default()
         };
         let (code, stdout, stderr) = run_cli(&args(&["pki", "init"]), &env);
         assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
@@ -211,6 +213,7 @@ fn init_falls_back_to_home_config_when_xdg_is_relative() {
     let env = Env {
         home: Some(home.as_os_str().to_os_string()),
         xdg_config_home: Some(OsString::from("relative-config")),
+        ..Env::default()
     };
     let (code, stdout, stderr) = run_cli(&args(&["pki", "init"]), &env);
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
@@ -224,10 +227,7 @@ fn init_falls_back_to_home_config_when_xdg_is_relative() {
 
 #[test]
 fn init_reports_missing_home_and_xdg() {
-    let env = Env {
-        home: None,
-        xdg_config_home: None,
-    };
+    let env = Env::default();
     let (code, stdout, stderr) = run_cli(&args(&["pki", "init"]), &env);
     assert_eq!(code, 1);
     assert!(stdout.is_empty());
@@ -633,7 +633,7 @@ fn cli_reports_usage_errors_and_help() {
     assert_eq!(code, 2);
     assert!(stdout.is_empty());
     assert!(stderr.contains("missing pki command"));
-    assert!(stderr.contains("pki <init|issue-client>"));
+    assert!(stderr.contains("pki <init|issue-client|publish-server>"));
 
     let (code, stdout, stderr) = run_cli(&args(&["pki", "--help"]), &env);
     assert_eq!(code, 0);
