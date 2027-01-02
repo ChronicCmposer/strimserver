@@ -3,7 +3,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::net::{IpAddr, SocketAddr};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::client::{MtlsTransport, ProbeCredentialProvider, create_system_provider};
@@ -95,6 +95,13 @@ struct CMTime {
     flags: u32,
     epoch: i64,
 }
+
+const CMTIME_INDEFINITE: CMTime = CMTime {
+    value: 1,
+    timescale: 0,
+    flags: 0,
+    epoch: 0,
+};
 
 #[repr(C)]
 struct AudioStreamBasicDescription {
@@ -468,13 +475,57 @@ struct SrtTraceBStats {
     byte_recv_unique: u64,
 }
 
-struct VtOutputContext {
-    frames: Vec<EncodedVideo>,
+#[derive(Default)]
+struct VtOutputInner {
+    frames: VecDeque<EncodedVideo>,
     error: Option<String>,
+    pending: usize,
+}
+
+struct VtOutputQueue {
+    inner: Mutex<VtOutputInner>,
+    ready: Condvar,
+}
+
+impl VtOutputQueue {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(VtOutputInner::default()),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, VtOutputInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn wait_pending_zero(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut inner = self.lock();
+        while inner.pending != 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let remaining = deadline - now;
+            let (guard, result) = self
+                .ready
+                .wait_timeout(inner, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner = guard;
+            if result.timed_out() {
+                return inner.pending == 0;
+            }
+        }
+        true
+    }
 }
 
 pub struct VtVideoEncoder {
     session: Option<VTCompressionSessionRef>,
+    output: Arc<VtOutputQueue>,
     pixel_format: PixelFormat,
     color_range: ColorRange,
     fps: u32,
@@ -569,6 +620,8 @@ impl VtVideoEncoder {
             other => return Err(format!("unsupported VideoToolbox HEVC profile: {other}")),
         };
         let mut session = ptr::null_mut();
+        let output = Arc::new(VtOutputQueue::new());
+        let output_refcon = Arc::as_ptr(&output) as *mut c_void;
         let status = unsafe {
             let keys: [*const c_void; 1] =
                 [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder];
@@ -593,7 +646,7 @@ impl VtVideoEncoder {
                 ptr::null(),
                 ptr::null(),
                 Some(vt_output_callback),
-                ptr::null_mut(),
+                output_refcon,
                 &mut session,
             );
             CFRelease(encoder_specification);
@@ -604,6 +657,7 @@ impl VtVideoEncoder {
         }
         let mut encoder = Self {
             session: Some(session),
+            output,
             pixel_format,
             color_range: config.color_range,
             fps: config.fps,
@@ -854,8 +908,21 @@ impl VtVideoEncoder {
 
     fn close_session(&mut self) {
         if let Some(session) = self.session.take() {
+            let status = unsafe { VTCompressionSessionCompleteFrames(session, CMTIME_INDEFINITE) };
+            if status != 0 {
+                obs_log(format!(
+                    "VTCompressionSessionCompleteFrames during close failed with status {status}"
+                ));
+            }
+            if !self.output.wait_pending_zero(Duration::from_secs(5)) {
+                obs_log("VideoToolbox callbacks still pending after close".to_owned());
+                std::mem::forget(Arc::clone(&self.output));
+            }
+            let mut inner = self.output.lock();
+            inner.frames.clear();
+            inner.error = None;
+            drop(inner);
             unsafe {
-                VTCompressionSessionCompleteFrames(session, CMTime { value: 0, timescale: 0, flags: 0, epoch: 0 });
                 VTCompressionSessionInvalidate(session);
                 CFRelease(session);
             }
@@ -919,13 +986,9 @@ impl Drop for VtVideoEncoder {
 }
 
 impl VideoEncoder for VtVideoEncoder {
-    fn encode(&mut self, frame: &VideoFrame, force_idr: bool) -> Result<EncodedVideo, String> {
+    fn send_frame(&mut self, frame: &VideoFrame, force_idr: bool) -> Result<(), String> {
         let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
         let pixel_buffer = self.create_pixel_buffer(frame)?;
-        let mut context = VtOutputContext {
-            frames: Vec::new(),
-            error: None,
-        };
         let duration = CMTime {
             value: 1,
             timescale: self.fps as i32,
@@ -954,6 +1017,22 @@ impl VideoEncoder for VtVideoEncoder {
         } else {
             ptr::null()
         };
+        let accepted = {
+            let mut inner = self.output.lock();
+            if let Some(error) = inner.error.clone() {
+                Err(error)
+            } else {
+                inner.pending = inner.pending.saturating_add(1);
+                Ok(())
+            }
+        };
+        if let Err(error) = accepted {
+            if !frame_properties.is_null() {
+                unsafe { CFRelease(frame_properties) };
+            }
+            unsafe { CVPixelBufferRelease(pixel_buffer) };
+            return Err(error);
+        }
         let encode_status = unsafe {
             VTCompressionSessionEncodeFrame(
                 session,
@@ -961,7 +1040,7 @@ impl VideoEncoder for VtVideoEncoder {
                 pts,
                 duration,
                 frame_properties,
-                &mut context as *mut VtOutputContext as *mut c_void,
+                ptr::null_mut(),
                 ptr::null_mut(),
             )
         };
@@ -970,29 +1049,51 @@ impl VideoEncoder for VtVideoEncoder {
         }
         unsafe { CVPixelBufferRelease(pixel_buffer) };
         if encode_status != 0 {
-            return Err(format!("VTCompressionSessionEncodeFrame failed with status {encode_status}"));
-        }
-        let complete_status = unsafe {
-            VTCompressionSessionCompleteFrames(
-                session,
-                CMTime { value: 0, timescale: 0, flags: 0, epoch: 0 },
-            )
-        };
-        if complete_status != 0 {
-            return Err(format!("VTCompressionSessionCompleteFrames failed with status {complete_status}"));
-        }
-        if let Some(error) = context.error {
-            return Err(error);
-        }
-        if context.frames.len() != 1 {
+            let mut inner = self.output.lock();
+            inner.pending = inner.pending.saturating_sub(1);
             return Err(format!(
-                "VideoToolbox produced {} frames for one input frame",
-                context.frames.len()
+                "VTCompressionSessionEncodeFrame failed with status {encode_status}"
             ));
         }
-        let encoded = context.frames.remove(0);
-        self.record_encode_stats(&encoded);
-        Ok(encoded)
+        Ok(())
+    }
+
+    fn receive_frame(&mut self) -> Result<Option<EncodedVideo>, String> {
+        let frame = {
+            let mut inner = self.output.lock();
+            if let Some(error) = inner.error.clone() {
+                return Err(error);
+            }
+            inner.frames.pop_front()
+        };
+        if let Some(frame) = frame {
+            self.record_encode_stats(&frame);
+            return Ok(Some(frame));
+        }
+        Ok(None)
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
+        let status =
+            unsafe { VTCompressionSessionCompleteFrames(session, CMTIME_INDEFINITE) };
+        if status != 0 {
+            return Err(format!(
+                "VTCompressionSessionCompleteFrames failed with status {status}"
+            ));
+        }
+        if !self.output.wait_pending_zero(Duration::from_secs(5)) {
+            return Err("VideoToolbox callbacks still pending after flush".to_owned());
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) -> Result<(), String> {
+        self.flush()?;
+        let mut inner = self.output.lock();
+        inner.frames.clear();
+        inner.error = None;
+        Ok(())
     }
 
     fn close(&mut self) {
@@ -1001,27 +1102,36 @@ impl VideoEncoder for VtVideoEncoder {
 }
 
 unsafe extern "C" fn vt_output_callback(
-    _ref_con: *mut c_void,
-    source_frame: *mut c_void,
+    ref_con: *mut c_void,
+    _source_frame: *mut c_void,
     status: OSStatus,
     info_flags: u32,
     sample_buffer: CMSampleBufferRef,
 ) {
-    unsafe {
-        let context = &mut *(source_frame as *mut VtOutputContext);
-        if status != 0 {
-            context.error = Some(format!("VideoToolbox encode callback failed with status {status}"));
-            return;
+    let queue = unsafe { &*(ref_con as *const VtOutputQueue) };
+    let result = if status != 0 {
+        Err(format!("VideoToolbox encode callback failed with status {status}"))
+    } else if info_flags & VT_ENCODE_INFO_FRAME_DROPPED != 0 {
+        Err("VideoToolbox dropped an encoded frame".to_owned())
+    } else {
+        parse_sample_buffer(sample_buffer)
+    };
+    let mut inner = queue.lock();
+    inner.pending = inner.pending.saturating_sub(1);
+    match result {
+        Ok(frame) => {
+            if inner.error.is_none() {
+                inner.frames.push_back(frame);
+            }
         }
-        if info_flags & VT_ENCODE_INFO_FRAME_DROPPED != 0 {
-            context.error = Some("VideoToolbox dropped an encoded frame".to_owned());
-            return;
-        }
-        match parse_sample_buffer(sample_buffer) {
-            Ok(frame) => context.frames.push(frame),
-            Err(message) => context.error = Some(message),
+        Err(message) => {
+            if inner.error.is_none() {
+                inner.error = Some(message);
+                inner.frames.clear();
+            }
         }
     }
+    queue.ready.notify_all();
 }
 
 fn parse_sample_buffer(sample_buffer: CMSampleBufferRef) -> Result<EncodedVideo, String> {

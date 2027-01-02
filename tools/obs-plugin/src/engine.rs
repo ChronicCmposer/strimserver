@@ -331,40 +331,36 @@ fn run_worker<F: RuntimePlatform>(
                 .min(Duration::from_millis(WORKER_IDLE_TIMEOUT_MS))
                 .max(Duration::from_millis(1))
         };
-        match rx.recv_timeout(wait) {
+        let pump_result = match rx.recv_timeout(wait) {
             Ok(EngineCommand::Video(frame)) => {
                 let _ = pipeline.push_video(frame);
-                if let Err(error) = pump_pipeline::<F>(&mut pipeline, &shared) {
-                    if matches!(error, RuntimeError::Publisher(_)) {
-                        if let Some(delay) = pipeline.mark_disconnected(&mut reconnect) {
-                            set_shared_error(&shared, error.to_string());
-                            next_attempt = Instant::now() + delay;
-                            update_stats::<F>(&shared, &pipeline);
-                            continue;
-                        }
-                    }
-                    set_shared_error(&shared, error.to_string());
-                    break;
-                }
+                Some(pump_pipeline::<F>(&mut pipeline, &shared))
             }
             Ok(EngineCommand::Audio(frame)) => {
                 let _ = pipeline.push_audio(frame);
-                if let Err(error) = pump_pipeline::<F>(&mut pipeline, &shared) {
-                    if matches!(error, RuntimeError::Publisher(_)) {
-                        if let Some(delay) = pipeline.mark_disconnected(&mut reconnect) {
-                            set_shared_error(&shared, error.to_string());
-                            next_attempt = Instant::now() + delay;
-                            update_stats::<F>(&shared, &pipeline);
-                            continue;
-                        }
-                    }
-                    set_shared_error(&shared, error.to_string());
-                    break;
-                }
+                Some(pump_pipeline::<F>(&mut pipeline, &shared))
             }
             Ok(EngineCommand::Shutdown) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                if pipeline.state() == RuntimeState::Running {
+                    Some(pump_pipeline::<F>(&mut pipeline, &shared))
+                } else {
+                    None
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if let Some(Err(error)) = pump_result {
+            if matches!(error, RuntimeError::Publisher(_)) {
+                if let Some(delay) = pipeline.mark_disconnected(&mut reconnect) {
+                    set_shared_error(&shared, error.to_string());
+                    next_attempt = Instant::now() + delay;
+                    update_stats::<F>(&shared, &pipeline);
+                    continue;
+                }
+            }
+            set_shared_error(&shared, error.to_string());
+            break;
         }
         if pipeline.state() == RuntimeState::Faulted {
             if let Some(error) = pipeline.last_error() {

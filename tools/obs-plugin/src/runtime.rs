@@ -12,6 +12,7 @@ use crate::sei::{HevcSeiWriter, ObsSei, parse_uuid};
 
 pub const VIDEO_QUEUE_CAPACITY: usize = 8;
 pub const AUDIO_QUEUE_CAPACITY: usize = 32;
+const MAX_INFLIGHT_VIDEO_FRAMES: usize = 8;
 pub const TIMESTAMP_CLOCK_HZ: u64 = 90_000;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
@@ -113,10 +114,20 @@ pub struct EncodedAudio {
     pub pts_ns: u64,
 }
 
+struct PendingVideo {
+    timestamp_ns: u64,
+    unix_ns: u64,
+    frame_id: u64,
+}
+
 pub trait VideoEncoder {
-    fn encode(&mut self, frame: &VideoFrame, force_idr: bool) -> Result<EncodedVideo, String>;
-    fn flush(&mut self) -> Result<Vec<EncodedVideo>, String> {
-        Ok(Vec::new())
+    fn send_frame(&mut self, frame: &VideoFrame, force_idr: bool) -> Result<(), String>;
+    fn receive_frame(&mut self) -> Result<Option<EncodedVideo>, String>;
+    fn flush(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn reset(&mut self) -> Result<(), String> {
+        Ok(())
     }
     fn close(&mut self) {}
 }
@@ -171,6 +182,7 @@ pub struct RuntimePipeline<V: VideoEncoder, A: AudioEncoder, P: Publisher, C: Cr
     tables_sent: bool,
     force_keyframe: bool,
     next_frame_id: u64,
+    pending_video: VecDeque<PendingVideo>,
 }
 
 impl<V, A, P, C> RuntimePipeline<V, A, P, C>
@@ -218,6 +230,7 @@ where
             tables_sent: false,
             force_keyframe: false,
             next_frame_id: 0,
+            pending_video: VecDeque::with_capacity(MAX_INFLIGHT_VIDEO_FRAMES),
         })
     }
 
@@ -276,7 +289,7 @@ where
         if self.state == RuntimeState::Running {
             return Err(RuntimeError::AlreadyRunning);
         }
-        self.reset_session();
+        self.reset_session()?;
         self.stats.credential_requests = self.stats.credential_requests.saturating_add(1);
         let response = match self.credentials.fetch() {
             Ok(response) => response,
@@ -329,6 +342,7 @@ where
         self.publisher.close();
         self.video_queue.clear();
         self.audio_queue.clear();
+        self.pending_video.clear();
         self.force_keyframe = false;
         self.origin_ns = None;
         self.tables_sent = false;
@@ -369,7 +383,12 @@ where
             return Ok(());
         }
         loop {
+            self.drain_video_outputs()?;
+            let pending_full = self.pending_video.len() >= MAX_INFLIGHT_VIDEO_FRAMES;
             if self.origin_ns.is_none() {
+                if pending_full {
+                    break;
+                }
                 let Some(frame) = self.video_queue.pop_front() else {
                     break;
                 };
@@ -377,14 +396,18 @@ where
                 continue;
             }
             let take_audio = match (self.video_queue.front(), self.audio_queue.front()) {
-                (Some(video), Some(audio)) => audio.timestamp_ns <= video.timestamp_ns,
-                (None, Some(_)) => true,
+                (Some(video), Some(audio)) => {
+                    self.stats.video_encoded > 0 && audio.timestamp_ns <= video.timestamp_ns
+                }
+                (None, Some(_)) => self.stats.video_encoded > 0,
                 (Some(_), None) => false,
                 (None, None) => break,
             };
             if take_audio {
                 let frame = self.audio_queue.pop_front().expect("audio front exists");
                 self.process_audio(frame)?;
+            } else if pending_full || self.video_queue.front().is_none() {
+                break;
             } else {
                 let frame = self.video_queue.pop_front().expect("video front exists");
                 self.process_video(frame)?;
@@ -393,18 +416,26 @@ where
         Ok(())
     }
 
-    fn reset_session(&mut self) {
+    fn reset_session(&mut self) -> Result<(), RuntimeError> {
         self.last_error = None;
         self.stats = RuntimeStats::default();
         self.video_queue.clear();
         self.audio_queue.clear();
+        self.pending_video.clear();
         self.origin_ns = None;
         self.tables_sent = false;
         self.force_keyframe = false;
         self.next_frame_id = 0;
+        if let Err(message) = self.video_encoder.reset() {
+            let error = RuntimeError::VideoEncoder(message);
+            self.last_error = Some(error.to_string());
+            self.state = RuntimeState::Stopped;
+            return Err(error);
+        }
         self.audio_encoder.reset();
         let muxer_config = TsMuxerConfig::from_config(&self.config.mux, self.config.video.codec);
         self.muxer = TsMuxer::new(muxer_config);
+        Ok(())
     }
 
     fn fault<T>(&mut self, error: RuntimeError) -> Result<T, RuntimeError> {
@@ -412,6 +443,7 @@ where
         self.publisher.close();
         self.video_queue.clear();
         self.audio_queue.clear();
+        self.pending_video.clear();
         self.force_keyframe = false;
         self.state = RuntimeState::Faulted;
         Err(error)
@@ -452,12 +484,39 @@ where
                 )));
             }
         }
-        let origin = *self.origin_ns.get_or_insert(frame.timestamp_ns);
+        self.origin_ns.get_or_insert(frame.timestamp_ns);
         let force_idr = std::mem::take(&mut self.force_keyframe);
-        let encoded = match self.video_encoder.encode(&frame, force_idr) {
-            Ok(encoded) => encoded,
-            Err(message) => return self.fault(RuntimeError::VideoEncoder(message)),
+        let pending = PendingVideo {
+            timestamp_ns: frame.timestamp_ns,
+            unix_ns: frame.unix_ns,
+            frame_id: self.next_frame_id,
         };
+        if let Err(message) = self.video_encoder.send_frame(&frame, force_idr) {
+            return self.fault(RuntimeError::VideoEncoder(message));
+        }
+        self.pending_video.push_back(pending);
+        self.next_frame_id = self.next_frame_id.saturating_add(1);
+        self.drain_video_outputs()
+    }
+
+    fn drain_video_outputs(&mut self) -> Result<(), RuntimeError> {
+        loop {
+            let encoded = match self.video_encoder.receive_frame() {
+                Ok(Some(encoded)) => encoded,
+                Ok(None) => return Ok(()),
+                Err(message) => return self.fault(RuntimeError::VideoEncoder(message)),
+            };
+            let Some(pending) = self.pending_video.pop_front() else {
+                return self.fault(RuntimeError::VideoEncoder(
+                    "encoder returned an access unit without an input frame".to_owned(),
+                ));
+            };
+            self.emit_video(pending, encoded)?;
+        }
+    }
+
+    fn emit_video(&mut self, pending: PendingVideo, encoded: EncodedVideo) -> Result<(), RuntimeError> {
+        let origin = self.origin_ns.unwrap_or(pending.timestamp_ns);
         if encoded.data.is_empty() {
             return self.fault(RuntimeError::VideoEncoder(
                 "encoder returned an empty access unit".to_owned(),
@@ -474,11 +533,10 @@ where
         }
         let obs = ObsSei {
             session_id: self.session_id,
-            frame_id: self.next_frame_id,
-            timeline_ns: frame.timestamp_ns,
-            unix_ns: frame.unix_ns,
+            frame_id: pending.frame_id,
+            timeline_ns: pending.timestamp_ns,
+            unix_ns: pending.unix_ns,
         };
-        self.next_frame_id = self.next_frame_id.saturating_add(1);
         let sei = self.sei.encode_prefix_sei_annex_b(&obs);
         let mut payload = Vec::with_capacity(sei.len() + encoded.data.len());
         payload.extend_from_slice(&sei);

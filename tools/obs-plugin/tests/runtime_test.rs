@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicBool;
 
 use strimserver_obs::config::{PixelFormat, StreamerConfig};
@@ -68,6 +69,7 @@ struct FakeVideoEncoder {
     error: Option<String>,
     dts_less_than_pts_ns: u64,
     data: Vec<u8>,
+    pending: VecDeque<EncodedVideo>,
 }
 
 impl FakeVideoEncoder {
@@ -77,22 +79,33 @@ impl FakeVideoEncoder {
             error: None,
             dts_less_than_pts_ns: 0,
             data: vec![0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xaa],
+            pending: VecDeque::new(),
         }
     }
 }
 
 impl VideoEncoder for FakeVideoEncoder {
-    fn encode(&mut self, frame: &VideoFrame, force_idr: bool) -> Result<EncodedVideo, String> {
+    fn send_frame(&mut self, frame: &VideoFrame, force_idr: bool) -> Result<(), String> {
         self.force_flags.push(force_idr);
         if let Some(message) = &self.error {
             return Err(message.clone());
         }
-        Ok(EncodedVideo {
+        self.pending.push_back(EncodedVideo {
             data: self.data.clone(),
             keyframe: force_idr,
             pts_ns: frame.timestamp_ns,
             dts_ns: frame.timestamp_ns.saturating_sub(self.dts_less_than_pts_ns),
-        })
+        });
+        Ok(())
+    }
+
+    fn receive_frame(&mut self) -> Result<Option<EncodedVideo>, String> {
+        Ok(self.pending.pop_front())
+    }
+
+    fn reset(&mut self) -> Result<(), String> {
+        self.pending.clear();
+        Ok(())
     }
 }
 
@@ -413,6 +426,114 @@ fn message_has_pid(message: &[u8], pid: u16) -> bool {
     message.chunks_exact(188).any(|packet| {
         packet[0] == 0x47 && (((packet[1] & 0x1f) as u16) << 8 | packet[2] as u16) == pid
     })
+}
+
+#[derive(Default)]
+struct DeferredOutputState {
+    queued: VecDeque<EncodedVideo>,
+    ready: VecDeque<EncodedVideo>,
+    release: bool,
+}
+
+struct DeferredVideoEncoder {
+    state: Arc<Mutex<DeferredOutputState>>,
+    force_flags: Vec<bool>,
+}
+
+impl VideoEncoder for DeferredVideoEncoder {
+    fn send_frame(&mut self, frame: &VideoFrame, force_idr: bool) -> Result<(), String> {
+        self.force_flags.push(force_idr);
+        let mut state = self.state.lock().expect("deferred state");
+        state.queued.push_back(EncodedVideo {
+            data: vec![0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xaa],
+            keyframe: force_idr,
+            pts_ns: frame.timestamp_ns,
+            dts_ns: frame.timestamp_ns,
+        });
+        Ok(())
+    }
+
+    fn receive_frame(&mut self) -> Result<Option<EncodedVideo>, String> {
+        let mut state = self.state.lock().expect("deferred state");
+        if state.release {
+            while let Some(frame) = state.queued.pop_front() {
+                state.ready.push_back(frame);
+            }
+        }
+        Ok(state.ready.pop_front())
+    }
+
+    fn reset(&mut self) -> Result<(), String> {
+        let mut state = self.state.lock().expect("deferred state");
+        state.queued.clear();
+        state.ready.clear();
+        Ok(())
+    }
+}
+
+#[test]
+fn deferred_video_outputs_are_muxed_on_a_later_pump_without_new_input() {
+    let state = Arc::new(Mutex::new(DeferredOutputState::default()));
+    let encoder = DeferredVideoEncoder {
+        state: Arc::clone(&state),
+        force_flags: Vec::new(),
+    };
+    let mut pipeline = RuntimePipeline::new(
+        config(),
+        42,
+        encoder,
+        FakeAudioEncoder::default(),
+        FakePublisher::new(),
+        FakeProvider::new(Ok(descriptor())),
+    )
+    .expect("pipeline");
+    pipeline.start().expect("start");
+    pipeline.push_video(video_frame(0));
+    pipeline.pump().expect("first pump");
+    assert_eq!(pipeline.stats().video_encoded, 0);
+    assert_eq!(pipeline.video_queue_len(), 0);
+    assert!(pipeline.publisher().messages.is_empty());
+
+    state.lock().expect("state").release = true;
+    pipeline.pump().expect("second pump");
+    assert_eq!(pipeline.stats().video_encoded, 1);
+    let messages = &pipeline.publisher().messages;
+    assert_eq!(messages.len(), 2);
+    assert!(contains_sei_prefix(&messages[1], 0));
+}
+
+#[test]
+fn restart_discards_deferred_video_outputs_from_the_previous_session() {
+    let state = Arc::new(Mutex::new(DeferredOutputState::default()));
+    let encoder = DeferredVideoEncoder {
+        state: Arc::clone(&state),
+        force_flags: Vec::new(),
+    };
+    let mut pipeline = RuntimePipeline::new(
+        config(),
+        42,
+        encoder,
+        FakeAudioEncoder::default(),
+        FakePublisher::new(),
+        FakeProvider::new(Ok(descriptor())),
+    )
+    .expect("pipeline");
+    pipeline.start().expect("start");
+    pipeline.push_video(video_frame(0));
+    pipeline.pump().expect("first pump");
+    pipeline.stop();
+    state.lock().expect("state").release = true;
+    pipeline.start().expect("restart");
+    pipeline.pump().expect("idle pump");
+    assert_eq!(pipeline.stats().video_encoded, 0);
+    assert!(pipeline.publisher().messages.is_empty());
+
+    pipeline.push_video(video_frame(16_666_667));
+    pipeline.pump().expect("second session pump");
+    assert_eq!(pipeline.stats().video_encoded, 1);
+    let messages = &pipeline.publisher().messages;
+    assert_eq!(messages.len(), 2);
+    assert!(contains_sei_prefix(&messages[1], 0));
 }
 
 #[test]

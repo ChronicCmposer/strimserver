@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -56,25 +57,39 @@ impl CredentialProvider for TestProvider {
 
 struct TestVideoEncoder {
     delay: Duration,
+    pending: VecDeque<EncodedVideo>,
 }
 
 impl TestVideoEncoder {
     fn new(delay: Duration) -> Self {
-        Self { delay }
+        Self {
+            delay,
+            pending: VecDeque::new(),
+        }
     }
 }
 
 impl VideoEncoder for TestVideoEncoder {
-    fn encode(&mut self, frame: &VideoFrame, force_idr: bool) -> Result<EncodedVideo, String> {
+    fn send_frame(&mut self, frame: &VideoFrame, force_idr: bool) -> Result<(), String> {
         if !self.delay.is_zero() {
             thread::sleep(self.delay);
         }
-        Ok(EncodedVideo {
+        self.pending.push_back(EncodedVideo {
             data: vec![0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xaa],
             keyframe: force_idr,
             pts_ns: frame.timestamp_ns,
             dts_ns: frame.timestamp_ns,
-        })
+        });
+        Ok(())
+    }
+
+    fn receive_frame(&mut self) -> Result<Option<EncodedVideo>, String> {
+        Ok(self.pending.pop_front())
+    }
+
+    fn reset(&mut self) -> Result<(), String> {
+        self.pending.clear();
+        Ok(())
     }
 }
 
