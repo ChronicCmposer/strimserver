@@ -206,8 +206,8 @@ func verifyPluginBinary(t *testing.T, root string) []byte {
 	}
 	for name := range macho.symbols {
 		lower := strings.ToLower(name)
-		for _, forbidden := range []string{"avcodec", "avformat", "avutil", "swscale", "swresample", "libav", "ff_"} {
-			if strings.Contains(lower, forbidden) {
+		for _, forbidden := range []string{"_avcodec", "_avformat", "_avutil", "_swscale", "_swresample", "_libav", "_ff_"} {
+			if strings.HasPrefix(lower, forbidden) {
 				t.Fatalf("plugin contains forbidden FFmpeg symbol %s", name)
 			}
 		}

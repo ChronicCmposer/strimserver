@@ -856,3 +856,93 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: The Phase 14 config module hardcoded a controller hostname instead of requiring the shared `streamer.json` value, risking shipping the production identifier and silently targeting an unintended controller when `server.host` was absent.
 - Fix or disposition: Closed. Removed `DEFAULT_SERVER_HOST`; `ServerConfig::default` now has an empty host, `from_json_str` rejects a missing `server` object or `server.host` with `server.host is required in streamer.json`, and `validate` rejects empty or whitespace hosts with `server.host: must not be empty`. `default_config_value` and `fill_missing_keys` no longer synthesize `server.host`, so no code path inserts a compiled host default. Tests use `controller.example.test` and cover missing and empty hosts, `fill_missing_keys` omission, and default JSON round-trip after adding an explicit host; no `strim.cmposer.cc` remains in the OBS plugin code or tests.
 - Regression test: `bazel test //tools/obs-plugin:obs_components_test --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors` -> `Executed 1 out of 1 test: 1 test passes.` (43 tests; `linux_arm64_glibc236` is introduced in Phase 15, so Phase 14 verification used a temporary equivalent platform target); `bazel build //tools/obs-plugin:strimserver_output_plugin --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `git diff --check` clean.
+
+## Phase 15
+
+### D-15-01 — HEVC SEI RBSP emulation-prevention mismatch resolved across the plugin writer and Phase 11 parser
+
+- Severity: Major
+- Category: Compatibility
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: Phase 14 left D-14-04 open because `tools/obs-plugin/src/sei.rs::HevcSeiWriter` escapes the default UUID payload with standard HEVC RBSP emulation-prevention bytes, while `core/v2/src/media/sei.rs::parse_obs_sei_from_hevc_payload` passed raw NAL bytes directly to `parse_sei_messages`. With Phase 15 SEI injection active per video frame, the server parser could not read the default-UUID prefix SEI.
+- Root cause: The writer correctly performs RBSP byte stuffing; the existing parser assumed the NAL payload was already unescaped RBSP.
+- Fix or disposition: Closed. `core/v2/src/media/sei.rs` now removes `00 00 03` prevention bytes before parsing SEI messages. Added parser regression coverage for the default UUID through an escaped prefix SEI NAL, while the plugin writer tests retain prevention-byte insertion and prefix/suffix framing coverage. D-14-04 is resolved by this change.
+- Regression test: `rustc --test core/v2/src/media/sei.rs` -> `8 passed; 0 failed`; `bazel test //tools/obs-plugin:obs_components_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `1 test passes` (56 tests including `sei_test` and `runtime_test`).
+
+### D-15-02 — macOS arm64 plugin link required PIC staticlib selection and macOS-specific libsrt defines
+
+- Severity: Minor
+- Category: Compatibility
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: The Phase 15 runtime path links `strimserver_obs_static` and `@libsrt//:srt` into the macOS bundle. `rules/darwin.bzl` originally consumed only `library.static_library` and ignored `pic_static_library`; the Rust staticlib on this toolchain supplies the PIC archive. `third_party/libsrt/BUILD.srt` also defined Linux-only `LINUX=1`, `SRT_ENABLE_BINDTODEVICE`, and `HAVE_PTHREAD_CONDATTR_SETCLOCK` for all targets, which do not apply to the PureDarwin arm64 build.
+- Root cause: The Phase 13/14 cross-build foundation had not linked a Rust static library plus libsrt into the macOS bundle; the new Phase 15 dependency exposed those generic assumptions.
+- Fix or disposition: Closed. `rules/darwin.bzl` selects `pic_static_library` when present, falling back to `static_library`, for both normal archives and `force_load`. `third_party/libsrt/BUILD.srt` now selects a macOS define set that keeps `USE_OPENSSL_EVP=1`, `CRYSPR2`, `SRT_ENABLE_ENCRYPTION`, and the POSIX platform defines while omitting `LINUX=1`, `SRT_ENABLE_BINDTODEVICE`, and `HAVE_PTHREAD_CONDATTR_SETCLOCK`; Linux defines remain unchanged.
+- Regression test: `bazel build //tools/obs-plugin:strimserver_output_plugin //tools/obs-plugin:strimserver_output_plugin_repro --config=macos_arm64 --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; both arm64 Mach-O bundles built. `file` and the Mach-O bundle test verified arm64 `MH_BUNDLE`, plugin symbols, ad-hoc code signature, only `/usr/lib/libSystem.B.dylib` in `LC_LOAD_DYLIB`, no FFmpeg symbols, and byte-identical independent link outputs.
+
+### D-15-03 — Bazel host test execution and macOS Rust compilation require the glibc 2.36 host platform workaround; Go plugin test cannot execute on Linux
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: `bazel test //tools/obs-plugin:obs_components_test --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` failed before tests with `process_wrapper: /lib/aarch64-linux-gnu/libc.so.6: version 'GLIBC_2.39' not found` (D-13-04/D-14-01). The macos Rust staticlib build likewise failed on the host `process_wrapper` without the workaround. Adding `--host_platform=//tools/bazel:linux_arm64_glibc236` made both pass: the 56-test host suite passed and the arm64 plugin rebuilt with the Rust staticlib. The `go_test` target `obs_plugin_test` cannot execute on Linux for a macOS target bundle (`No matching toolchain found for @bazel_tools//tools/test:default_test_toolchain_type`), so its pure-Go Mach-O checks were run directly with the Bazel Go toolchain on the built bundles and passed.
+- Root cause: The host image has glibc 2.36 while the default rules_rs host `process_wrapper` is linked against glibc 2.39; macOS bundle `go_test` data requires a macOS execution platform.
+- Fix or disposition: Closed with environment workaround. Added `//tools/bazel:linux_arm64_glibc236` as the documented host platform. Verification commands use `--host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true`; the direct Go test command is recorded in the verification log. No product code hides or changes the toolchain issue.
+- Regression test: `bazel test //tools/obs-plugin:obs_components_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `1 test passes`; `GO111MODULE=off GOFLAGS= go test macho_test.go reproducibility_test.go -args ../../bazel-bin/tools/obs-plugin/strimserver-output.plugin ../../bazel-bin/tools/obs-plugin/strimserver-output-repro.plugin` -> `ok`.
+
+### D-15-04 — Mach-O FFmpeg symbol guard falsely matched OpenSSL `coeff_` symbols
+
+- Severity: Minor
+- Category: Test reliability
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: After Phase 15 linked libsrt/OpenSSL into the arm64 plugin, `go test macho_test.go reproducibility_test.go` failed with `plugin contains forbidden FFmpeg symbol _coeff_from_three_bytes` and `_coeff_from_nibble_2`. Both symbols come from OpenSSL's ML-DSA code (`crypto/ml_dsa/ml_dsa_sample.c`); the test's `"ff_"` substring guard also matched the `coff_` in `coeff_`.
+- Root cause: The Phase 14 forbidden-symbol check used substring matching for `"ff_"` instead of matching FFmpeg symbol prefixes.
+- Fix or disposition: Closed. `tools/obs-plugin/macho_test.go` now checks forbidden symbol prefixes (`_avcodec`, `_avformat`, `_avutil`, `_swscale`, `_swresample`, `_libav`, `_ff_`) with `strings.HasPrefix`, which still rejects linked libav/FFmpeg symbols without matching legitimate OpenSSL symbols.
+- Regression test: `GO111MODULE=off GOFLAGS= go test macho_test.go reproducibility_test.go -args ../../bazel-bin/tools/obs-plugin/strimserver-output.plugin ../../bazel-bin/tools/obs-plugin/strimserver-output-repro.plugin` -> `ok`.
+
+### D-15-05 — Final OBS runtime pipeline validation remains the manual Mac smoke test
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: The Linux host has no OBS Studio process, VideoToolbox/AudioToolbox runtime frameworks, or live SRT peer, so Phase 15 verified lifecycle, queue bounds, drop accounting, forced IDR, timestamps, SEI injection, MPEG-TS muxing, SRT configuration, and error surfacing through deterministic host tests (56 tests) plus arm64 cross-build and Mach-O checks. Actual OBS raw-video/raw-audio callbacks, VideoToolbox HEVC Main10 encoding, AudioToolbox AAC-LC output, and libsrt publishing cannot be executed on this host.
+- Root cause: Platform-only runtime dependencies are available only on macOS; the plan explicitly identifies final pipeline runtime validation as the manual Mac smoke test.
+- Fix or disposition: Deferred to the manual Mac smoke test (Phase 22 acceptance). No product code claims runtime Mac validation was executed here.
+- Regression test: Host deterministic tests and arm64 bundle checks above passed; manual Mac smoke test remains to be recorded in the final phase.
+
+### D-15-06 — VideoToolbox runtime contract emits one encoded access unit per input; bframes > 0 is property-only configuration
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 15
+- Date: 2027-01-01
+- Evidence: `tools/obs-plugin/src/apple.rs::VtVideoEncoder` sets `AllowFrameReordering` when `video.bframes > 0` and sets `MaxFrameDelayCount`, but calls `VTCompressionSessionCompleteFrames` after each input and requires exactly one sample buffer in the callback (`VideoToolbox produced N frames for one input frame` otherwise). The Phase 15 runtime pipeline contract and SEI injection process one `EncodedVideo` per input video frame; the live-OBS default `video.bframes` is 0.
+- Root cause: The Phase 14 pure component trait returns one `EncodedVideo` per input and the runtime pipeline is built around one access unit per input; true B-frame reordering requires delaying output and mapping SEI/frame IDs to reordered output access units.
+- Fix or disposition: Accepted as a documented configuration limit for this phase. `video.bframes` remains configurable and wired to the VideoToolbox reordering property; the default live-OBS setting of 0 is verified by tests. Any nonzero B-frame configuration should be treated as unsupported until the trait/runtime scheduling contract changes.
+- Regression test: `runtime_test::video_and_audio_errors_fault_the_pipeline_and_close_the_publisher`, `runtime_test::b_frame_timestamps_are_muxed_in_decode_order_and_invalid_order_faults`, and `config_test::defaults_mirror_live_obs_settings` passed in the 56-test host run.
+
+### D-15-07 — SRT version literal duplicated in BUILD.srt; derive it from version.h
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 15
+- Date: 2027-01-02
+- Evidence: PR #60 review noted that `third_party/libsrt/BUILD.srt` hardcoded an `SRT_VERSION` compile define carrying the version string in both macOS and Linux define lists, duplicating the version also recorded in `third_party/libsrt/pin.json` and the committed `third_party/libsrt/version.h`.
+- Root cause: The compile define carried the version string independently instead of consuming the overlaid configure-generated header already supplied by the package.
+- Fix or disposition: Superseded by D-15-08. Removed the `SRT_VERSION` compile defines from `BUILD.srt` and made `version.h` define `SRT_VERSION` from `SRT_VERSION_STRING`, but the committed `third_party/libsrt/version.h` still carried the version literal; D-15-08 replaces that committed header with one generated from `pin.json` by the libsrt module extension.
+- Regression test: `bazel build @libsrt//:srt //third_party/libsrt:libsrt --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build @libsrt//:srt --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` also passed.
+
+### D-15-08 — libsrt version literal remained in committed version.h; generate it in a pin-driven module extension
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 15
+- Date: 2027-01-02
+- Evidence: PR #60 review objected to an SRT version literal in `third_party/libsrt/BUILD.srt`. The D-15-07 follow-up removed the compile define but left the version literal in the committed `third_party/libsrt/version.h`, so the version still lived outside `third_party/libsrt/pin.json` instead of being derived from the pin.
+- Root cause: libsrt was still wired as a plain `MODULE.bazel` `http_archive` with a `files` overlay for a committed configure-generated `version.h`, unlike the OpenSSL/libobs/PureDarwin pin-driven module-extension convention.
+- Fix or disposition: Closed. Added `third_party/libsrt/libsrt-module-extension.bzl` with the `libsrt` module extension and `archive` tag carrying `name` and `pin`. The private repository rule validates the required `pin.json` fields (`name`, `version`, `upstream`, `sha256`, `strip_prefix`), parses the version as `major.minor.patch`, downloads and extracts the archive, renders `version.h` from the extracted upstream `srtcore/version.h.in` by substituting the parsed version components and version string, replaces the `#cmakedefine SRT_VERSION_BUILD` line so no `#cmakedefine` remains, and adds the `SRT_VERSION` define from `SRT_VERSION_STRING`. It writes the fetched root `BUILD.bazel` from `BUILD.srt`. Added `strip_prefix` to `pin.json`, replaced the `MODULE.bazel` `http_archive` block with `use_extension` / `libsrt.archive` / `use_repo` wiring and refreshed `MODULE.bazel.lock`, exported the extension file in `third_party/libsrt/BUILD.bazel`, deleted the committed `third_party/libsrt/version.h`, removed the stale `MODULE.bazel` ignore entry and expected-pin rows, added `TestLibsrtModuleExtension` in `tools/deps-pins`, and scrubbed the remaining version literal from the smoke-test comment, probe comment, README table, and this log. `third_party/libsrt/pin.json` is now the only place the SRT version literal lives. Supersedes D-15-07.
+- Regression test: `bazel build @libsrt//:srt //third_party/libsrt:libsrt --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build @libsrt//:srt --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build //tools/obs-plugin:strimserver_output_plugin --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; focused `//tools/deps-pins:all` and check-deps tests passed; `git diff --check` clean.

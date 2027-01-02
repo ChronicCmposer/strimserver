@@ -98,6 +98,13 @@ platform(
     visibility = ["//visibility:public"],
 )
 
+platform(
+    name = "linux_arm64_glibc236",
+    parents = ["@zig_sdk//platform:linux_arm64"],
+    constraint_values = ["@zig_sdk//libc:gnu.2.36"],
+    visibility = ["//visibility:public"],
+)
+
 # True when the *exec* platform is x86_64 (matches the host arch for
 # genrules). Used to select native x86_64 cross-tool paths on amd64 hosts.
 config_setting(
