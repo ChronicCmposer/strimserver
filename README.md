@@ -1372,9 +1372,11 @@ the OpenCode plugin, and the standalone CLI. They share two locations:
   `ca.crt`.
 
 `STRIMSERVER_PKI_DIR` overrides the client PKI directory for every
-client. The controller URL is `https://<server.host>:<controller_port>`
-(default `https://strim.cmposer.cc:4000`), and plaintext URLs are
-rejected by every client.
+client. The controller URL is `https://<server.host>:<controller_port>`;
+`server.host` is required in `streamer.json` (no default), the CLI
+requires `strimserverBaseUrl` in `config.json`, and the OpenCode plugin
+requires `controllerUrl`. There is no default controller URL, and
+plaintext URLs are rejected by every client.
 
 ### Operator PKI and SSM publishing
 
@@ -1468,7 +1470,8 @@ The plugin reads `streamer.json` and the client PKI (`client.crt`,
 | key | default |
 |---|---|
 | `schema_version` | `1` |
-| `server.host`, `server.controller_port`, `server.request_timeout_ms` | `strim.cmposer.cc`, `4000`, `5000` |
+| `server.host` | required (no default) |
+| `server.controller_port`, `server.request_timeout_ms` | `4000`, `5000` |
 | `video.codec`, `profile`, `pixel_format` | `hevc`, `main10`, `p010le` |
 | `video.width`, `height`, `fps`, `bitrate_kbps` | `3840`, `2160`, `60`, `40000` |
 | `video.constant_bit_rate`, `gop_size`, `bframes`, `realtime` | `true`, `120`, `0`, `true` |

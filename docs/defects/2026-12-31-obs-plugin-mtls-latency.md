@@ -1440,6 +1440,17 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Fix or disposition: Accepted environmental limitation, not fixed in Phase 22. The 18 passing `core/v2` tests cover config, probe echo, HTTP, redaction, preflight, shutdown, termination, timer, startup, ffi ABI, gpu timing, protocol/consts/ABI probes, discontinuity, and dynamic-linkage checks. Server Rust behavior is unchanged from Phases 1–21; prior-phase verification records and the passing `//tools/obs-plugin:obs_components_test` (56 tests) cover the remaining components.
 - Regression test: `//core/v2:config_test`, `//core/v2:probe_echo_test`, `//core/v2:http_test`, `//core/v2:redaction_test`, `//core/v2:preflight_test`, `//core/v2:shutdown_test`, `//core/v2:termination_test`, `//core/v2:timer_test`, `//core/v2:startup_test`, `//core/v2:ffi_abi_test`, `//core/v2:gpu_timing_test`, `//core/v2:discontinuity_test`, `//core/v2:abi_probe_test`, `//core/v2:consts_probe_test`, `//core/v2:protocol_probe_test`, `//core/v2:dynamic_linkage_amd64_test`, `//core/v2:dynamic_linkage_arm64_test`, `//core/v2:dynamic_linkage_negative_test`.
 
+### D-22-08 — PR #67 review: README kept committed production controller URL and host defaults
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 22
+- Date: 2027-01-02
+- Evidence: PR #67 review comment on `README.md:1376`: do not commit the production identifier/default. `README.md` documented the shared controller URL as `https://strim.cmposer.cc:4000` with a production default, and the OBS plugin defaults table listed `strim.cmposer.cc` as the default `server.host`, after Phases 17-19 removed the committed defaults from the Stream Deck plugin, CLI, and OpenCode plugin.
+- Root cause: The Phase 22 documentation was written before the Phase 17-19 Option 1 fixes removed the committed controller host/URL defaults, so the shared paragraph and OBS table still repeated pre-fix defaults.
+- Fix or disposition: Closed. The shared client paragraph now states the controller URL is `https://<server.host>:<controller_port>`, `server.host` is required in `streamer.json` with no default, the CLI requires `strimserverBaseUrl`, the OpenCode plugin requires `controllerUrl`, and there is no default controller URL. The OBS plugin defaults table lists `server.host` as required (no default). The Stream Deck paragraph and CLI section already use the required wording merged from Phases 17-18, and `tools/opencode-plugin/README.md` merged from Phase 19 carries the required `controllerUrl` wording with no default.
+- Regression test: `git grep -n 'strim.cmposer.cc' README.md tools/opencode-plugin/README.md` -> only operator `pki init --hostname strim.cmposer.cc` examples and the operator PKI hostname default text remain; no controller URL or host default; `git diff --check` clean.
+
 ### Phase 22 verification record
 
 - `bazel test //core:all //deploy/... --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors --keep_going` -> `Executed 15 out of 15 tests: 15 tests pass.` The only build error is `@@stackctl+//core/cli/dispatch:stackctl` CppLink `ProcessFdQuotaExceeded` (D-22-05).
