@@ -7,7 +7,7 @@
   "kind_definition": "kind=version when `version` holds a version/tag/commit/date/AMI-id/epoch; kind=integrity when `version` holds a sha256/sha digest",
   "tracked_now_definition": "tracked_now=true when the CURRENT (committed-baseline) check-deps pipeline already surfaces this (source,file,name) pin: the extractorimpl extractors plus the native go list -u / pnpm outdated batch resolver registered in main.go. false = a new extractor (this wave: custom-rule parsing, extra script pins, .env, manifest, CI with: inputs, lockfile-transitive inventory, third_party pin.json) must surface it.",
   "by_source": {
-    "MODULE.bazel:http_archive": 15,
+    "MODULE.bazel:http_archive": 13,
     "MODULE.bazel:http_file": 4,
     "MODULE.bazel:bazel_dep": 13,
     "MODULE.bazel:single_version_override": 3,
@@ -25,8 +25,8 @@
     "lockfile transitive inventory": 3
   },
   "totals": {
-    "total": 110,
-    "tracked_now": 63,
+    "total": 108,
+    "tracked_now": 61,
     "to_add": 47,
     "sources": 16
   },
@@ -92,22 +92,6 @@
       "file": "MODULE.bazel",
       "name": "yyjson:sha256",
       "version": "34e0f62a2bc11ab20d601e8ca1cc2b2079503aa45119a19133d89d19b94a0fae",
-      "kind": "integrity",
-      "tracked_now": true
-    },
-    {
-      "source": "MODULE.bazel:http_archive",
-      "file": "MODULE.bazel",
-      "name": "libsrt",
-      "version": "1.5.7",
-      "kind": "version",
-      "tracked_now": true
-    },
-    {
-      "source": "MODULE.bazel:http_archive",
-      "file": "MODULE.bazel",
-      "name": "libsrt:sha256",
-      "version": "017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b",
       "kind": "integrity",
       "tracked_now": true
     },

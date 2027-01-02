@@ -8,7 +8,6 @@ import {
    ConfigError,
    DEFAULT_CONTROLLER_PORT,
    DEFAULT_REQUEST_TIMEOUT_MS,
-   DEFAULT_SERVER_HOST,
    deriveBaseUrl,
    endpointsFor,
    formatError,
@@ -47,32 +46,43 @@ function writePki(pkiDir: string): PkiPaths {
    return paths;
 }
 
-test("parseStreamerConfig fills defaults for an empty object", () => {
-   assert.deepEqual(parseStreamerConfig("{}"), {
-      host: DEFAULT_SERVER_HOST,
-      controllerPort: DEFAULT_CONTROLLER_PORT,
-      requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
-   });
+test("parseStreamerConfig requires server.host", () => {
+   assert.throws(() => parseStreamerConfig("{}"), /server\.host is required/);
+   assert.throws(
+      () => parseStreamerConfig(JSON.stringify({ server: {} })),
+      /server\.host is required/,
+   );
+});
+
+test("parseStreamerConfig rejects empty server.host", () => {
+   assert.throws(
+      () => parseStreamerConfig(JSON.stringify({ server: { host: "" } })),
+      /server\.host must not be empty/,
+   );
+   assert.throws(
+      () => parseStreamerConfig(JSON.stringify({ server: { host: "   " } })),
+      /server\.host must not be empty/,
+   );
 });
 
 test("parseStreamerConfig reads server settings and ignores unrelated keys", () => {
    const settings = parseStreamerConfig(
       JSON.stringify({
          schema_version: 1,
-         server: { host: "strim.example.com", controller_port: 4443, request_timeout_ms: 1500 },
+         server: { host: "controller.example.test", controller_port: 4443, request_timeout_ms: 1500 },
          video: { width: 1920 },
       }),
    );
    assert.deepEqual(settings, {
-      host: "strim.example.com",
+      host: "controller.example.test",
       controllerPort: 4443,
       requestTimeoutMs: 1500,
    });
 });
 
 test("parseStreamerConfig fills missing server keys with defaults", () => {
-   const settings = parseStreamerConfig(JSON.stringify({ server: { host: "strim.example.com" } }));
-   assert.equal(settings.host, "strim.example.com");
+   const settings = parseStreamerConfig(JSON.stringify({ server: { host: "controller.example.test" } }));
+   assert.equal(settings.host, "controller.example.test");
    assert.equal(settings.controllerPort, DEFAULT_CONTROLLER_PORT);
    assert.equal(settings.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
 });
@@ -93,9 +103,9 @@ test("parseStreamerConfig rejects plaintext or malformed hosts", () => {
       "",
       "  ",
       "http://localhost",
-      "https://strim.example.com",
-      "strim.example.com:4000",
-      "strim.example.com/path",
+      "https://controller.example.test",
+      "controller.example.test:4000",
+      "controller.example.test/path",
       "bad host",
       42,
    ]) {
@@ -110,7 +120,9 @@ test("parseStreamerConfig rejects plaintext or malformed hosts", () => {
 test("parseStreamerConfig rejects out-of-range controller ports", () => {
    for (const port of [0, 65536, -1, 4000.5, "4000"]) {
       assert.throws(
-         () => parseStreamerConfig(JSON.stringify({ server: { controller_port: port } })),
+         () => parseStreamerConfig(
+            JSON.stringify({ server: { host: "controller.example.test", controller_port: port } }),
+         ),
          /server.controller_port/,
       );
    }
@@ -119,25 +131,36 @@ test("parseStreamerConfig rejects out-of-range controller ports", () => {
 test("parseStreamerConfig rejects out-of-range request timeouts", () => {
    for (const timeout of [0, 600_001, 1.5, "5000"]) {
       assert.throws(
-         () => parseStreamerConfig(JSON.stringify({ server: { request_timeout_ms: timeout } })),
+         () => parseStreamerConfig(
+            JSON.stringify({ server: { host: "controller.example.test", request_timeout_ms: timeout } }),
+         ),
          /server.request_timeout_ms/,
       );
    }
 });
 
-test("loadStreamerSettings returns defaults when streamer.json is absent", () => {
+test("loadStreamerSettings fails when streamer.json is absent", () => {
    withTempDir((root) => {
-      const settings = loadStreamerSettings(join(root, "missing", "streamer.json"));
-      assert.equal(settings.host, DEFAULT_SERVER_HOST);
-      assert.equal(settings.controllerPort, DEFAULT_CONTROLLER_PORT);
+      assert.throws(
+         () => loadStreamerSettings(join(root, "missing", "streamer.json")),
+         /streamer\.json is missing/,
+      );
+   });
+});
+
+test("loadStreamerSettings fails when streamer.json is unreadable", () => {
+   withTempDir((root) => {
+      const path = join(root, "streamer.json");
+      mkdirSync(path);
+      assert.throws(() => loadStreamerSettings(path), /cannot read streamer\.json/);
    });
 });
 
 test("loadStreamerSettings reads streamer.json and rejects invalid content", () => {
    withTempDir((root) => {
       const path = join(root, "streamer.json");
-      writeFileSync(path, JSON.stringify({ server: { host: "strim.example.com", controller_port: 4001 } }));
-      assert.equal(loadStreamerSettings(path).host, "strim.example.com");
+      writeFileSync(path, JSON.stringify({ server: { host: "controller.example.test", controller_port: 4001 } }));
+      assert.equal(loadStreamerSettings(path).host, "controller.example.test");
       assert.equal(loadStreamerSettings(path).controllerPort, 4001);
       writeFileSync(path, "{ not json");
       assert.throws(() => loadStreamerSettings(path), /invalid streamer.json/);
@@ -213,13 +236,13 @@ test("tlsOptions verifies the server and carries client credentials", () => {
 });
 
 test("deriveBaseUrl and endpointsFor always produce HTTPS and WSS URLs", () => {
-   const settings = { host: "strim.cmposer.cc", controllerPort: 4000, requestTimeoutMs: 5000 };
-   assert.equal(deriveBaseUrl(settings), "https://strim.cmposer.cc:4000");
+   const settings = { host: "controller.example.test", controllerPort: 4000, requestTimeoutMs: 5000 };
+   assert.equal(deriveBaseUrl(settings), "https://controller.example.test:4000");
    const endpoints = endpointsFor(settings);
-   assert.equal(endpoints.healthz, "https://strim.cmposer.cc:4000/healthz");
-   assert.equal(endpoints.control, "https://strim.cmposer.cc:4000/control");
-   assert.equal(endpoints.status, "https://strim.cmposer.cc:4000/status");
-   assert.equal(endpoints.subscribe, "wss://strim.cmposer.cc:4000/subscribe");
+   assert.equal(endpoints.healthz, "https://controller.example.test:4000/healthz");
+   assert.equal(endpoints.control, "https://controller.example.test:4000/control");
+   assert.equal(endpoints.status, "https://controller.example.test:4000/status");
+   assert.equal(endpoints.subscribe, "wss://controller.example.test:4000/subscribe");
    for (const url of Object.values(endpoints)) {
       assert.equal(url.startsWith("http://"), false);
       assert.equal(url.startsWith("ws://"), false);
@@ -249,12 +272,12 @@ test("loadClientContext wires streamer.json, sibling pki, and TLS options", () =
       mkdirSync(configDir, { recursive: true });
       writeFileSync(
          join(configDir, "streamer.json"),
-         JSON.stringify({ schema_version: 1, server: { host: "strim.example.com", controller_port: 4443 } }),
+         JSON.stringify({ schema_version: 1, server: { host: "controller.example.test", controller_port: 4443 } }),
       );
       const paths = writePki(join(configDir, "pki"));
       const context = loadClientContext({ XDG_CONFIG_HOME: root });
-      assert.equal(context.endpoints.control, "https://strim.example.com:4443/control");
-      assert.equal(context.endpoints.subscribe, "wss://strim.example.com:4443/subscribe");
+      assert.equal(context.endpoints.control, "https://controller.example.test:4443/control");
+      assert.equal(context.endpoints.subscribe, "wss://controller.example.test:4443/subscribe");
       assert.deepEqual(context.pki, paths);
       assert.equal(context.tls.rejectUnauthorized, true);
       assert.equal(context.tls.cert, CERT_PEM);
@@ -263,10 +286,12 @@ test("loadClientContext wires streamer.json, sibling pki, and TLS options", () =
    });
 });
 
-test("loadClientContext defaults to strim.cmposer.cc when streamer.json is absent", () => {
+test("loadClientContext fails when streamer.json is absent", () => {
    withTempDir((root) => {
       writePki(join(root, "strimserver", "pki"));
-      const context = loadClientContext({ XDG_CONFIG_HOME: root });
-      assert.equal(context.endpoints.status, `https://${DEFAULT_SERVER_HOST}:${DEFAULT_CONTROLLER_PORT}/status`);
+      assert.throws(
+         () => loadClientContext({ XDG_CONFIG_HOME: root }),
+         /streamer\.json is missing/,
+      );
    });
 });

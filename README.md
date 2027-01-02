@@ -493,7 +493,7 @@ A process restart starts a fresh idle lifecycle (boot grace restarts).
 | Rust toolchain | GNU targets `x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu` (registered in `MODULE.bazel`) | Builds `//core/v2:strimserver` and its tests |
 | Go toolchain | `go 1.27.5` (rules_go `go_sdk`) | Build-time repository and deployment tooling (for example `//deploy/aws:stackctl`, dependency checks, and release helpers) |
 | [Bazel](https://bazel.build) | `9.4.0` (pinned in `.bazelversion`; launched via Bazelisk) | Build system for every target; downloads the pinned Rust, Go, Node.js, and other toolchains |
-| Vendored SRT | `1.5.7` (`@libsrt` `http_archive`, sha256 `017cd1e4…`) | Linked by `//core/v2:strimserver` for the in-process SRT listener |
+| Vendored SRT | pinned in `third_party/libsrt/pin.json` (`@libsrt` via the `libsrt` module extension, sha256 `017cd1e4…`) | Linked by `//core/v2:strimserver` for the in-process SRT listener |
 | Vendored FDK AAC | `3.0.0` (`@libfdk_aac` `http_archive`, sha256 `8538ea8f…`) | Linked by `//core/v2:strimserver` for AAC encoding |
 | Vendored libav | `1a748fe` (`@libav` commit archive, sha256 `519e42c1…`) | FFmpeg `libav*` family (avutil/avcodec/avformat/avfilter/swresample/swscale) linked directly by `//core/v2:strimserver` |
 | Vendored serde | `1.0.229` (plus serde_json `1.0.154` closure; each crate is its own crates.io archive pinned in the single central `third_party/rust/pins.json` and fetched by `third_party/rust/rust_crate.bzl`, exposed through the split packages `third_party/serde`, `third_party/serde_core`, `third_party/serde_derive`, and `third_party/serde_json`) | Rust JSON/serialization rlibs for `//core/v2` |
@@ -1530,7 +1530,7 @@ The plugin reads its non-secret controller settings from the
 shared `streamer.json` in the strimserver config directory
 (`$XDG_CONFIG_HOME/strimserver/streamer.json`, falling back
 to `~/.config/strimserver/streamer.json`): `server.host`
-(default `strim.cmposer.cc`) and `server.controller_port`
+(required) and `server.controller_port`
 (default `4000`, matching `CONTROLLER_HTTP_PORT`). Client
 credentials come from `client.crt`, `client.key`, and
 `ca.crt` in the sibling `pki/` directory, or in
@@ -1558,8 +1558,8 @@ with mutual TLS. Its settings live in
 `~/.config/strimserver/config.json`:
 
 - `opencodeApiToken` (required): bearer token for the inference API.
-- `strimserverBaseUrl` (optional): controller base URL, default
-  `https://strim.cmposer.cc:4000`. Plaintext `http` URLs are rejected.
+- `strimserverBaseUrl` (required): controller base URL. Plaintext `http`
+  URLs are rejected.
 - `strimserverAuthToken` (optional): bearer token sent to the
   controller alongside the client certificate.
 

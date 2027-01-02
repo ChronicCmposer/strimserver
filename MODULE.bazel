@@ -296,23 +296,16 @@ http_archive(
     url = "https://github.com/ibireme/yyjson/archive/refs/tags/0.13.0.tar.gz",
 )
 
-# Haivision SRT 1.5.7 (MPL-2.0). Static C/C++ SRT core with the OpenSSL EVP
-# crypto backend (cryspr-openssl-evp), no bonding, POSIX sync; sources per
-# upstream srtcore/filelist.maf + haicrypt/filelist-openssl-evp.maf. version.h is
-# configure-generated upstream, so the committed third_party/libsrt/version.h
-# is overlaid at the repo root (srtcore/srt.h includes it as "version.h").
-# The archive extracts to srt-1.5.7 (pin name "srt"), while the Bazel repo and
-# package are "libsrt".
-http_archive(
-    name = "libsrt",
-    build_file = "//third_party/libsrt:BUILD.srt",
-    files = {
-        "version.h": "//third_party/libsrt:version.h",
-    },
-    sha256 = "017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b",
-    strip_prefix = "srt-1.5.7",
-    url = "https://github.com/Haivision/srt/archive/refs/tags/v1.5.7.tar.gz",
-)
+# Haivision SRT (MPL-2.0). Static C/C++ SRT core with the OpenSSL EVP crypto
+# backend (cryspr-openssl-evp), no bonding, POSIX sync; sources per upstream
+# srtcore/filelist.maf + haicrypt/filelist-openssl-evp.maf.
+# third_party/libsrt/pin.json is the single source of truth for the archive
+# pin; the extension generates version.h from the extracted srtcore/version.h.in
+# and writes BUILD.srt as the fetched repository's root BUILD.bazel. The pin
+# name is "srt" while the Bazel repo and package are "libsrt".
+libsrt = use_extension("//third_party/libsrt:libsrt-module-extension.bzl", "libsrt")
+libsrt.archive(name = "libsrt", pin = "//third_party/libsrt:pin.json")
+use_repo(libsrt, "libsrt")
 
 # Fraunhofer FDK AAC 3.0.0 (custom FDK AAC license, see NOTICE). Only the
 # classic cpp/ fdk-aac library is built; the separate xhe-aac library that
