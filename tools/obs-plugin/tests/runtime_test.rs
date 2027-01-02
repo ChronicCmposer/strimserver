@@ -6,6 +6,7 @@ const DESCRIPTOR_JSON: &str = r#"{"schema_version":1,"srt":{"port":9000,"streami
 
 fn config() -> StreamerConfig {
     let mut config = StreamerConfig::default();
+    config.server.host = "controller.example.test".to_owned();
     config.video.width = 16;
     config.video.height = 8;
     config.video.fps = 60;

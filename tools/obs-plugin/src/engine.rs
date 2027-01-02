@@ -333,14 +333,13 @@ fn set_shared_error(shared: &EngineShared, message: String) {
 }
 
 fn load_config() -> Result<StreamerConfig, String> {
-    let Some(path) = config_path() else {
-        return Ok(StreamerConfig::default());
-    };
-    if path.exists() {
-        StreamerConfig::from_file(&path).map_err(|error| error.to_string())
-    } else {
-        Ok(StreamerConfig::default())
+    let path = config_path().ok_or_else(|| {
+        "cannot determine streamer.json path: set XDG_CONFIG_HOME or HOME".to_owned()
+    })?;
+    if !path.exists() {
+        return Err(format!("streamer.json is missing: {}", path.display()));
     }
+    StreamerConfig::from_file(&path).map_err(|error| error.to_string())
 }
 
 fn config_path() -> Option<PathBuf> {
