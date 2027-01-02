@@ -102,12 +102,6 @@
     "until": "2027-06-30"
   },
   {
-    "id": "tool-binary/libsrt",
-    "file": "MODULE.bazel",
-    "reason": "libsrt source archive fetched by MODULE.bazel's http_archive; the same pin is audited through third_party/libsrt/pin.json, and no automated upstream resolver is wired. Re-evaluate when an SRT resolver is added.",
-    "until": "2027-06-30"
-  },
-  {
     "id": "tool-binary/libfdk_aac",
     "file": "MODULE.bazel",
     "reason": "Fraunhofer FDK AAC source archive fetched by MODULE.bazel's http_archive; the same pin is audited through third_party/libfdk_aac/pin.json, and no automated upstream resolver is wired. Re-evaluate when an fdk-aac resolver is added.",

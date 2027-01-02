@@ -39,7 +39,6 @@ export const CLIENT_CERT_FILE = "client.crt"
 export const CLIENT_KEY_FILE = "client.key"
 export const CA_CERT_FILE = "ca.crt"
 
-const DEFAULT_CONTROLLER_URL = "https://strim.cmposer.cc:4000"
 const DEFAULT_REQUEST_TIMEOUT_MS = 10000
 const MIN_REQUEST_TIMEOUT_MS = 1000
 const MAX_REQUEST_TIMEOUT_MS = 60000
@@ -153,7 +152,12 @@ export function normalizeConfig(
   const resolvedUrl = firstNonEmptyString(
     resolvedOptions.controllerUrl,
     env.STRIMSERVER_CONTROLLER_URL,
-  ) ?? DEFAULT_CONTROLLER_URL
+  )
+  if (resolvedUrl === undefined) {
+    throw new ConfigError(
+      "controllerUrl is required: set the controllerUrl option or STRIMSERVER_CONTROLLER_URL",
+    )
+  }
 
   const token = firstNonEmptyString(
     resolvedOptions.token,

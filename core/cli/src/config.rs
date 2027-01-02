@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::theme::Color;
 
-pub const DEFAULT_STRIMSERVER_BASE_URL: &str = "https://strim.cmposer.cc:4000";
 pub const DEFAULT_INFERENCE_BASE_URL: &str = "https://opencode.ai/inference/go/openai/v1";
 pub const DEFAULT_MODEL: &str = "deepseek-v4.1-flash-fast";
 pub const DEFAULT_TEXT_COLOR: &str = "#ffffff";
@@ -48,10 +47,6 @@ impl From<io::Error> for ConfigError {
     }
 }
 
-fn default_strimserver_base_url() -> String {
-    DEFAULT_STRIMSERVER_BASE_URL.to_owned()
-}
-
 fn default_inference_base_url() -> String {
     DEFAULT_INFERENCE_BASE_URL.to_owned()
 }
@@ -80,7 +75,6 @@ fn default_agent_response_color() -> String {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
     pub opencode_api_token: String,
-    #[serde(default = "default_strimserver_base_url")]
     pub strimserver_base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strimserver_auth_token: Option<String>,
@@ -281,15 +275,12 @@ where
         return Err(ConfigError::new("opencodeApiToken must not be empty"));
     }
 
-    let base_prompt = format!("strimserverBaseUrl [{DEFAULT_STRIMSERVER_BASE_URL}]: ");
-    prompt.write_all(base_prompt.as_bytes())?;
+    prompt.write_all(b"strimserverBaseUrl: ")?;
     prompt.flush()?;
     let base_url = read_line(false)?;
-    let base_url = if base_url.trim().is_empty() {
-        DEFAULT_STRIMSERVER_BASE_URL.to_owned()
-    } else {
-        base_url
-    };
+    if base_url.trim().is_empty() {
+        return Err(ConfigError::new("strimserverBaseUrl must not be empty"));
+    }
 
     let config = Config::with_required(token, base_url).validate()?;
     Config::write_atomic(path, &config)?;
