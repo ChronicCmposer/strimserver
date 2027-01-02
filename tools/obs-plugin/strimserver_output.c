@@ -1,4 +1,5 @@
 #include <obs-module.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -29,7 +30,8 @@ extern bool strimserver_engine_error(struct strimserver_engine *engine, char *er
 struct strimserver_output {
 	obs_output_t *output;
 	struct strimserver_engine *engine;
-	char last_logged_error[512];
+	pthread_mutex_t error_mutex;
+	char last_reported_error[512];
 };
 
 static obs_output_t *active_output;
@@ -102,14 +104,15 @@ static void check_engine_error(struct strimserver_output *context)
 
 	if (!context || !context->output || !context->engine)
 		return;
+	pthread_mutex_lock(&context->error_mutex);
 	error[0] = '\0';
-	if (!strimserver_engine_error(context->engine, error, sizeof(error)))
-		return;
-	obs_output_set_last_error(context->output, error);
-	if (strcmp(context->last_logged_error, error) != 0) {
-		snprintf(context->last_logged_error, sizeof(context->last_logged_error), "%s", error);
+	if (strimserver_engine_error(context->engine, error, sizeof(error)) &&
+	    strcmp(context->last_reported_error, error) != 0) {
+		snprintf(context->last_reported_error, sizeof(context->last_reported_error), "%s", error);
+		obs_output_set_last_error(context->output, error);
 		blog(LOG_WARNING, "strimserver: %s", error);
 	}
+	pthread_mutex_unlock(&context->error_mutex);
 }
 
 static const char *strimserver_output_get_name(void *type_data)
@@ -127,6 +130,10 @@ static void *strimserver_output_create(obs_data_t *settings, obs_output_t *outpu
 	context = bzalloc(sizeof(*context));
 	if (!context)
 		return NULL;
+	if (pthread_mutex_init(&context->error_mutex, NULL) != 0) {
+		bfree(context);
+		return NULL;
+	}
 	context->output = output;
 	{
 		char error[512];
@@ -183,6 +190,7 @@ static void strimserver_output_destroy(void *data)
 		strimserver_engine_destroy(context->engine);
 		context->engine = NULL;
 	}
+	pthread_mutex_destroy(&context->error_mutex);
 	bfree(context);
 }
 
@@ -193,7 +201,9 @@ static bool strimserver_output_start(void *data)
 
 	if (!context || !context->engine)
 		return false;
-	context->last_logged_error[0] = '\0';
+	pthread_mutex_lock(&context->error_mutex);
+	context->last_reported_error[0] = '\0';
+	pthread_mutex_unlock(&context->error_mutex);
 	error[0] = '\0';
 	if (!strimserver_engine_start(context->engine, error, sizeof(error))) {
 		const char *message = error[0] ? error : "failed to start runtime engine";
