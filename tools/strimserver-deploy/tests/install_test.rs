@@ -156,6 +156,13 @@ impl Fixture {
             self.client_pki.display().to_string(),
         ]
     }
+
+    fn install_args_with_host(&self, host: &str) -> Vec<String> {
+        let mut args = self.install_args();
+        args.push("--host".to_owned());
+        args.push(host.to_owned());
+        args
+    }
 }
 
 impl Drop for Fixture {
@@ -541,8 +548,13 @@ fn rerun_is_idempotent_and_reuses_installed_pki() {
     fs::create_dir_all(profile.parent().unwrap()).expect("create profile dir");
     fs::write(&profile, &original).expect("write profile");
 
-    let (code, stdout, stderr) = run_cli(&fixture.install_args(), &fixture.env, &fixture.settings);
+    let (code, stdout, stderr) =
+        run_cli(&fixture.install_args_with_host("controller.example.test"), &fixture.env, &fixture.settings);
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    assert_eq!(
+        read_json(&fixture.config_path())["server"]["host"],
+        json!("controller.example.test")
+    );
     let config_before = fs::read(fixture.config_path()).expect("read config");
     let profile_before = fs::read(&profile).expect("read migrated profile");
     let backup_path = PathBuf::from(format!("{}.bak", profile.display()));
@@ -591,11 +603,13 @@ fn complete_config_is_preserved_byte_for_byte_and_mode_is_tightened() {
     )
     .expect("widen config dir mode");
 
-    let (code, stdout, stderr) = run_cli(&fixture.install_args(), &fixture.env, &fixture.settings);
+    let (code, stdout, stderr) =
+        run_cli(&fixture.install_args_with_host("ignored.example.test"), &fixture.env, &fixture.settings);
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
     assert!(stdout.contains("preserved"));
     assert!(stdout.contains("streamer.json added keys: none"));
     assert_eq!(fs::read(&config_path).expect("read config"), bytes);
+    assert_eq!(read_json(&config_path)["server"]["host"], json!("custom.example.test"));
     assert_eq!(mode(&config_path), 0o600);
     assert_eq!(mode(config_path.parent().unwrap()), 0o700);
 }
@@ -765,7 +779,42 @@ fn pki_validation_failure_and_invalid_inputs_do_not_write() {
 }
 
 #[test]
-fn invalid_legacy_host_warns_and_installs_default_config() {
+fn install_requires_explicit_host_when_config_and_legacy_are_absent() {
+    let fixture = Fixture::new("missing-host");
+    let (code, stdout, stderr) = run_cli(&fixture.install_args(), &fixture.env, &fixture.settings);
+    assert_eq!(code, 1, "stdout={stdout} stderr={stderr}");
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("server.host is required"));
+    assert!(stderr.contains("--host HOST"));
+    assert!(!fixture.config_path().exists());
+    assert!(!fixture.pki_dir().exists());
+    assert!(!fixture.app_support.exists());
+
+    let (code, stdout, stderr) = run_cli(
+        &fixture.install_args_with_host("http://not-a-host.example/path"),
+        &fixture.env,
+        &fixture.settings,
+    );
+    assert_eq!(code, 1, "stdout={stdout} stderr={stderr}");
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("invalid --host value"));
+    assert!(!fixture.config_path().exists());
+    assert!(!fixture.pki_dir().exists());
+
+    let (code, stdout, stderr) = run_cli(
+        &fixture.install_args_with_host("controller.example.test"),
+        &fixture.env,
+        &fixture.settings,
+    );
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    assert_eq!(
+        read_json(&fixture.config_path())["server"]["host"],
+        json!("controller.example.test")
+    );
+}
+
+#[test]
+fn invalid_legacy_host_warns_and_requires_explicit_host() {
     let fixture = Fixture::new("invalid-legacy-host");
     fs::create_dir_all(fixture.legacy_env_path().parent().unwrap()).expect("create legacy dir");
     fs::write(
@@ -775,12 +824,24 @@ fn invalid_legacy_host_warns_and_installs_default_config() {
     .expect("write legacy env");
 
     let (code, stdout, stderr) = run_cli(&fixture.install_args(), &fixture.env, &fixture.settings);
+    assert_eq!(code, 1, "stdout={stdout} stderr={stderr}");
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("server.host is required"));
+    assert!(!fixture.config_path().exists());
+    assert!(fixture.legacy_env_path().exists());
+
+    let (code, stdout, stderr) = run_cli(
+        &fixture.install_args_with_host("controller.example.test"),
+        &fixture.env,
+        &fixture.settings,
+    );
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
     assert!(stderr.contains("warning: ignoring invalid STRIMSERVER_HOST"));
     assert!(stderr.contains(&fixture.legacy_env_path().display().to_string()));
     assert!(!stdout.contains("migrated STRIMSERVER_HOST"));
     let config = read_json(&fixture.config_path());
-    let expected = default_config_value().expect("default config");
+    let mut expected = default_config_value().expect("default config");
+    expected["server"]["host"] = json!("controller.example.test");
     assert_eq!(config, expected);
     assert!(!fixture.legacy_env_path().exists());
 }
@@ -830,7 +891,8 @@ fn profile_migration_handles_nested_references_and_warns_per_bad_file() {
         .join("notes.txt");
     fs::write(&non_json, b"com.chroniccmposer.strimserver").expect("write non-json");
 
-    let (code, stdout, stderr) = run_cli(&fixture.install_args(), &fixture.env, &fixture.settings);
+    let (code, stdout, stderr) =
+        run_cli(&fixture.install_args_with_host("controller.example.test"), &fixture.env, &fixture.settings);
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
     assert!(stdout.contains("migrated Stream Deck profile"));
     assert!(stderr.contains(&bad_one.display().to_string()));
@@ -897,12 +959,14 @@ fn install_is_rejected_outside_macos_and_help_is_available() {
     assert_eq!(code, 0, "stderr={stderr}");
     assert!(stdout.contains("install"));
     assert!(stdout.contains("--pki-dir"));
+    assert!(stdout.contains("--host HOST"));
+    assert!(stdout.contains("server.host"));
     assert!(stdout.contains("macOS"));
     assert!(stderr.is_empty());
 
     let (code, stdout, stderr) = run_cli(&args(&["--help"]), &env, &settings);
     assert_eq!(code, 0, "stderr={stderr}");
-    assert!(stdout.contains("install [--pki-dir DIR]"));
+    assert!(stdout.contains("install [--pki-dir DIR] [--host HOST]"));
     assert!(stdout.contains("pki init"));
     assert!(stdout.contains("pki issue-client"));
 
@@ -918,6 +982,12 @@ fn install_is_rejected_outside_macos_and_help_is_available() {
     let (code, _, stderr) = run_cli(&args(&["install", "--pki-dir="]), &env, &settings);
     assert_eq!(code, 2);
     assert!(stderr.contains("non-empty value"));
+    let (code, _, stderr) = run_cli(&args(&["install", "--host"]), &env, &settings);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("requires a value"));
+    let (code, _, stderr) = run_cli(&args(&["install", "--host="]), &env, &settings);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("non-empty value"));
 }
 
 #[test]
@@ -926,6 +996,7 @@ fn library_install_validates_before_writing_and_reports_summary() {
     let summary = install::install(
         InstallOptions {
             pki_dir: Some(fixture.client_pki.clone()),
+            host: Some("controller.example.test".to_owned()),
         },
         &fixture.env,
         &fixture.settings,
@@ -933,7 +1004,17 @@ fn library_install_validates_before_writing_and_reports_summary() {
     .expect("install summary");
     assert!(summary.config_created);
     assert!(summary.pki_installed);
-    assert!(summary.added_config_keys.contains(&"server".to_owned()));
+    assert!(
+        summary
+            .added_config_keys
+            .contains(&"server.controller_port".to_owned())
+    );
+    assert!(
+        summary
+            .added_config_keys
+            .contains(&"server.request_timeout_ms".to_owned())
+    );
+    assert!(!summary.added_config_keys.contains(&"server.host".to_owned()));
     assert!(summary.removed_artifacts.is_empty());
     assert!(summary.warnings.is_empty());
     assert_eq!(summary.config_path, fixture.config_path());
