@@ -154,6 +154,55 @@ func assertNoTlsLeftovers(t *testing.T, nvmeMount string) {
 	}
 }
 
+func TestSsmJsonValueDecodesEscapes(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "pem newlines",
+			input: `{"Parameter":{"Type":"SecureString","Value":"-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n","Version":3}}`,
+			want:  "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n",
+		},
+		{
+			name:  "json escapes",
+			input: `{"Value":"quote:\" slash:\/ backslash:\\ tab:\t newline:\n cr:\r end"}`,
+			want:  "quote:\" slash:/ backslash:\\ tab:\t newline:\n cr:\r end",
+		},
+		{
+			name:  "unicode escapes",
+			input: `{"Value":"A\u0042\u00e9\ud83d\ude00"}`,
+			want:  "ABé\U0001F600",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newTLSFixture(t)
+			result := fixture.run(t, `printf '%s' "$SSM_JSON" | ssm_json_value`, map[string]string{"SSM_JSON": test.input})
+			requirePhase9Success(t, result, "ssm_json_value")
+			if result.Stdout != test.want {
+				t.Errorf("ssm_json_value output = %q, want %q", result.Stdout, test.want)
+			}
+		})
+	}
+}
+
+func TestSsmJsonValueRejectsMalformedPayloads(t *testing.T) {
+	for _, input := range []string{
+		`{"Parameter":{}}`,
+		`{"Value":"bad\qescape"}`,
+		`{"Value":"unterminated}`,
+		`{"Value":"\u12"}`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			fixture := newTLSFixture(t)
+			result := fixture.run(t, `printf '%s' "$SSM_JSON" | ssm_json_value`, map[string]string{"SSM_JSON": input})
+			requirePhase9Failure(t, result, "malformed ssm_json_value input")
+		})
+	}
+}
+
 func TestFetchTlsMaterialWritesPinnedFiles(t *testing.T) {
 	fixture := newTLSFixture(t)
 	fetchLog := filepath.Join(fixture.session.WorkDir, "fetch.log")

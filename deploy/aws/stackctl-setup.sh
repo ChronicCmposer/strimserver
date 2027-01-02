@@ -76,6 +76,84 @@ hmac_sha256_hex() {
       | cut -d' ' -f1
 }
 
+ssm_json_value() {
+   awk '
+function hex_value(hex,   i, c, d, v) {
+   if (length(hex) != 4) return -1
+   v = 0
+   for (i = 1; i <= 4; i++) {
+      c = tolower(substr(hex, i, 1))
+      d = index("0123456789abcdef", c) - 1
+      if (d < 0) return -1
+      v = v * 16 + d
+   }
+   return v
+}
+function utf8_char(code) {
+   if (code < 128) return sprintf("%c", code)
+   if (code < 2048) return sprintf("%c%c", 192 + int(code / 64), 128 + code % 64)
+   if (code < 65536) return sprintf("%c%c%c", 224 + int(code / 4096), 128 + int(code / 64) % 64, 128 + code % 64)
+   return sprintf("%c%c%c%c", 240 + int(code / 262144), 128 + int(code / 4096) % 64, 128 + int(code / 64) % 64, 128 + code % 64)
+}
+function is_ws(c) {
+   return c == " " || c == "\t" || c == "\n" || c == "\r"
+}
+{
+   json = (NR == 1 ? $0 : json "\n" $0)
+}
+END {
+   n = length(json)
+   key = "\"Value\""
+   start = index(json, key)
+   if (start == 0) exit 1
+   i = start + length(key)
+   while (i <= n && is_ws(substr(json, i, 1))) i++
+   if (substr(json, i, 1) != ":") exit 1
+   i++
+   while (i <= n && is_ws(substr(json, i, 1))) i++
+   if (substr(json, i, 1) != "\"") exit 1
+   i++
+   out = ""
+   closed = 0
+   while (i <= n) {
+      c = substr(json, i, 1)
+      i++
+      if (c == "\"") { closed = 1; break }
+      if (c != "\\") { out = out c; continue }
+      if (i > n) exit 1
+      e = substr(json, i, 1)
+      i++
+      if (e == "\"") out = out "\""
+      else if (e == "\\") out = out "\\"
+      else if (e == "/") out = out "/"
+      else if (e == "b") out = out sprintf("%c", 8)
+      else if (e == "f") out = out sprintf("%c", 12)
+      else if (e == "n") out = out "\n"
+      else if (e == "r") out = out "\r"
+      else if (e == "t") out = out "\t"
+      else if (e == "u") {
+         if (i + 3 > n) exit 1
+         code = hex_value(substr(json, i, 4))
+         i += 4
+         if (code < 0) exit 1
+         if (code >= 55296 && code <= 56319) {
+            if (substr(json, i, 2) != "\\u") exit 1
+            low = hex_value(substr(json, i + 2, 4))
+            if (low < 56320 || low > 57343) exit 1
+            i += 6
+            code = 65536 + (code - 55296) * 1024 + (low - 56320)
+         } else if (code >= 56320 && code <= 57343) {
+            exit 1
+         }
+         out = out utf8_char(code)
+      } else exit 1
+   }
+   if (!closed) exit 1
+   printf "%s", out
+}
+'
+}
+
 fetch_ssm_securestring() {
    local param="$1" region="$2"
    local role creds_json akid secret_key session_token
@@ -132,8 +210,9 @@ fetch_ssm_securestring() {
       --data "$body")" \
       || die "SSM GetParameter failed for ${param} (store it as a SecureString first)"
 
-   value="$(printf '%s' "$response" | sed -n 's/.*"Value"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-   [ -n "$value" ] || die "SSM returned no Value for ${param}"
+   if ! value="$(printf '%s' "$response" | ssm_json_value)"; then
+      die "SSM GetParameter returned a malformed response for ${param}"
+   fi
    printf '%s' "$value"
 }
 
