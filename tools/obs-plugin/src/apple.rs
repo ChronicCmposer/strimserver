@@ -30,7 +30,6 @@ type AudioConverterRef = *mut c_void;
 type SRTSOCKET = i32;
 
 const K_CF_NUMBER_SINT64_TYPE: c_int = 4;
-const K_CF_NUMBER_FLOAT64_TYPE: c_int = 6;
 const PIXEL_FORMAT_P010_VIDEO_RANGE: u32 = 0x7834_3230;
 const PIXEL_FORMAT_P010_FULL_RANGE: u32 = 0x7866_3230;
 const PIXEL_FORMAT_NV12_VIDEO_RANGE: u32 = 0x3432_3076;
@@ -131,18 +130,15 @@ unsafe extern "C" {
     static kCFAllocatorDefault: CFAllocatorRef;
     static kCFTypeDictionaryKeyCallBacks: u8;
     static kCFTypeDictionaryValueCallBacks: u8;
-    static kCFTypeArrayCallBacks: u8;
     static kCFBooleanTrue: CFTypeRef;
     static kCFBooleanFalse: CFTypeRef;
     static kVTCompressionPropertyKey_RealTime: CFStringRef;
     static kVTCompressionPropertyKey_AverageBitRate: CFStringRef;
     static kVTCompressionPropertyKey_ConstantBitRate: CFStringRef;
-    static kVTCompressionPropertyKey_DataRateLimits: CFStringRef;
     static kVTCompressionPropertyKey_MaxKeyFrameInterval: CFStringRef;
     static kVTCompressionPropertyKey_AllowFrameReordering: CFStringRef;
     static kVTCompressionPropertyKey_ProfileLevel: CFStringRef;
     static kVTCompressionPropertyKey_ExpectedFrameRate: CFStringRef;
-    static kVTCompressionPropertyKey_MaxFrameDelayCount: CFStringRef;
     static kVTProfileLevel_HEVC_Main10_AutoLevel: CFStringRef;
     static kVTProfileLevel_HEVC_Main_AutoLevel: CFStringRef;
     static kVTEncodeFrameOptionKey_ForceKeyFrame: CFStringRef;
@@ -163,12 +159,6 @@ unsafe extern "C" {
         key_callbacks: *const c_void,
         value_callbacks: *const c_void,
     ) -> CFDictionaryRef;
-    fn CFArrayCreate(
-        allocator: CFAllocatorRef,
-        values: *const *const c_void,
-        num_values: isize,
-        callbacks: *const c_void,
-    ) -> CFArrayRef;
     fn CFArrayGetCount(array: CFArrayRef) -> isize;
     fn CFArrayGetValueAtIndex(array: CFArrayRef, index: isize) -> *const c_void;
     fn CFDictionaryGetValue(dictionary: CFDictionaryRef, key: *const c_void) -> *const c_void;
@@ -319,6 +309,16 @@ pub struct VtVideoEncoder {
 
 unsafe impl Send for VtVideoEncoder {}
 
+fn property_status(name: &str, status: OSStatus) -> Result<(), String> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "VTSessionSetProperty({name}) failed with status {status}"
+        ))
+    }
+}
+
 impl VtVideoEncoder {
     pub fn new(config: &VideoConfig) -> Result<Self, String> {
         let pixel_format = config.pixel_format;
@@ -351,37 +351,55 @@ impl VtVideoEncoder {
             color_range: config.color_range,
             fps: config.fps,
         };
-        encoder.set_bool_property(unsafe { kVTCompressionPropertyKey_RealTime }, config.realtime)?;
-        encoder.set_number_property(
-            unsafe { kVTCompressionPropertyKey_AverageBitRate },
-            i64::from(config.bitrate_kbps) * 1000,
+        encoder.set_bool_property(
+            "RealTime",
+            unsafe { kVTCompressionPropertyKey_RealTime },
+            config.realtime,
         )?;
-        if config.constant_bit_rate {
-            encoder.set_bool_property(unsafe { kVTCompressionPropertyKey_ConstantBitRate }, true)?;
-        }
         encoder.set_number_property(
+            "MaxKeyFrameInterval",
             unsafe { kVTCompressionPropertyKey_MaxKeyFrameInterval },
             i64::from(config.gop_size),
         )?;
-        if config.bframes > 0 {
-            encoder.set_bool_property(unsafe { kVTCompressionPropertyKey_AllowFrameReordering }, true)?;
-        }
         encoder.set_number_property(
-            unsafe { kVTCompressionPropertyKey_MaxFrameDelayCount },
-            i64::from(config.bframes.max(0) + 1),
-        )?;
-        encoder.set_number_property(
+            "ExpectedFrameRate",
             unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
             i64::from(config.fps),
         )?;
-        encoder.set_string_property(unsafe { kVTCompressionPropertyKey_ProfileLevel }, profile)?;
+        if config.bframes > 0 {
+            encoder.set_bool_property(
+                "AllowFrameReordering",
+                unsafe { kVTCompressionPropertyKey_AllowFrameReordering },
+                true,
+            )?;
+        }
+        encoder.set_string_property(
+            "ProfileLevel",
+            unsafe { kVTCompressionPropertyKey_ProfileLevel },
+            profile,
+        )?;
         if config.constant_bit_rate {
-            encoder.set_data_rate_limit(config.bitrate_kbps)?;
+            encoder.set_number_property(
+                "ConstantBitRate",
+                unsafe { kVTCompressionPropertyKey_ConstantBitRate },
+                i64::from(config.bitrate_kbps) * 1000,
+            )?;
+        } else {
+            encoder.set_number_property(
+                "AverageBitRate",
+                unsafe { kVTCompressionPropertyKey_AverageBitRate },
+                i64::from(config.bitrate_kbps) * 1000,
+            )?;
         }
         Ok(encoder)
     }
 
-    fn set_number_property(&mut self, key: CFStringRef, value: i64) -> Result<(), String> {
+    fn set_number_property(
+        &mut self,
+        name: &str,
+        key: CFStringRef,
+        value: i64,
+    ) -> Result<(), String> {
         let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
         let status = unsafe {
             let number = cf_number_i64(value);
@@ -392,73 +410,32 @@ impl VtVideoEncoder {
             CFRelease(number);
             result
         };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(format!("VTSessionSetProperty failed with status {status}"))
-        }
+        property_status(name, status)
     }
 
-    fn set_bool_property(&mut self, key: CFStringRef, value: bool) -> Result<(), String> {
+    fn set_bool_property(
+        &mut self,
+        name: &str,
+        key: CFStringRef,
+        value: bool,
+    ) -> Result<(), String> {
         let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
         let status = unsafe {
             let cf_value = if value { kCFBooleanTrue } else { kCFBooleanFalse };
             VTSessionSetProperty(session, key, cf_value)
         };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(format!("VTSessionSetProperty failed with status {status}"))
-        }
+        property_status(name, status)
     }
 
-    fn set_string_property(&mut self, key: CFStringRef, value: CFStringRef) -> Result<(), String> {
+    fn set_string_property(
+        &mut self,
+        name: &str,
+        key: CFStringRef,
+        value: CFStringRef,
+    ) -> Result<(), String> {
         let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
         let status = unsafe { VTSessionSetProperty(session, key, value) };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(format!("VTSessionSetProperty failed with status {status}"))
-        }
-    }
-
-    fn set_data_rate_limit(&mut self, bitrate_kbps: u32) -> Result<(), String> {
-        let session = self.session.ok_or_else(|| "video encoder session is closed".to_owned())?;
-        let bytes_per_second = f64::from(bitrate_kbps) * 1000.0 / 8.0;
-        let window = 1.0f64;
-        let status = unsafe {
-            let rate = cf_number_f64(bytes_per_second);
-            let seconds = cf_number_f64(window);
-            if rate.is_null() || seconds.is_null() {
-                if !rate.is_null() {
-                    CFRelease(rate);
-                }
-                if !seconds.is_null() {
-                    CFRelease(seconds);
-                }
-                return Err("CFNumberCreate failed".to_owned());
-            }
-            let values: [*const c_void; 2] = [rate, seconds];
-            let array = CFArrayCreate(
-                kCFAllocatorDefault,
-                values.as_ptr(),
-                2,
-                &kCFTypeArrayCallBacks as *const u8 as *const c_void,
-            );
-            CFRelease(rate);
-            CFRelease(seconds);
-            if array.is_null() {
-                return Err("CFArrayCreate failed".to_owned());
-            }
-            let result = VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits, array);
-            CFRelease(array);
-            result
-        };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(format!("VTSessionSetProperty data rate limit failed with status {status}"))
-        }
+        property_status(name, status)
     }
 
     fn create_pixel_buffer(&self, frame: &VideoFrame) -> Result<CVPixelBufferRef, String> {
@@ -843,16 +820,6 @@ unsafe fn cf_number_i64(value: i64) -> CFNumberRef {
             kCFAllocatorDefault,
             K_CF_NUMBER_SINT64_TYPE,
             &value as *const i64 as *const c_void,
-        )
-    }
-}
-
-unsafe fn cf_number_f64(value: f64) -> CFNumberRef {
-    unsafe {
-        CFNumberCreate(
-            kCFAllocatorDefault,
-            K_CF_NUMBER_FLOAT64_TYPE,
-            &value as *const f64 as *const c_void,
         )
     }
 }
