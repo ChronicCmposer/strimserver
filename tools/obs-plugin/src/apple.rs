@@ -1802,11 +1802,12 @@ impl SrtPublisher {
             (-1, -1, -1)
         };
         obs_log(format!(
-            "SRT stats: window_s={:.1} Mbps={:.2} sent_bytes={} sent_pkts={} snd_drop_pkts={} snd_drop_total={} snd_loss_pkts={} retrans_pkts={} sndbuf_pkts={} sndbuf_bytes={} sndbuf_ms={} max_bw_mbps={:.2} send_period_us={:.1}",
+            "SRT stats: window_s={:.1} Mbps={:.2} sent_bytes={} sent_pkts={} sent_unique_pkts={} snd_drop_pkts={} snd_drop_total={} snd_loss_pkts={} retrans_pkts={} sndbuf_pkts={} sndbuf_bytes={} sndbuf_ms={} max_bw_mbps={:.2} send_period_us={:.1} flow_win={} cong_win={} flight={} rtt_ms={:.2} est_bw_mbps={:.2} avail_snd_buf={} pkt_snd_buf={} byte_snd_buf={} ms_snd_buf={}",
             elapsed.as_secs_f64(),
             stats.mbps_send_rate,
             stats.byte_sent,
             stats.pkt_sent,
+            stats.pkt_sent_unique,
             stats.pkt_snd_drop,
             stats.pkt_snd_drop_total,
             stats.pkt_snd_loss,
@@ -1816,6 +1817,15 @@ impl SrtPublisher {
             buffer_ms,
             stats.mbps_max_bw,
             stats.us_pkt_snd_period,
+            stats.pkt_flow_window,
+            stats.pkt_congestion_window,
+            stats.pkt_flight_size,
+            stats.ms_rtt,
+            stats.mbps_bandwidth,
+            stats.byte_avail_snd_buf,
+            stats.pkt_snd_buf,
+            stats.byte_snd_buf,
+            stats.ms_snd_buf,
         ));
     }
 
