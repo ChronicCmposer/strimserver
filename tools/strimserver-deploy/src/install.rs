@@ -32,6 +32,7 @@ const STREAMDECK_PROFILE_DIRS: [&str; 3] = ["ProfilesV3", "ProfilesV2", "Profile
 #[derive(Debug, Clone, Default)]
 pub struct InstallOptions {
     pub pki_dir: Option<PathBuf>,
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -141,7 +142,7 @@ pub fn install(
     let legacy_env_paths = legacy_env_paths(&home);
     let legacy = read_legacy_host(&legacy_env_paths);
     let config_path = config_dir.join(STREAMER_CONFIG_FILE);
-    let config_plan = plan_config(&config_path, &legacy)?;
+    let config_plan = plan_config(&config_path, &legacy, options.host.as_deref())?;
 
     ensure_private_dir(&config_dir)?;
     ensure_private_dir(&pki_dir)?;
@@ -485,7 +486,18 @@ fn is_valid_hostname(value: &str) -> bool {
     })
 }
 
-fn plan_config(path: &Path, legacy: &LegacyHost) -> Result<ConfigPlan, String> {
+fn plan_config(
+    path: &Path,
+    legacy: &LegacyHost,
+    requested_host: Option<&str>,
+) -> Result<ConfigPlan, String> {
+    if let Some(host) = requested_host {
+        if !is_valid_hostname(host) {
+            return Err(format!(
+                "invalid --host value: {host} (must be a bare hostname)"
+            ));
+        }
+    }
     let existing = match fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(error)
@@ -510,16 +522,49 @@ fn plan_config(path: &Path, legacy: &LegacyHost) -> Result<ConfigPlan, String> {
         }
         None => Value::Object(Map::new()),
     };
+    let existing_host = value
+        .get("server")
+        .and_then(Value::as_object)
+        .and_then(|server| server.get("host"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(str::to_owned);
     let mut legacy_host = None;
-    if !file_exists {
-        if let Some(host) = legacy.value.as_deref() {
-            if let Some(root) = value.as_object_mut() {
-                let mut server = Map::new();
-                server.insert("host".to_owned(), Value::String(host.to_owned()));
-                root.insert("server".to_owned(), Value::Object(server));
-                legacy_host = Some(host.to_owned());
-            }
-        }
+    if existing_host.is_none() {
+        let selected_host = match (requested_host, file_exists) {
+            (Some(host), _) => Some(host.to_owned()),
+            (None, false) => match legacy.value.as_deref() {
+                Some(host) => {
+                    legacy_host = Some(host.to_owned());
+                    Some(host.to_owned())
+                }
+                None => None,
+            },
+            (None, true) => None,
+        };
+        let Some(host) = selected_host else {
+            return Err(format!(
+                "server.host is required: pass --host HOST, provide a valid STRIMSERVER_HOST in a legacy env file, or set server.host in {}",
+                path.display()
+            ));
+        };
+        let root = value.as_object_mut().ok_or_else(|| {
+            format!(
+                "invalid streamer.json {}: config root must be a JSON object",
+                path.display()
+            )
+        })?;
+        let server_value = root
+            .entry("server".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let server = server_value.as_object_mut().ok_or_else(|| {
+            format!(
+                "invalid streamer.json {}: server must be a JSON object",
+                path.display()
+            )
+        })?;
+        server.insert("host".to_owned(), Value::String(host));
     }
     let mut added_keys = fill_missing_keys(&mut value)
         .map_err(|error| format!("invalid streamer.json {}: {error}", path.display()))?;
