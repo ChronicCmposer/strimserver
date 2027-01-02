@@ -10,7 +10,9 @@ strimserver release operations:
   workspace-tools binary and supplies `--branch dev --message-prefix
   strimserver`.
 - `strimserver_release_build` — build every `RELEASE_TARGETS` entry from
-  `deploy/aws/.env` with the configured `BAZEL_RELEASE_CONFIG`.
+  `deploy/aws/.env` with the configured `BAZEL_RELEASE_CONFIG`, explicitly
+  downloading the top-level release artifacts with
+  `--remote_download_outputs=toplevel`.
 - `strimserver_release_deploy` — run that build first, then
   `bazel run --config=<config> //deploy/aws:stackctl -- -y deploy`.
 
