@@ -734,24 +734,12 @@ func TestDeployWriteDDNSEnvSettingsMissingEnvFailsLoud(t *testing.T) {
 	}
 }
 
-func TestDeployScriptPrintsOnlyEncoderPassphraseAndSourcesHelpers(t *testing.T) {
+func TestDeployScriptNeverPrintsPassphraseAndSourcesHelpers(t *testing.T) {
 	_, _, deploySh, _ := newWorkspace(t)
 	content := rewriteFile(t, deploySh)
-	intended := regexp.MustCompile(`^[[:space:]]*printf "configure-local-encoder\.zsh --strimserver-host %s --passphrase %s\\n\\n" "\$ENCODER_HOST" "\$SRT_READ_PASSPHRASE"$`)
-	if got := countLinesMatching(content, intended); got != 1 {
-		t.Fatalf("intended encoder print count = %d, want 1", got)
-	}
-	if !strings.Contains(content, `ENCODER_HOST="${DDNS_FQDN:-$PUBLIC_IP}"`) {
-		t.Fatal("deploy.sh does not prefer the DDNS FQDN for the encoder host")
-	}
-	printPattern := regexp.MustCompile(`^[[:space:]]*(printf|echo|print)[^#]*\$SRT_READ_PASSPHRASE([^_[:alnum:]]|$)`)
-	fileRedirect := regexp.MustCompile(`> *"?\$SRT_READ_PASSPHRASE_FILE`)
-	for index, line := range strings.Split(content, "\n") {
-		if !printPattern.MatchString(line) || fileRedirect.MatchString(line) {
-			continue
-		}
-		if !intended.MatchString(line) {
-			t.Errorf("line %d prints SRT passphrase outside encoder command: %s", index+1, line)
+	for _, forbidden := range []string{"configure-local-encoder.zsh", "SRT_READ_PASSPHRASE", "ENCODER_HOST"} {
+		if strings.Contains(content, forbidden) {
+			t.Errorf("deploy.sh still references %s", forbidden)
 		}
 	}
 	if !strings.Contains(content, "lib/deploy.sh") {

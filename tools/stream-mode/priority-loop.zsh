@@ -9,7 +9,7 @@
 # the target, and every change is recorded (pid, start time, kind, original
 # value) in $RUN_DIR/priority-applied.txt so `revert` restores exactly what was
 # changed and nothing else (a reused pid with a different start time is skipped).
-# Nothing set by launchd (e.g. the local-encoder's Nice=-10) is ever recorded,
+# Nothing set by launchd (e.g. the retired local-encoder's Nice=-10) is ever recorded,
 # so it is never reverted either.
 STREAM_MODE_DIR=${0:A:h}; SM_NAME=priority-loop
 source $STREAM_MODE_DIR/lib.zsh

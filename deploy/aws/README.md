@@ -857,10 +857,11 @@ bundled defaults (DDNS disabled) stay in effect.
    first start stays an explicit operator action (the image was imported in the
    previous step).
 6. Generate a 70-char SRT read passphrase into `/mnt/nvme/srt-passphrase`
-   (root:root `0600`, created once and kept on re-run). The value is printed
-   only in the final `configure-local-encoder.zsh` command; the deploy log also
-   names the file, and the operator can re-read it on the host with
-   `sudo cat /mnt/nvme/srt-passphrase`.
+   (root:root `0600`, created once and kept on re-run). The value is never
+   printed by the deploy; the deploy log names the file, and the operator can
+   re-read it on the host with `sudo cat /mnt/nvme/srt-passphrase`. The OBS
+   plugin obtains the passphrase at runtime from `POST /ingest/credentials`
+   over mTLS instead of reading a local env file.
 7. `fish-deploy.sh` — skipped loudly on aarch64 (the pinned fish 4.10.0
    build is x86_64-only; fish is an operator convenience shell, not a dependency).
 8. Host tools are baked: `htop` and the experimental OpenSSH RPM ship in the
@@ -884,7 +885,9 @@ bundled defaults (DDNS disabled) stay in effect.
     `sudo systemctl enable --now strim-ddns.timer` (6h, `Persistent=true`). The
     timer is armed only after `strimserver.env` holds the operator's settings, so
     a timer-triggered start sees the right values.
-11. Print the next-step commands (SSH service start, encoder configuration).
+11. Print the next-step commands (SSH service start) and, on stderr, the SRT
+    credential notice: credentials are fetched by the OBS plugin over mTLS and
+    the passphrase stays on the host at `/mnt/nvme/srt-passphrase`.
 
 ### Completion contract (M1/M2)
 
@@ -902,7 +905,7 @@ start clock:
   passes (or DDNS is disabled). With DDNS enabled it prints
   `M2: DDNS verified, deploy complete (<Ys>)`; when disabled it prints
   `M2: deploy complete (DDNS disabled)`. The M2 line is **literally the last
-  output line before `exit 0`** (the encoder command with the passphrase and the
+  output line before `exit 0`** (the SRT credential notice on stderr and the
   success-only payload cleanup precede it).
 
 With DDNS enabled the DDNS block contains **only** the two bounded unit starts
@@ -969,8 +972,8 @@ enabled, but the first start stays an explicit operator action. Start it with
 systemctl start strimserver.service'`.
 
 After `deploy.sh` completes, the box is reachable as `strim.example.com` (DDNS):
-SSH, the local encoder (`STRIMSERVER_HOST=strim.example.com`), and the Stream
-Deck plugin all use the hostname. The one-time Namecheap `strim` host +
+SSH, the OBS plugin (`server.host`), and the Stream Deck plugin all use the
+hostname. The one-time Namecheap `strim` host +
 dedicated password setup is in `deploy/aws/ddns-setup.md`; supply the password
 at deploy time via `DDNS_PASSWORD` / `DDNS_PASSWORD_FILE`.
 
@@ -1015,13 +1018,33 @@ The process fails fast (nonzero exit) on a config, GPU/NVENC/CUVID, SRT-bind,
 control-bind, or offline-file error, with the failing probe's return code and
 output in the log.
 
-**HTTP / WebSocket / metrics:**
+**HTTPS / WSS / metrics (mTLS):**
+
+Every control route requires a client certificate signed by the published CA,
+including on the host itself; plaintext `http://localhost:4000` is rejected.
+Run these from the operator Mac with the installed client PKI (or with a client
+key copied to the host):
 
 ```sh
-curl -s http://localhost:4000/healthz    # -> ok (200) only when ready
-curl -s http://localhost:4000/status     # -> legacy status + health object
-curl -s http://localhost:4000/metrics    # -> Prometheus text
+PKI="$HOME/.config/strimserver/pki"
+curl -sS --cert "$PKI/client.crt" --key "$PKI/client.key" --cacert "$PKI/ca.crt" \
+  https://strim.example.com:4000/healthz    # -> ok (200) only when ready
+curl -sS --cert "$PKI/client.crt" --key "$PKI/client.key" --cacert "$PKI/ca.crt" \
+  https://strim.example.com:4000/status     # -> legacy status + health object
+curl -sS --cert "$PKI/client.crt" --key "$PKI/client.key" --cacert "$PKI/ca.crt" \
+  https://strim.example.com:4000/metrics    # -> Prometheus text
 ```
+
+The SRT credential descriptor is likewise mTLS-only:
+
+```sh
+curl -sS --cert "$PKI/client.crt" --key "$PKI/client.key" --cacert "$PKI/ca.crt" \
+  -X POST https://strim.example.com:4000/ingest/credentials \
+  -d '{"schema_version":1,"probe":{"sent":5,"received":5,"min_rtt_us":18000,"median_rtt_us":20000,"max_rtt_us":22000}}'
+```
+
+The UDP latency probe answers on `UDP_PROBE_PORT` (default `9001`); allow
+`INGRESS_UDP=9000:<operator-cidr>,9001:<operator-cidr>` as described in §3.
 
 `/healthz` returns `200 ok\n` only after the CUDA/NVENC/CUVID probes, the SRT
 bind, the control listener, and the supervisor gates pass; before that it is
@@ -1029,8 +1052,9 @@ bind, the control listener, and the supervisor gates pass; before that it is
 carries the frozen `paths`/`stages`/`timer` shape plus `stages.single_stage_egress`
 counters (`restartCount`, `lastError`, `lastExit`, `droppedFrames`,
 `reconnectCount`) and a top-level `health` object. WebSocket subscribe lives at
-`ws://localhost:4000/subscribe` (check with `websocat`/`wscat`, or the Stream
-Deck plugin's Toggle Egress button).
+`wss://strim.example.com:4000/subscribe` with the same client certificate
+(check with `websocat`/`wscat`, or the Stream Deck plugin's Toggle Egress
+button).
 
 **GPU / NVENC smoke** — a ready `/healthz` already proves the `h264_nvenc`,
 `hevc_cuvid`, `scale_cuda`, and `libfdk_aac` probes opened. While egress is
@@ -1064,7 +1088,7 @@ bazel test //core/v2:all --platforms=//tools/bazel:linux_arm64
 |---|---|---|
 | Service | Running, restarting? | `sudo systemctl status strimserver` |
 | Logs | pipeline/control/health lines | `sudo journalctl -u strimserver -f` |
-| Control plane | liveness + status + metrics | `curl -s localhost:4000/healthz`, `.../status`, `.../metrics`, `ws://.../subscribe` |
+| Control plane | liveness + status + metrics | `curl --cert "$PKI/client.crt" --key "$PKI/client.key" --cacert "$PKI/ca.crt" https://<host>:4000/healthz`, `.../status`, `.../metrics`; `wss://<host>:4000/subscribe` |
 | Host GPU | driver, temps, strimserver attach | `nvidia-smi`; `sudo systemctl status nvidia-persistenced` |
 | Containerd | container / task in the namespace | `sudo ctr -n strimserver containers list`; `sudo ctr -n strimserver tasks list` |
 | NVMe scratch | mount source, free space | `findmnt -n -o SOURCE,FSTYPE /mnt/nvme`; `df -h /mnt/nvme` |
@@ -1166,8 +1190,9 @@ Two operational limitations are intentional and documented here:
 containerd root/state. Everything under it — containerd root/state,
 `video-files`, logs, the staged `nvidia-rpm` closure, the deployment bundle, and
 the SRT passphrase — is lost when the instance is stopped or terminated. A new
-host generates a new SRT passphrase, so the encoder must be reconfigured (see
-§4.4). The auto setup path is non-destructive and never migrates data; a mounted
+host generates a new SRT passphrase and re-fetches the server TLS material from
+SSM, so the OBS plugin fetches fresh credentials over mTLS on its next start
+(see §4.4). The auto setup path is non-destructive and never migrates data; a mounted
 EBS-backed `/mnt/nvme` is kept unless the operator explicitly migrates it (stop
 services, back up `config/strimserver.env`, the SRT passphrase, logs, and any
 video files, unmount, then re-run with `--format`). `setup_strimserver` is an

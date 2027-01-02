@@ -653,17 +653,6 @@ if [ "$passphrase_mode_rc" -ne 0 ] || [ "$passphrase_mode" != "600" ]; then
    deploy_refuse "SRT passphrase mode probe" "$passphrase_mode_rc" 1 \
       "stat -c %a $SRT_PASSPHRASE_FILE -> ${passphrase_mode:-<empty>} (expected 600)"
 fi
-# D28: the passphrase value must never reach stdout, because stdout is tee'd
-# into the deploy log. Read it into memory only, and below emit the encoder
-# command on stderr (the operator terminal), which is not the tee'd log sink.
-SRT_READ_PASSPHRASE=""
-passphrase_read_rc=0
-SRT_READ_PASSPHRASE="$(sudo timeout -k 5 10 cat "$SRT_PASSPHRASE_FILE" 2>&1)" \
-   || passphrase_read_rc=$?
-if [ "$passphrase_read_rc" -ne 0 ]; then
-   deploy_refuse "SRT passphrase read" "$passphrase_read_rc" 1 \
-      "cat $SRT_PASSPHRASE_FILE: failed"
-fi
 printf "srt passphrase file: %s (0600)\n" "$SRT_PASSPHRASE_FILE"
 
 # systemd service file (ships inside the bundle as strimserver.service). The
@@ -917,15 +906,7 @@ else
    printf "DDNS disabled; the box is reachable by public IP only.\n"
    printf 'ssh %s "sudo systemctl start strimserver.service"\n' "$PUBLIC_IP"
 fi
-# Prefer the DDNS FQDN whenever it is available; fall back to the public IP.
-ENCODER_HOST="${DDNS_FQDN:-$PUBLIC_IP}"
-# D28: emit the encoder command on stderr (the operator's terminal), NOT on
-# stdout: stdout is the tee'd deploy-log sink, so the passphrase must not touch
-# it. The log therefore names only the 0600 passphrase file above.
-print_encoder_command() {
-   printf "configure-local-encoder.zsh --strimserver-host %s --passphrase %s\n\n" "$ENCODER_HOST" "$SRT_READ_PASSPHRASE"
-}
-print_encoder_command >&2
+printf 'SRT credentials are fetched by the OBS plugin over mTLS; the passphrase stays on the host at %s (0600)\n' "$SRT_PASSPHRASE_FILE" >&2
 
 # --- success-only cleanup ----------------------------------------------------
 # Reached only after every deploy step above succeeded, so a failed run keeps

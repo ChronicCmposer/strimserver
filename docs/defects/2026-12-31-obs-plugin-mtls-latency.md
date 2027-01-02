@@ -1382,3 +1382,119 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - `tar -tvzf bazel-bin/strimserver-deployment-macos-arm64.tar.gz` -> 37 entries all under `strimserver-deploy-macos-arm64/`; deploy `0755`, OBS binary `0755`, directories `0755`, other files `0644`, owner `0/0`, mtime `2000-01-01`; required `strimserver-deploy`, `strimserver-output.plugin`, and `cc.cmposer.strimserver.sdPlugin` present; no old plugin ID, no `.crt`/`.key`/`.pem`/`streamer.json`/`.env` files.
 - `file` on extracted `strimserver-deploy` -> `Mach-O 64-bit arm64 executable`; extracted `strimserver-output.plugin/Contents/MacOS/strimserver-output` -> `Mach-O 64-bit arm64 bundle`; packager archive verifier confirms ad-hoc CodeDirectory hashes and identifiers.
 - `git diff --check` -> clean (no output).
+
+## Phase 22 — Legacy cleanup, documentation, and final verification
+
+### D-22-01 — `deploy.sh` no longer reads or prints the SRT passphrase and drops the deleted encoder command
+
+- Severity: Minor
+- Category: Behavior/Compatibility
+- Phase: 22
+- Date: 2027-01-01
+- Evidence: `deploy/aws/deploy.sh` previously read `/mnt/nvme/srt-passphrase` into `SRT_READ_PASSPHRASE` and printed `configure-local-encoder.zsh --strimserver-host <host> --passphrase <value>` on stderr; the script deleted in Phase 22 (`tools/local-encoder/configure-local-encoder.zsh`). It now removes the passphrase read and prints only an stderr notice that the OBS plugin fetches SRT credentials over `POST /ingest/credentials` and that the passphrase stays on the host at `/mnt/nvme/srt-passphrase` (`0600`).
+- Root cause: `tools/local-encoder` is retired by the OBS plugin flow; keeping the printed command pointed operators at a deleted script, and no client needs the operator to type the passphrase any more.
+- Fix or disposition: Closed. The passphrase file generation, `0600`/`root:root` handling, systemd bind mount, and SSM TLS material are unchanged. Deploy stdout, stderr, and the deploy log still never contain the passphrase; `core/security_hygiene_test.go`, `deploy/aws/deploy_helpers_test.go`, and `deploy/aws/deploy_ddns_blocking_test.go` assert the removed references are absent and the passphrase value does not appear in stdout, stderr, or the deploy log.
+- Regression test: `//core:security_hygiene_test`, `//deploy/aws:deploy_helpers_test`, `//deploy/aws:deploy_ddns_blocking_test`.
+
+### D-22-02 — Legacy `tools/local-encoder` assets deleted and references updated
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 22
+- Date: 2027-01-01
+- Evidence: Deleted `tools/local-encoder/{local-encoder.zsh,local-encoder.env.example,configure-local-encoder.zsh,launch-streamdeck.zsh,obs-client-config.sh,set-srt-passphrase.zsh,com.chroniccmposer.strimserver.streamdeck.plist,README.md}` and removed the `tools/local-encoder/local-encoder.env` `.gitignore` entry. `git ls-files tools/local-encoder` returns no entries and the directory is absent.
+- Root cause: The Phase 13–21 OBS plugin and installer replace the ffmpeg/Unix-socket encoder and its env file, wrapper, and LaunchAgent.
+- Fix or disposition: Closed. Remaining repository mentions are intentional: legacy retirement/migration code and tests in `tools/strimserver-deploy` (`install.rs`, `cli.rs`, `tests/install_test.rs`), the forbidden-name denylist and its tests in `tools/strimserver-deploy/packager`, the forbidden-string assertions in the deploy/security tests, README/installer descriptions of what `install` retires, and historical notes in `tools/stream-mode` (its `ENCODER_SOCK` preflight check is report-only and now states the socket is absent because the encoder runs in the OBS plugin) plus historical plans/defect logs.
+- Regression test: `git ls-files tools/local-encoder` (empty); `git grep -n 'tools/local-encoder' -- ':!docs/defects' ':!plans'` (no live path references).
+
+### D-22-03 — Documentation updated for mTLS, OBS plugin, installer, PKI/SSM, probe port, latency floor, and telemetry
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 22
+- Date: 2027-01-01
+- Evidence: Root `README.md` now documents HTTPS/WebSocket with mTLS on every route, `POST /ingest/credentials` (schema, 400/403/422, latency formula, `SRT_LATENCY_FLOOR_MS`, `INGEST_CREDENTIAL_CLIENT_CNS`), the UDP echo probe on `9001`, telemetry trace/summary/`clock_anchor` fields and SEI `obs_*` attribution, operator/client PKI paths and commands, SSM SecureString publishing, the macOS deployment tar and `strimserver-deploy install` steps, the OBS plugin configuration defaults, and the current plugin IDs (`cc.cmposer.strimserver.output`, `strimserver_output`, `cc.cmposer.strimserver.sdPlugin`, `cc.cmposer.strimserver.egress`). The old local-encoder section and `http://...:4000` examples are gone.
+- Root cause: Earlier phases changed the control transport, client flow, and packaging, but the top-level and component docs still described the pre-mTLS HTTP flow and local encoder.
+- Fix or disposition: Closed. `deploy/aws/README.md` replaces the encoder command print with the credential notice, and its verification commands now use HTTPS with the client PKI plus `wss`; `deploy/aws/ddns-setup.md` points at `streamer.json` and `https://` access; `docs/architecture-concept-map.md` shows the mTLS control plane, OBS plugin/deploy tool, macos tar, TLS mount, and UDP probe while preserving the diagram widths; `tools/obs-plugin/README.md` describes the implemented plugin instead of the Phase 13 skeleton; `tools/strimserver-deploy/README.md` is added with CLI, PKI/SSM, install, build/test, and manual smoke-test checklist; `tools/stream-mode` docs/comments mark the local-encoder ffmpeg and socket as legacy.
+- Regression test: `git grep -n 'http://' README.md deploy/aws/README.md deploy/aws/ddns-setup.md docs/architecture-concept-map.md tools/*/README.md` (no plaintext controller endpoints outside the explicit rejection note); `git diff --check`.
+
+### D-22-04 — Manual macOS smoke test cannot run on the Linux build host
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 22
+- Date: 2027-01-01
+- Evidence: This host is Linux aarch64 with no macOS, no OBS, no Stream Deck app, and no `codesign`. The automated suite covers Linux server, deploy scripts, CLI, OpenCode, Stream Deck, OBS pure components, and macOS cross-build/signature/package checks, but not a live OBS-to-SRT-to-Twitch run or an installed Stream Deck restart.
+- Root cause: The remaining Phase 13–22 flow is exercised only on the operator Mac.
+- Fix or disposition: Open as the remaining verification item. The checklist is recorded in `tools/strimserver-deploy/README.md` (install from tar, OBS loads `strimserver-output.plugin` and starts `strimserver_output`, credential fetch over mTLS, SRT publish, Stream Deck restart with old processes killed and profile migrated, egress start/stop, telemetry fields and clock anchors). No automated or Linux result is claimed for that checklist.
+- Regression test: Not run on this host; see the manual checklist above.
+
+### D-22-05 — External `stackctl+` Zig musl static link hits the host fd limit during `//deploy/...` tests
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 22
+- Date: 2027-01-01
+- Evidence: `bazel test //core:all //deploy/... --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --keep_going` reports the `@@stackctl+//core/cli/dispatch:stackctl` CppLink failing with `ProcessFdQuotaExceeded`; this host has a hard `ulimit -n` of 1024 (D-18-02). All 15 Go tests still execute and pass.
+- Root cause: Pre-existing Zig static-link fd quota on this host in the external `stackctl+` module; not changed in Phase 22.
+- Fix or disposition: Accepted environmental limitation, unchanged from Phase 18. The affected external binary is not modified; deploy shell behavior is verified by the passing Go tests.
+- Regression test: `//core:all` and `//deploy/...` tests (15 of 15 pass).
+
+### D-22-06 — macOS deployment tar is built but not part of the release/publish target lists
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 22
+- Date: 2027-01-01
+- Evidence: `deploy/aws/.env.example` `RELEASE_TARGETS` and `scripts/release.sh`/`publish_all.sh` inputs cover the four server/CLI tars and Stream Deck plugin bundles; `//:strimserver_deployment_tar_macos_arm64` (+ sha256 target) is built separately and documented in `README.md` (*Packaging and publishing*, *macOS deployment tar and install*).
+- Root cause: Phase 20–21 added the macOS deployment tar without expanding the release target list; Phase 22 is cleanup only and does not change release workflow behavior.
+- Fix or disposition: Accepted as out of scope for Phase 22. The documented build command produces the tar and checksum locally; wiring it into `RELEASE_TARGETS` or the publish scripts remains a follow-up decision.
+- Regression test: `//:strimserver_deployment_tar_macos_arm64` and `//:strimserver_deployment_sha256_macos_arm64` build and verify (Phase 22 verification record).
+
+### D-22-07 — 13 `core/v2` test targets cannot relink locally: linker cannot find `-lstdc++`
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 22
+- Date: 2027-01-01
+- Evidence: `bazel test //core/v2:all --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --keep_going` executes 18 of 31 tests (all pass) and leaves 13 failed to build: `audio_flush_test`, `av_shim_test`, `filter_colorspace_test`, `flv_codecpar_test`, `nvenc_options_test`, `patpmt_test`, `wait_bounds_test`, `rtmp_chunk_test`, `srt_drain_test`, `srt_ingest_test`, `srt_lifecycle_test`, `v2_lib_test`, `strimserver_main_test` (plus the `//core/v2:strimserver` binary). Each failure is the same link step: `external/llvm++llvm_toolchain_minimal+llvm-toolchain-minimal-linux-arm64/bin/clang++` fails with `ld.lld: error: unable to find library -lstdc++`. The default invocation (NativeLink enabled) fails earlier with `No space left on device (os error 28)`, and the default local platform fails with `process_wrapper` needing `GLIBC_2.39` (D-13-04); `--config=arm64` (`linux_arm64_musl`) fails with `ProcessFdQuotaExceeded` because this shell's hard fd limit is 1024 (D-18-02).
+- Root cause: The 13 targets need a fresh link because `--nocache_test_results` forces test rebuilding and the hermetic glibc236 minimal LLVM toolchain on this host has no `libstdc++` link input; targets whose test binaries were already cached still run and pass. Phase 22 changed no Rust or C/C++ sources, Bazel files, or toolchains.
+- Fix or disposition: Accepted environmental limitation, not fixed in Phase 22. The 18 passing `core/v2` tests cover config, probe echo, HTTP, redaction, preflight, shutdown, termination, timer, startup, ffi ABI, gpu timing, protocol/consts/ABI probes, discontinuity, and dynamic-linkage checks. Server Rust behavior is unchanged from Phases 1–21; prior-phase verification records and the passing `//tools/obs-plugin:obs_components_test` (56 tests) cover the remaining components.
+- Regression test: `//core/v2:config_test`, `//core/v2:probe_echo_test`, `//core/v2:http_test`, `//core/v2:redaction_test`, `//core/v2:preflight_test`, `//core/v2:shutdown_test`, `//core/v2:termination_test`, `//core/v2:timer_test`, `//core/v2:startup_test`, `//core/v2:ffi_abi_test`, `//core/v2:gpu_timing_test`, `//core/v2:discontinuity_test`, `//core/v2:abi_probe_test`, `//core/v2:consts_probe_test`, `//core/v2:protocol_probe_test`, `//core/v2:dynamic_linkage_amd64_test`, `//core/v2:dynamic_linkage_arm64_test`, `//core/v2:dynamic_linkage_negative_test`.
+
+### D-22-08 — PR #67 review: README kept committed production controller URL and host defaults
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 22
+- Date: 2027-01-02
+- Evidence: PR #67 review comment on `README.md:1376`: do not commit the production identifier/default. `README.md` documented the shared controller URL as `https://strim.cmposer.cc:4000` with a production default, and the OBS plugin defaults table listed `strim.cmposer.cc` as the default `server.host`, after Phases 17-19 removed the committed defaults from the Stream Deck plugin, CLI, and OpenCode plugin.
+- Root cause: The Phase 22 documentation was written before the Phase 17-19 Option 1 fixes removed the committed controller host/URL defaults, so the shared paragraph and OBS table still repeated pre-fix defaults.
+- Fix or disposition: Closed. The shared client paragraph now states the controller URL is `https://<server.host>:<controller_port>`, `server.host` is required in `streamer.json` with no default, the CLI requires `strimserverBaseUrl`, the OpenCode plugin requires `controllerUrl`, and there is no default controller URL. The OBS plugin defaults table lists `server.host` as required (no default). The Stream Deck paragraph and CLI section already use the required wording merged from Phases 17-18, and `tools/opencode-plugin/README.md` merged from Phase 19 carries the required `controllerUrl` wording with no default.
+- Regression test: `git grep -n 'strim.cmposer.cc' README.md tools/opencode-plugin/README.md` -> only operator `pki init --hostname strim.cmposer.cc` examples and the operator PKI hostname default text remain; no controller URL or host default; `git diff --check` clean.
+
+### D-22-09 — Phase 22 install docs did not describe the required installer `--host HOST` option
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 22
+- Date: 2027-01-02
+- Evidence: After the PR #59 and PR #65 review fixes made `server.host` required in OBS config and in the installer, the Phase 22 install examples still ran `strimserver-deploy install --pki-dir ./client-pki` without a host source, the deploy command list omitted `--host HOST`, and the installer bullet only described legacy `STRIMSERVER_HOST` migration. This complements D-22-08 and D-20-07.
+- Root cause: The Phase 22 docs were written before the explicit-host installer change merged from PR #65, so fresh-install examples would fail with `server.host is required`.
+- Fix or disposition: Closed. `README.md` and `tools/strimserver-deploy/README.md` now document `install [--pki-dir DIR] [--host HOST]`, show `--host controller.example.test` in fresh-install examples, and explain that an existing non-empty `server.host` is preserved, otherwise `--host HOST` or first-install legacy `STRIMSERVER_HOST` supplies it, and install fails before writing when none is available. The manual smoke-test command includes `--host <controller-host>`.
+- Regression test: `git grep -n 'strimserver-deploy install\|install \[' README.md tools/strimserver-deploy/README.md` shows the `--host HOST` command and examples; `git diff --check` clean. Installer code verification is the Phase 21/20 `bazel test //tools/strimserver-deploy/...` run with `Executed 6 out of 6 tests: 6 tests pass.`
+
+### Phase 22 verification record
+
+- `bazel test //core:all //deploy/... --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors --keep_going` -> `Executed 15 out of 15 tests: 15 tests pass.` The only build error is `@@stackctl+//core/cli/dispatch:stackctl` CppLink `ProcessFdQuotaExceeded` (D-22-05).
+- `bazel test //core/v2:all --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --keep_going` -> `Executed 18 out of 31 tests: 18 tests pass and 13 fail to build` (`unable to find library -lstdc++`, D-22-07).
+- `bazel test //core/cli:cli_test //core/cli:config_test //core/cli:curl_test //core/cli:pki_test //core/cli:strimserver_test //core/cli:tools_registry_test //core/cli:tools_strimserver_test //core/cli:session_integration_test //core/cli:theme_test //core/cli:render_test //core/cli:signal_test //core/cli:build_info_test //core/cli:llm_request_test //core/cli:llm_stream_test //core/cli:llm_preflight_test //core/cli:stats_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors` -> `Executed 16 out of 16 tests: 16 tests pass.`
+- `bazel test //tools/strimserver-deploy/... //tools/obs-plugin:obs_components_test //tools/streamdeck-plugin:all //tools/check-deps:all --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors` -> `Executed 14 out of 14 tests: 14 tests pass.` (deploy, OBS pure components, Stream Deck, check-deps).
+- `cd tools/opencode-plugin && /bin/bun test test/*.test.ts` -> `157 pass, 0 fail, Ran 157 tests across 4 files.`
+- `bazel build //:strimserver_deployment_tar_macos_arm64 //:strimserver_deployment_sha256_macos_arm64 --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Build completed successfully`.
+- `bazel-bin/tools/strimserver-deploy/packager/packager_/packager verify bazel-bin/strimserver-deployment-macos-arm64.tar.gz` -> exit 0. `sha256sum` of the tar matches `strimserver-deployment-macos-arm64.tar.gz.sha256` (`bc9ddb58c2f85c0243efb21bdbdcc78282f30aa4dc3969c1438b27a40900e1b7`).
+- `tar -tvzf bazel-bin/strimserver-deployment-macos-arm64.tar.gz` -> 37 entries under `strimserver-deploy-macos-arm64/`; `strimserver-deploy` and the OBS binary are `0755`, directories `0755`, other files `0644`, owner `0/0`, mtime `2000-01-01`; `cc.cmposer.strimserver.sdPlugin`, `strimserver-output.plugin`, and `strimserver-deploy` are beside each other; no `.crt`/`.key`/`.pem`/`streamer.json`/`.env` files.
+- Extracted `file` check: `strimserver-deploy` is `Mach-O 64-bit arm64 executable`; `strimserver-output.plugin/Contents/MacOS/strimserver-output` is `Mach-O 64-bit arm64 bundle`. The host cannot execute Mach-O binaries (`Exec format error`), so `--help` was not run on the extracted deploy binary.
+- `git ls-files tools/local-encoder` -> empty; `test ! -e tools/local-encoder` -> absent; `git grep -n 'local-encoder\|chroniccmposer.strimserver' -- ':!docs/defects' ':!plans'` -> only intentional legacy retirement/migration/denylist/assertions and historical `stream-mode` notes remain.
+- `git diff --check` -> clean (no output).
+- Manual macOS smoke test: not run on this Linux host; recorded as D-22-04 with the checklist in `tools/strimserver-deploy/README.md`.

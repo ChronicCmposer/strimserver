@@ -54,21 +54,9 @@ func TestDeployScriptsDoNotEnableXtrace(t *testing.T) {
 func TestDeployScriptSecretSurface(t *testing.T) {
 	deploySh, _ := discoverDeployScripts(t)
 	content := readTextFile(t, deploySh)
-	intended := regexp.MustCompile(`^[[:space:]]*printf "configure-local-encoder\.zsh --strimserver-host %s --passphrase %s\\n\\n" "\$ENCODER_HOST" "\$SRT_READ_PASSPHRASE"$`)
-	if got := matchingLines(content, intended); len(got) != 1 {
-		t.Errorf("deploy/aws/deploy.sh must print the encoder command exactly once (found %d)", len(got))
-	}
-	if !strings.Contains(content, `ENCODER_HOST="${DDNS_FQDN:-$PUBLIC_IP}"`) {
-		t.Error("deploy/aws/deploy.sh does not prefer the DDNS FQDN for the encoder host")
-	}
-	printPattern := regexp.MustCompile(`^[[:space:]]*(printf|echo|print)[^#]*\$SRT_READ_PASSPHRASE([^_[:alnum:]]|$)`)
-	fileRedirect := regexp.MustCompile(`> *"?\$SRT_READ_PASSPHRASE_FILE`)
-	for index, line := range strings.Split(content, "\n") {
-		if !printPattern.MatchString(line) || fileRedirect.MatchString(line) {
-			continue
-		}
-		if !intended.MatchString(line) {
-			t.Errorf("deploy/aws/deploy.sh line %d prints the SRT passphrase outside the encoder command: %s", index+1, line)
+	for _, forbidden := range []string{"configure-local-encoder.zsh", "SRT_READ_PASSPHRASE", "ENCODER_HOST"} {
+		if strings.Contains(content, forbidden) {
+			t.Errorf("deploy/aws/deploy.sh still references %s", forbidden)
 		}
 	}
 	passphraseMode := regexp.MustCompile(`(chmod[[:space:]]+0?600[^#]*SRT_READ_PASSPHRASE_FILE|install[[:space:]][^#]*-m[[:space:]]*0?600[^#]*SRT_READ_PASSPHRASE_FILE)`)

@@ -123,7 +123,7 @@ PY
   esac
   [[ -n $ausb ]] && wrn "Apple mobile device on the USB tree: $ausb — each attach/detach brings a USB-NCM interface up/down = a 50–100-event DVS re-scan burst (round 3, Q2); unplug it for the stream, or never attach/detach it mid-stream" || ok "no Apple mobile device on USB"
   [[ -n $v6 ]] && wrn "$LAN_IFACE has a non-link-local IPv6 address ($v6) — the router-advertised ULA makes the resolver return AAAA records and every Apple connect an RTM_MISS = one DVS re-scan (round 3, H9/Q4): sudo networksetup -setv6off \"USB 10/100/1G/2.5G LAN\"   (reversible: -setv6automatic)" || ok "$LAN_IFACE IPv6: link-local only"
-  [[ -S $ENCODER_SOCK ]] && ok "local-encoder socket listening ($ENCODER_SOCK)" || wrn "local-encoder socket absent ($ENCODER_SOCK) — OBS's first Record fails until the LaunchAgent (local.connor.chroniccmposer.local-encoder) is up (round 3, Q7: reported only, started on demand)"
+  [[ -S $ENCODER_SOCK ]] && ok "legacy local-encoder socket present ($ENCODER_SOCK)" || wrn "legacy local-encoder socket absent ($ENCODER_SOCK) — expected: the encoder runs inside the OBS plugin (report only)"
   # --- apps ---
   local a present=()
   for a in $QUIT_APPS; do pgrep -x "$a" >/dev/null && wrn "$a is running (quit by 'on')"; done
