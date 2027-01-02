@@ -1473,6 +1473,17 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Fix or disposition: Closed. The shared client paragraph now states the controller URL is `https://<server.host>:<controller_port>`, `server.host` is required in `streamer.json` with no default, the CLI requires `strimserverBaseUrl`, the OpenCode plugin requires `controllerUrl`, and there is no default controller URL. The OBS plugin defaults table lists `server.host` as required (no default). The Stream Deck paragraph and CLI section already use the required wording merged from Phases 17-18, and `tools/opencode-plugin/README.md` merged from Phase 19 carries the required `controllerUrl` wording with no default.
 - Regression test: `git grep -n 'strim.cmposer.cc' README.md tools/opencode-plugin/README.md` -> only operator `pki init --hostname strim.cmposer.cc` examples and the operator PKI hostname default text remain; no controller URL or host default; `git diff --check` clean.
 
+### D-22-09 — Phase 22 install docs did not describe the required installer `--host HOST` option
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 22
+- Date: 2027-01-02
+- Evidence: After the PR #59 and PR #65 review fixes made `server.host` required in OBS config and in the installer, the Phase 22 install examples still ran `strimserver-deploy install --pki-dir ./client-pki` without a host source, the deploy command list omitted `--host HOST`, and the installer bullet only described legacy `STRIMSERVER_HOST` migration. This complements D-22-08 and D-20-07.
+- Root cause: The Phase 22 docs were written before the explicit-host installer change merged from PR #65, so fresh-install examples would fail with `server.host is required`.
+- Fix or disposition: Closed. `README.md` and `tools/strimserver-deploy/README.md` now document `install [--pki-dir DIR] [--host HOST]`, show `--host controller.example.test` in fresh-install examples, and explain that an existing non-empty `server.host` is preserved, otherwise `--host HOST` or first-install legacy `STRIMSERVER_HOST` supplies it, and install fails before writing when none is available. The manual smoke-test command includes `--host <controller-host>`.
+- Regression test: `git grep -n 'strimserver-deploy install\|install \[' README.md tools/strimserver-deploy/README.md` shows the `--host HOST` command and examples; `git diff --check` clean. Installer code verification is the Phase 21/20 `bazel test //tools/strimserver-deploy/...` run with `Executed 6 out of 6 tests: 6 tests pass.`
+
 ### Phase 22 verification record
 
 - `bazel test //core:all //deploy/... --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors --keep_going` -> `Executed 15 out of 15 tests: 15 tests pass.` The only build error is `@@stackctl+//core/cli/dispatch:stackctl` CppLink `ProcessFdQuotaExceeded` (D-22-05).

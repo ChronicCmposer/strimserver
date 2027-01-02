@@ -11,7 +11,7 @@ strimserver-deploy pki init [--pki-dir PATH] [--hostname HOST] \
 strimserver-deploy pki issue-client NAME --out DIR [--pki-dir PATH]
 strimserver-deploy pki publish-server [--pki-dir PATH] [--profile NAME] \
   [--region REGION] [--overwrite]
-strimserver-deploy install [--pki-dir DIR]
+strimserver-deploy install [--pki-dir DIR] [--host HOST]
 ```
 
 The operator PKI directory defaults to
@@ -43,8 +43,14 @@ PKI directories are `0700`; certificate and key files are `0600`.
 ```bash
 bazel build //:strimserver_deployment_tar_macos_arm64 --jobs=1
 tar -xzf bazel-bin/strimserver-deployment-macos-arm64.tar.gz
-./strimserver-deploy-macos-arm64/strimserver-deploy install --pki-dir ./client-pki
+./strimserver-deploy-macos-arm64/strimserver-deploy install --pki-dir ./client-pki --host controller.example.test
 ```
+
+`server.host` is required in `streamer.json` with no default. `install`
+preserves an existing non-empty host; otherwise `--host HOST` supplies it, or
+on a first install a valid legacy `STRIMSERVER_HOST` becomes `server.host`. If
+none is available, `install` fails before writing any files. `--host` must be
+a bare hostname.
 
 It verifies the OBS bundle architecture and ad-hoc signature, validates and
 installs client PKI, creates or updates `streamer.json`, installs both plugin
@@ -66,8 +72,8 @@ bazel test //tools/strimserver-deploy:all --jobs=1
 Run on the operator Mac after installing from the deployment tar:
 
 1. Extract `strimserver-deployment-macos-arm64.tar.gz` and run
-   `strimserver-deploy install --pki-dir <issued-client-pki>`; confirm stdout
-   lists the installed OBS and Stream Deck bundles, the created
+   `strimserver-deploy install --pki-dir <issued-client-pki> --host <controller-host>`;
+   confirm stdout lists the installed OBS and Stream Deck bundles, the created
    `streamer.json`, and the removed legacy artifacts.
 2. Start OBS and check `~/Library/Application Support/obs-studio/plugins/`
    contains `strimserver-output.plugin` and that the OBS log shows the

@@ -1416,7 +1416,7 @@ strimserver-deploy pki publish-server --profile strimserver --region us-east-2
 ```bash
 bazel build //:strimserver_deployment_tar_macos_arm64 --jobs=1
 tar -xzf bazel-bin/strimserver-deployment-macos-arm64.tar.gz
-./strimserver-deploy-macos-arm64/strimserver-deploy install --pki-dir ./client-pki
+./strimserver-deploy-macos-arm64/strimserver-deploy install --pki-dir ./client-pki --host controller.example.test
 ```
 
 `install` runs on arm64 macOS only and fails on any other host with
@@ -1432,9 +1432,12 @@ tar -xzf bazel-bin/strimserver-deployment-macos-arm64.tar.gz
   written `0600` inside a `0700` directory;
 - creates or updates `~/.config/strimserver/streamer.json` (`0600`),
   adding only missing keys with their defaults and preserving existing
-  values. On a first install (no `streamer.json`), a valid
+  values. `server.host` is required with no default: an existing
+  non-empty `server.host` is preserved; otherwise `--host HOST` supplies
+  it, or on a first install (no `streamer.json`) a valid
   `STRIMSERVER_HOST` from a legacy `local-encoder.env` or
-  `.strimserver-local-encoder.env` becomes `server.host`;
+  `.strimserver-local-encoder.env` becomes `server.host`. If none is
+  available, `install` fails before writing any files;
 - installs `strimserver-output.plugin` under
   `~/Library/Application Support/obs-studio/plugins/` and
   `cc.cmposer.strimserver.sdPlugin` under
