@@ -1167,6 +1167,17 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Fix or disposition: Closed as documented environment limitation. The tests need no host package and ran with Bun. For bundle verification the ignored `node_modules` symlink was temporarily repointed to the available host `@opencode-ai/plugin` 1.19.6 package and then restored to its original target; `dist/index.js` is ignored. Phase 19 force-adds the plugin sources to the branch so the implementation is committed. No Bazel target exists for this plugin, so plugin verification used Bun tests and bundle build; no plugin Bazel command was run.
 - Regression test: Commands and results in the Phase 19 verification record.
 
+### D-19-05 — PR #64 review: committed production controller URL default in OpenCode plugin config
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 19
+- Date: 2027-01-02
+- Evidence: PR #64 review on `tools/opencode-plugin/src/config.ts`: do not commit the production controller URL default; require `controllerUrl` from explicit configuration with no default. The branch committed `DEFAULT_CONTROLLER_URL = "https://strim.cmposer.cc:4000"`, used it as the runtime fallback when both `options.controllerUrl` and `STRIMSERVER_CONTROLLER_URL` were empty, documented it as the default in `tools/opencode-plugin/README.md`, and used the production URL in `test/config.test.ts`. This supersedes the default-URL part of D-19-02.
+- Root cause: The Phase 19 configuration carried over a hardcoded production controller URL from earlier plugin behavior instead of requiring explicit configuration, risking shipping the production identifier and silently targeting an unintended controller when configuration is absent.
+- Fix or disposition: Closed. Removed `DEFAULT_CONTROLLER_URL` and the runtime fallback. `normalizeConfig` now throws `ConfigError("controllerUrl is required: set the controllerUrl option or STRIMSERVER_CONTROLLER_URL")` when neither the option nor the environment variable provides a non-empty value, before PKI loading. The `README.md` configuration table marks `controllerUrl` required with no default, the option bullet documents the required error, and the security boundary no longer names a production URL. Tests use `https://controller.example.test:4000` and cover absent and empty configuration rejection.
+- Regression test: `cd tools/opencode-plugin && bun test test/*.test.ts` -> `158 pass, 0 fail, Ran 158 tests across 4 files.`; `bun run build` -> `Bundled 77 modules`; `dist/index.js` contains no `strim.cmposer.cc` or `DEFAULT_CONTROLLER_URL` (grep count 0) and contains `controllerUrl is required` (grep count 1); `git diff --check` clean.
+
 ### Phase 19 verification record
 
 - `cd tools/opencode-plugin && bun test test/*.test.ts` -> `157 pass`, `0 fail`, `Ran 157 tests across 4 files.`

@@ -58,15 +58,18 @@ first non-empty value wins, and an empty string counts as absent.
 
 | option | environment variable | default |
 |---|---|---|
-| `controllerUrl` | `STRIMSERVER_CONTROLLER_URL` | `https://strim.cmposer.cc:4000` |
+| `controllerUrl` | `STRIMSERVER_CONTROLLER_URL` | required (no default) |
 | `token` | `STRIMSERVER_CONTROLLER_TOKEN` | unset |
 | `requestTimeoutMs` | — (options only) | `10000` |
 | — | `STRIMSERVER_PKI_DIR` | `$XDG_CONFIG_HOME/strimserver/pki`, fallback `~/.config/strimserver/pki` |
 
-- **`controllerUrl`** must be an absolute `https:` URL. Plaintext `http:` URLs
-  are rejected with a configuration error. Trailing slashes are stripped before
-  use. A URL carrying a username or password is rejected — put credentials in
-  the token or client certificate, never in the URL.
+- **`controllerUrl`** is required and has no default; set the `controllerUrl`
+  option or `STRIMSERVER_CONTROLLER_URL`. When neither is set, plugin load fails
+  with `controllerUrl is required: set the controllerUrl option or
+  STRIMSERVER_CONTROLLER_URL`. It must be an absolute `https:` URL. Plaintext
+  `http:` URLs are rejected with a configuration error. Trailing slashes are
+  stripped before use. A URL carrying a username or password is rejected — put
+  credentials in the token or client certificate, never in the URL.
 - **`token`** is optional and, when set, is sent as `Authorization: Bearer
   <token>`. An empty value means "no token". The plugin always authenticates
   with the client certificate; a token is only an additional header and is
@@ -158,10 +161,9 @@ in one request.
 The plugin reaches the controller only over HTTPS with mutual TLS. Understand
 the boundary before you deploy it.
 
-- **No plaintext fallback.** The default controller URL is
-  `https://strim.cmposer.cc:4000`. A plaintext `http:` URL is rejected at
-  configuration load and again by the request transport before any socket is
-  opened.
+- **No plaintext fallback.** `controllerUrl` must be configured explicitly with
+  no default. A plaintext `http:` URL is rejected at configuration load and
+  again by the request transport before any socket is opened.
 - **Client certificates are required.** The plugin presents `client.crt` and
   `client.key`, verifies the controller against `ca.crt` with hostname
   verification enabled, and refuses to load when the PKI files are missing or
