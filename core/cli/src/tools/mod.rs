@@ -94,7 +94,7 @@ pub struct ToolRegistry {
 
 impl ToolRegistry {
     pub fn from_config(config: &Config) -> Result<Self, ClientError> {
-        let client = StrimserverClient::from_config(config)?;
+        let client = StrimserverClient::from_config(config, None)?;
         Ok(Self::with_client(client))
     }
 

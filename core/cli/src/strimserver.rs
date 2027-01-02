@@ -1,11 +1,15 @@
 use std::fmt;
+use std::path::Path;
 
 use serde_json::Error as JsonError;
 use strimserver_control_types::ControlRequest;
 use strimserver_status_types::StatusSnapshot;
 
 use crate::config::Config;
-use crate::curl::{CurlError, HttpClient, HttpMethod, HttpResponse, HttpRequest, TransportKind};
+use crate::curl::{
+    ClientCertificate, CurlError, HttpClient, HttpMethod, HttpResponse, HttpRequest, TransportKind,
+};
+use crate::pki::{PkiPaths, load_pki_paths, validate_pki};
 
 pub const REQUEST_TIMEOUT_MS: u64 = 10_000;
 pub const READ_CAP_BYTES: usize = 1_048_576;
@@ -107,24 +111,26 @@ pub struct StrimserverClient {
     token: Option<String>,
     timeout_ms: u64,
     http: HttpClient,
+    client_certificate: ClientCertificate,
 }
 
 impl StrimserverClient {
-    pub fn from_config(config: &Config) -> Result<Self, ClientError> {
+    pub fn from_config(
+        config: &Config,
+        pki_dir_override: Option<&Path>,
+    ) -> Result<Self, ClientError> {
+        let pki = load_pki_paths(pki_dir_override).map_err(invalid_request_error)?;
         Self::new(
             &config.strimserver_base_url,
             config.strimserver_auth_token.as_deref(),
+            &pki,
         )
     }
 
-    pub fn new(base_url: &str, token: Option<&str>) -> Result<Self, ClientError> {
-        let normalized = normalize_base_url(base_url).map_err(|message| ClientError {
-            reachable: false,
-            class: ErrorClass::InvalidRequest,
-            http_status: None,
-            transport_kind: None,
-            message,
-        })?;
+    pub fn new(base_url: &str, token: Option<&str>, pki: &PkiPaths) -> Result<Self, ClientError> {
+        let normalized = normalize_base_url(base_url).map_err(invalid_request_error)?;
+        validate_pki(pki).map_err(invalid_request_error)?;
+        let client_certificate = client_certificate_from(pki)?;
         let token = token.filter(|value| !value.is_empty()).map(str::to_owned);
         let http = HttpClient::new().map_err(|error| ClientError {
             reachable: false,
@@ -138,6 +144,7 @@ impl StrimserverClient {
             token,
             timeout_ms: REQUEST_TIMEOUT_MS,
             http,
+            client_certificate,
         })
     }
 
@@ -243,7 +250,8 @@ impl StrimserverClient {
         }
         .timeout_ms(self.timeout_ms)
         .connect_timeout_ms(self.timeout_ms)
-        .max_body_bytes(Some(READ_CAP_BYTES));
+        .max_body_bytes(Some(READ_CAP_BYTES))
+        .client_certificate(self.client_certificate.clone());
 
         if body.is_some() {
             request = request.header("Content-Type", "application/json");
@@ -349,13 +357,13 @@ impl StrimserverClient {
         let kind = error.transport_kind().unwrap_or(TransportKind::Other);
         let redacted_url = self.safe(url);
         let reason = self.safe(&error.to_string());
-        self.client_error(
-            false,
-            ErrorClass::Transport,
-            None,
-            Some(kind),
-            format!("controller unreachable at {redacted_url}: {reason}"),
-        )
+        let summary = match kind {
+            TransportKind::Tls => {
+                format!("controller TLS handshake failed at {redacted_url}: {reason}")
+            }
+            _ => format!("controller unreachable at {redacted_url}: {reason}"),
+        };
+        self.client_error(false, ErrorClass::Transport, None, Some(kind), summary)
     }
 
     fn client_error(
@@ -378,6 +386,30 @@ impl StrimserverClient {
     fn safe(&self, text: &str) -> String {
         strip_userinfo(&redact_text(text, self.token.as_deref()))
     }
+}
+
+fn invalid_request_error(message: String) -> ClientError {
+    ClientError {
+        reachable: false,
+        class: ErrorClass::InvalidRequest,
+        http_status: None,
+        transport_kind: None,
+        message,
+    }
+}
+
+fn client_certificate_from(pki: &PkiPaths) -> Result<ClientCertificate, ClientError> {
+    Ok(ClientCertificate {
+        cert_path: path_string(&pki.cert, "client certificate")?,
+        key_path: path_string(&pki.key, "client key")?,
+        ca_path: path_string(&pki.ca, "client CA")?,
+    })
+}
+
+fn path_string(path: &Path, label: &str) -> Result<String, ClientError> {
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        invalid_request_error(format!("{label} path is not valid UTF-8"))
+    })
 }
 
 fn describe_json_error(error: &JsonError) -> String {
@@ -408,8 +440,8 @@ fn normalize_base_url(raw: &str) -> Result<String, String> {
         .find("://")
         .ok_or_else(|| "strimserver base URL must be an absolute URL".to_owned())?;
     let scheme = raw[..separator].to_ascii_lowercase();
-    if scheme != "http" && scheme != "https" {
-        return Err("strimserver base URL must use http or https".to_owned());
+    if scheme != "https" {
+        return Err("strimserver base URL must use https".to_owned());
     }
     let rest = &raw[separator + 3..];
     if rest.is_empty() {

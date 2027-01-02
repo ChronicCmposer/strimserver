@@ -4,14 +4,18 @@ use std::thread;
 use std::time::Duration;
 
 use strimserver_cli::curl::{
-    CURLINFO_RESPONSE_CODE, CURLOPT_ACCEPT_ENCODING, CURLOPT_CONNECTTIMEOUT_MS,
+    CURLINFO_RESPONSE_CODE, CURLOPT_ACCEPT_ENCODING, CURLOPT_CAINFO, CURLOPT_CONNECTTIMEOUT_MS,
     CURLOPT_CUSTOMREQUEST, CURLOPT_ERRORBUFFER, CURLOPT_FOLLOWLOCATION, CURLOPT_HEADERDATA,
     CURLOPT_HEADERFUNCTION, CURLOPT_HTTPGET, CURLOPT_HTTPHEADER, CURLOPT_NOPROGRESS,
-    CURLOPT_NOSIGNAL, CURLOPT_POSTFIELDS, CURLOPT_POSTFIELDSIZE, CURLOPT_TIMEOUT_MS,
-    CURLOPT_URL, CURLOPT_WRITEDATA, CURLOPT_WRITEFUNCTION, CURLOPT_XFERINFODATA,
-    CURLOPT_XFERINFOFUNCTION, HttpClient, HttpRequest, TransportKind,
+    CURLOPT_NOSIGNAL, CURLOPT_POSTFIELDS, CURLOPT_POSTFIELDSIZE, CURLOPT_SSLCERT, CURLOPT_SSLKEY,
+    CURLOPT_TIMEOUT_MS, CURLOPT_URL, CURLOPT_WRITEDATA, CURLOPT_WRITEFUNCTION,
+    CURLOPT_XFERINFODATA, CURLOPT_XFERINFOFUNCTION, ClientCertificate, HttpClient, HttpRequest,
+    TransportKind,
 };
 use strimserver_cli::signal::Shutdown;
+use strimserver_cli_test_mtls::{
+    accept_tls, pki_paths, tls_listener, untrusted_pki_paths, write_response as write_tls_response,
+};
 
 struct Captured {
     head: String,
@@ -113,6 +117,9 @@ fn option_constants_match_curl_header() {
     assert_eq!(CURLOPT_HEADERFUNCTION, 20079);
     assert_eq!(CURLOPT_HTTPGET, 80);
     assert_eq!(CURLOPT_NOSIGNAL, 99);
+    assert_eq!(CURLOPT_SSLCERT, 10025);
+    assert_eq!(CURLOPT_SSLKEY, 10087);
+    assert_eq!(CURLOPT_CAINFO, 10065);
     assert_eq!(CURLOPT_ACCEPT_ENCODING, 10102);
     assert_eq!(CURLOPT_TIMEOUT_MS, 155);
     assert_eq!(CURLOPT_CONNECTTIMEOUT_MS, 156);
@@ -267,5 +274,109 @@ fn streaming_aborts_when_shutdown_is_triggered() {
         })
         .expect_err("aborted");
     assert_eq!(error.transport_kind(), Some(TransportKind::Aborted));
+    let _ = server.join();
+}
+
+fn client_certificate_from(paths: &strimserver_cli::pki::PkiPaths) -> ClientCertificate {
+    ClientCertificate {
+        cert_path: paths.cert.to_str().expect("cert path").to_owned(),
+        key_path: paths.key.to_str().expect("key path").to_owned(),
+        ca_path: paths.ca.to_str().expect("ca path").to_owned(),
+    }
+}
+
+fn serve_once_tls<F>(handler: F) -> (String, thread::JoinHandle<Option<Captured>>)
+where
+    F: FnOnce(&Captured, &mut strimserver_cli_test_mtls::TlsConnection) + Send + 'static,
+{
+    let (listener, base) = tls_listener();
+    let handle = thread::spawn(move || {
+        let connection = accept_tls(&listener).expect("accept");
+        let mut connection = connection?;
+        let (head, body) = connection.read_request();
+        let captured = Captured { head, body };
+        handler(&captured, &mut connection);
+        Some(captured)
+    });
+    (base, handle)
+}
+
+#[test]
+fn https_request_with_client_certificate_succeeds() {
+    let (base, server) = serve_once_tls(|_captured, connection| {
+        write_tls_response(connection, "200 OK", &[("X-Test", "yes")], b"secure");
+    });
+    let client = HttpClient::new().expect("client");
+    let request = HttpRequest::get(format!("{base}/status"))
+        .timeout_ms(5000)
+        .client_certificate(client_certificate_from(&pki_paths()));
+    let response = client.send(&request).expect("response");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("x-test"), Some("yes"));
+    assert_eq!(response.body, b"secure");
+    let captured = server.join().expect("server").expect("captured");
+    assert!(captured.head.starts_with("GET /status HTTP/1.1"));
+}
+
+#[test]
+fn https_request_without_client_certificate_is_tls_error() {
+    let (base, server) = serve_once_tls(|_captured, connection| {
+        write_tls_response(connection, "200 OK", &[], b"unexpected");
+    });
+    let client = HttpClient::new().expect("client");
+    let request = HttpRequest::get(format!("{base}/status")).timeout_ms(5000);
+    let error = client.send(&request).expect_err("client certificate required");
+    assert_eq!(error.transport_kind(), Some(TransportKind::Tls));
+    let _ = server.join();
+}
+
+#[test]
+fn https_request_with_untrusted_certificate_is_tls_error() {
+    let (base, server) = serve_once_tls(|_captured, connection| {
+        write_tls_response(connection, "200 OK", &[], b"unexpected");
+    });
+    let client = HttpClient::new().expect("client");
+    let request = HttpRequest::get(format!("{base}/status"))
+        .timeout_ms(5000)
+        .client_certificate(client_certificate_from(&untrusted_pki_paths()));
+    let error = client.send(&request).expect_err("untrusted certificate");
+    assert_eq!(error.transport_kind(), Some(TransportKind::Tls));
+    let _ = server.join();
+}
+
+#[test]
+fn https_request_to_plaintext_listener_is_tls_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let address = listener.local_addr().expect("local addr");
+    let server = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(b"not a tls server\r\n");
+            let _ = stream.flush();
+        }
+    });
+    let client = HttpClient::new().expect("client");
+    let request = HttpRequest::get(format!("https://{address}/status"))
+        .timeout_ms(5000)
+        .client_certificate(client_certificate_from(&pki_paths()));
+    let error = client.send(&request).expect_err("handshake failure");
+    assert_eq!(error.transport_kind(), Some(TransportKind::Tls));
+    let _ = server.join();
+}
+
+#[test]
+fn missing_client_certificate_file_is_tls_error() {
+    let (base, server) = serve_once_tls(|_captured, connection| {
+        write_tls_response(connection, "200 OK", &[], b"unexpected");
+    });
+    let client = HttpClient::new().expect("client");
+    let request = HttpRequest::get(format!("{base}/status"))
+        .timeout_ms(5000)
+        .client_certificate(ClientCertificate {
+            cert_path: "/nonexistent/strimserver/client.crt".to_owned(),
+            key_path: "/nonexistent/strimserver/client.key".to_owned(),
+            ca_path: "/nonexistent/strimserver/ca.crt".to_owned(),
+        });
+    let error = client.send(&request).expect_err("missing certificate");
+    assert_eq!(error.transport_kind(), Some(TransportKind::Tls));
     let _ = server.join();
 }

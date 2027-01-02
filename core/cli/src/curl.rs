@@ -21,11 +21,13 @@ pub const CURLOPT_FOLLOWLOCATION: c_int = 52;
 pub const CURLOPT_XFERINFODATA: c_int = 10057;
 pub const CURLOPT_POSTFIELDSIZE: c_int = 60;
 pub const CURLOPT_SSL_VERIFYPEER: c_int = 64;
+pub const CURLOPT_SSLCERT: c_int = 10025;
 pub const CURLOPT_CAINFO: c_int = 10065;
 pub const CURLOPT_HEADERFUNCTION: c_int = 20079;
 pub const CURLOPT_HTTPGET: c_int = 80;
 pub const CURLOPT_SSL_VERIFYHOST: c_int = 81;
 pub const CURLOPT_HTTP_VERSION: c_int = 84;
+pub const CURLOPT_SSLKEY: c_int = 10087;
 pub const CURLOPT_CAPATH: c_int = 10097;
 pub const CURLOPT_NOSIGNAL: c_int = 99;
 pub const CURLOPT_ACCEPT_ENCODING: c_int = 10102;
@@ -148,6 +150,13 @@ impl HttpMethod {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientCertificate {
+    pub cert_path: String,
+    pub key_path: String,
+    pub ca_path: String,
+}
+
 #[derive(Clone)]
 pub struct HttpRequest {
     pub method: HttpMethod,
@@ -159,6 +168,7 @@ pub struct HttpRequest {
     pub follow_redirects: bool,
     pub max_body_bytes: Option<usize>,
     pub abort: Option<Shutdown>,
+    pub client_certificate: Option<ClientCertificate>,
 }
 
 impl HttpRequest {
@@ -173,6 +183,7 @@ impl HttpRequest {
             follow_redirects: false,
             max_body_bytes: Some(DEFAULT_MAX_BODY_BYTES),
             abort: None,
+            client_certificate: None,
         }
     }
 
@@ -187,6 +198,7 @@ impl HttpRequest {
             follow_redirects: false,
             max_body_bytes: Some(DEFAULT_MAX_BODY_BYTES),
             abort: None,
+            client_certificate: None,
         }
     }
 
@@ -217,6 +229,11 @@ impl HttpRequest {
 
     pub fn abort(mut self, shutdown: Shutdown) -> Self {
         self.abort = Some(shutdown);
+        self
+    }
+
+    pub fn client_certificate(mut self, certificate: ClientCertificate) -> Self {
+        self.client_certificate = Some(certificate);
         self
     }
 }
@@ -294,6 +311,10 @@ impl HttpClient {
             .map_err(|_| CurlError::Setup("invalid accept encoding".to_owned()))?;
         let protocols = CString::new("http,https")
             .map_err(|_| CurlError::Setup("invalid protocols".to_owned()))?;
+        let client_tls = match request.client_certificate.as_ref() {
+            Some(certificate) => Some(ClientTlsPaths::new(certificate)?),
+            None => None,
+        };
 
         let handle = EasyHandle::new()?;
         let mut error_buffer = [0u8; CURL_ERROR_SIZE];
@@ -345,6 +366,11 @@ impl HttpClient {
             set_long(handle.ptr, CURLOPT_NOSIGNAL, 1)?;
             set_long(handle.ptr, CURLOPT_SSL_VERIFYPEER, 1)?;
             set_long(handle.ptr, CURLOPT_SSL_VERIFYHOST, 2)?;
+            if let Some(paths) = &client_tls {
+                set_ptr(handle.ptr, CURLOPT_SSLCERT, paths.cert.as_ptr().cast())?;
+                set_ptr(handle.ptr, CURLOPT_SSLKEY, paths.key.as_ptr().cast())?;
+                set_ptr(handle.ptr, CURLOPT_CAINFO, paths.ca.as_ptr().cast())?;
+            }
             set_long(
                 handle.ptr,
                 CURLOPT_FOLLOWLOCATION,
@@ -440,6 +466,27 @@ impl HttpClient {
             truncated: context.truncated,
         })
     }
+}
+
+struct ClientTlsPaths {
+    cert: CString,
+    key: CString,
+    ca: CString,
+}
+
+impl ClientTlsPaths {
+    fn new(certificate: &ClientCertificate) -> Result<Self, CurlError> {
+        Ok(Self {
+            cert: path_cstring(&certificate.cert_path, "client certificate")?,
+            key: path_cstring(&certificate.key_path, "client key")?,
+            ca: path_cstring(&certificate.ca_path, "client CA")?,
+        })
+    }
+}
+
+fn path_cstring(path: &str, label: &str) -> Result<CString, CurlError> {
+    CString::new(path)
+        .map_err(|_| CurlError::InvalidRequest(format!("{label} path contains a NUL byte")))
 }
 
 fn clamp_timeout(timeout_ms: u64) -> c_long {

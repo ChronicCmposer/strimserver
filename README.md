@@ -1361,6 +1361,28 @@ the sole enforcement path. Against an older controller that
 sends no `timer` object, the button renders as if the timer
 were idle.
 
+## Standalone CLI
+
+The standalone `strimserver-cli` reaches the controller over HTTPS
+with mutual TLS. Its settings live in
+`$XDG_CONFIG_HOME/strimserver/config.json`, falling back to
+`~/.config/strimserver/config.json`:
+
+- `opencodeApiToken` (required): bearer token for the inference API.
+- `strimserverBaseUrl` (required): controller base URL. Plaintext `http`
+  URLs are rejected.
+- `strimserverAuthToken` (optional): bearer token sent to the
+  controller alongside the client certificate.
+
+Client credentials come from `client.crt`, `client.key`, and `ca.crt`
+in `$XDG_CONFIG_HOME/strimserver/pki`, falling back to
+`~/.config/strimserver/pki`, or in `STRIMSERVER_PKI_DIR` when that
+override is set. The CLI validates all three files before the first
+request and names the missing or non-PEM file in the error. Every
+controller request presents the client certificate and verifies the
+controller against `ca.crt`; handshake and certificate failures are
+reported as transport errors, never retried as plaintext.
+
 ## Possible future enhancements
 
 - Add first-class support for additional egress targets

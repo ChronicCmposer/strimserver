@@ -1074,3 +1074,70 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Bundle inspection: zip and tar top-level directory is `cc.cmposer.strimserver.sdPlugin/`; generated manifest UUID is `cc.cmposer.strimserver`, version `0.0.0.0` for unstamped builds; action UUID is `cc.cmposer.strimserver.egress`; packaged `bin/plugin.js` contains none of `com.chroniccmposer.strimserver`, `STRIMSERVER_URL`, `process.env.STRIMSERVER_URL`, `localhost:4000`, or `http://`.
 - Manual mTLS handshake check recorded in D-17-02.
 - `git diff --check` -> clean (no output).
+
+## Phase 18 — `core/cli` mTLS
+
+### D-18-01 — Concurrent in-process TLS handshakes corrupt the heap: curl's mbedTLS backend shares a process-global DRBG that is not thread-safe in this build
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 18
+- Date: 2027-01-01
+- Evidence: The first `bazel test //core/cli:...` run failed `//core/cli:tools_strimserver_test` with `malloc(): unsorted double linked list corrupted` while all 24 tests passed; direct reruns of `./bazel-bin/core/cli/curl_test` (default parallel test threads) crashed 1 time in 20 with `double free or corruption (out)` and `tcache_thread_shutdown(): unaligned tcache chunk detected`, while 20 serial reruns (`--test-threads=1`) of the same binary all passed. curl 8.24.0 `lib/vtls/mbedtls.c` keeps `static struct rng_context_t rng` (`mbedtls_entropy_context` + `mbedtls_ctr_drbg_context`, prediction resistance enabled) shared by every connection and calls `psa_crypto_init()` once per process; `@mbedtls` 3.6.7 is built from the stock `include/mbedtls/mbedtls_config.h`, where `MBEDTLS_THREADING_C` and `MBEDTLS_THREADING_PTHREAD` are commented out, and that header states PSA/DRBG calls from more than one thread require `MBEDTLS_THREADING_C`.
+- Root cause: Pre-existing pin configuration of `@mbedtls` (`MODULE.bazel`, `third_party/mbedtls/BUILD.mbedtls`), owned before Phase 1 and shared with strim-ddns. Phase 18 is the first CLI work that exercises TLS handshakes, and the Rust test harness runs tests in parallel threads inside one process.
+- Fix or disposition: Deferred as out of Phase 18 scope (a `third_party/mbedtls` configuration change, not `core/cli`). Product impact is bounded: `strimserver-cli` issues controller requests from its single session thread. Phase 18 serializes the four test targets that perform handshakes via `args = ["--test-threads=1"]` in `core/cli/BUILD.bazel` (`curl_test`, `strimserver_test`, `tools_strimserver_test`, `session_integration_test`); all four binaries were rerun 5 times serially with 0 failures. Recommended follow-up outside this phase: add `-DMBEDTLS_THREADING_C` and `-DMBEDTLS_THREADING_PTHREAD` copts to `third_party/mbedtls/BUILD.mbedtls` (`core/cli:curl_native` already links `-lpthread`), then drop the per-target `--test-threads=1` args; the alternative is serializing HTTPS requests inside `HttpClient`.
+- Regression test: `core/cli/tests/curl_test.rs` mTLS cases (`https_request_with_client_certificate_succeeds`, missing/untrusted certificate and plaintext-listener cases) run under the serialized targets; `bazel test //core/cli:curl_test //core/cli:strimserver_test //core/cli:tools_strimserver_test //core/cli:session_integration_test ...` passes.
+
+### D-18-02 — musl-static CLI packaging targets and `//core/cli:current_time_test` fail in this host shell for environmental reasons
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 18
+- Date: 2027-01-01
+- Evidence: `ulimit -Sn` and `ulimit -Hn` are both 1024 on this host. `bazel build //core/cli:strimserver_cli_amd64 --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` fails in the Zig musl static link with `error: sub-compilation of musl libc.a failed` / `unable to load '...': ProcessFdQuotaExceeded`, so the same failure hits `:strimserver_cli_arm64` and `:link_test`. `./bazel-bin/core/cli/current_time_test` fails 3 of 6 tests because `ls /usr/share/zoneinfo/America/New_York` reports `No such file or directory` and the zoned cases resolve to `+00:00`. Phase 18 does not touch `src/tools/current_time.rs`, `src/tools/current_time` tests, or the musl transition targets (`git diff --stat` lists only config/curl/pki/session/strimserver/help/BUILD and their tests).
+- Root cause: Host sandbox limits (hard open-file limit 1024 versus Zig's descriptor demand, missing host tzdata), matching the environment class already recorded in D-15-03 and D-17-03.
+- Fix or disposition: Closed as documented environment limitation; no build or product change masks it. Phase 18 verification runs the explicit `core/cli` test target list instead of the `//core/cli:...` wildcard, and `bazel build //core/cli:strimserver-cli` (host binary) passes.
+- Regression test: Commands and results recorded in the Phase 18 verification record below.
+
+### D-18-03 — Plaintext controller URLs are now rejected and `strimserverBaseUrl` defaults to the HTTPS mTLS controller
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 18
+- Date: 2027-01-01
+- Evidence: `Config::validate` rejects any non-`https` `strimserverBaseUrl` with `strimserverBaseUrl must use https (mTLS client certificates are required)`; `StrimserverClient::normalize_base_url` rejects non-`https` with `strimserver base URL must use https`; `strimserverBaseUrl` now has serde default `https://strim.cmposer.cc:4000` (`DEFAULT_STRIMSERVER_BASE_URL`); the bootstrap prompt became `strimserverBaseUrl [https://strim.cmposer.cc:4000]: ` and accepts empty input. Before Phase 18 the field was required and plaintext was allowed unless `strimserverAuthToken` was set.
+- Root cause: Phase 18 requires mTLS-only controller transport with no insecure fallback; a plaintext base URL with no client certificate would bypass the mTLS requirement.
+- Fix or disposition: Closed. Intentional breaking change: an existing config with `http://` now fails fast with the message above instead of downgrading. `README.md` gained a `Standalone CLI` section covering the config keys, default URL, PKI locations, `STRIMSERVER_PKI_DIR` override, and the required `client.crt`/`client.key`/`ca.crt` files; `--help` lists the default URL, PKI directories, override variable, and required files. `tools/local-encoder`'s `STRIMSERVER_URL` and the OpenCode/Stream Deck plugin defaults are untouched (Phases 19-22 own them).
+- Regression test: `core/cli/tests/config_test.rs` (`plaintext_base_url_is_rejected`, `missing_token_is_rejected_and_base_url_defaults`, `bootstrap_blank_base_url_uses_default_controller`, prompt-text assertion), `core/cli/tests/cli_test.rs` (help text), `core/cli/tests/strimserver_test.rs` (`client_rejects_plaintext_base_url`), `core/cli/tests/session_integration_test.rs` (mTLS session parity).
+
+### D-18-04 — Certificate and handshake failures reuse `ErrorClass::Transport` with `TransportKind::Tls` and a distinct message prefix
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 18
+- Date: 2027-01-01
+- Evidence: `StrimserverClient::transport_error` now emits `controller TLS handshake failed at <url>: <reason>` when `TransportKind::Tls` is set and keeps `controller unreachable at <url>: <reason>` for connect/DNS/reset/timeout. curl codes 35, 53, 54, 58, 59, 60, 64, 66, 77, 80, 82, 83, 90, 91, 98 (mbedTLS CA-file, client-cert, private-key, and X.509 verification failures) all classify as `TransportKind::Tls`. `fetch_status_with_retry` retries only `Timeout` and `Reset`, so TLS failures are never retried.
+- Root cause: The CLI's existing error model has one transport class carrying a `transport_kind`; a separate error class would be a new taxonomy beyond Phase 18.
+- Fix or disposition: Accepted as the Phase 18 classification: TLS failures are distinguishable by `transport_kind == Tls` (metadata and tool messages) and by the message prefix, are non-retryable, and the message never contains key material or the auth token (both are passed through `StrimserverClient::safe`). Missing or non-PEM PKI files fail earlier as `ErrorClass::InvalidRequest` naming the file.
+- Regression test: `core/cli/tests/curl_test.rs` (`https_request_without_client_certificate_is_tls_error`, `https_request_with_untrusted_certificate_is_tls_error`, `https_request_to_plaintext_listener_is_tls_error`, `missing_client_certificate_file_is_tls_error`), `core/cli/tests/strimserver_test.rs` (`client_handshake_with_untrusted_pki_is_tls_transport_error`, `client_from_config_reports_missing_pki`, `client_new_reports_missing_pki`), `core/cli/tests/pki_test.rs`.
+
+### D-18-05 — PR #63 review: committed production controller URL default in CLI config
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 18
+- Date: 2027-01-02
+- Evidence: PR #63 review on the Phase 18 commit: do not commit the controller URL default or its production identifier; require explicit configuration. The branch committed `DEFAULT_STRIMSERVER_BASE_URL = "https://strim.cmposer.cc:4000"`, applied it as the serde default for `strimserverBaseUrl`, offered it as the bootstrap prompt default and accepted blank input, documented the default in `README.md` and `--help`, and used the production URL in config tests. This supersedes the default-URL part of D-18-03.
+- Root cause: The Phase 18 mTLS work carried over a hardcoded production controller URL from earlier CLI behavior instead of requiring the controller URL from explicit configuration, risking shipping the production identifier and silently targeting an unintended controller when configuration is absent.
+- Fix or disposition: Closed. Removed `DEFAULT_STRIMSERVER_BASE_URL` and `default_strimserver_base_url`; `strimserverBaseUrl` is now a required JSON field with no serde default. The bootstrap prompt is `strimserverBaseUrl: ` (no bracketed default) and rejects blank input with `strimserverBaseUrl must not be empty` before writing the config file. `--help` explains that `strimserverBaseUrl` is required in `config.json`, and the `README.md` Standalone CLI section marks the key required with no default URL. Tests use `https://controller.example.test:4000` and assert missing-field and blank-bootstrap rejection.
+- Regression test: `core/cli/tests/config_test.rs` (`missing_token_and_missing_base_url_are_rejected`, `bootstrap_blank_base_url_is_rejected_without_writing_file`, `bootstrap_writes_atomic_0600_file_and_returns_config` prompt assertion, `defaults_and_trailing_slash_are_applied`), `core/cli/tests/cli_test.rs` (`help_prints_usage`); `bazel test //core/cli:cli_test //core/cli:config_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results` passed; `git diff --check` clean.
+
+### Phase 18 verification record
+
+- `bazel test //core/cli:cli_test //core/cli:config_test //core/cli:curl_test //core/cli:pki_test //core/cli:strimserver_test //core/cli:tools_registry_test //core/cli:tools_strimserver_test //core/cli:session_integration_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results` -> `Executed 8 out of 8 tests: 8 tests pass.` (4, 16, 14, 11, 21, 6, 24, 14 test cases).
+- `bazel test //core/cli:theme_test //core/cli:render_test //core/cli:signal_test //core/cli:build_info_test //core/cli:llm_request_test //core/cli:llm_stream_test //core/cli:llm_preflight_test //core/cli:stats_test //core/cli:current_time_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 1 out of 9 tests: 8 tests pass and 1 fails locally.` The single failure is `//core/cli:current_time_test` (host tzdata absent, see D-18-02).
+- Five serial reruns each of `./bazel-bin/core/cli/{curl_test,strimserver_test,tools_strimserver_test,session_integration_test} --test-threads=1` -> 0 failures (D-18-01).
+- `bazel build //core/cli:strimserver-cli --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> success.
+- `bazel build //core/cli:strimserver_cli_amd64 --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> fails in the Zig musl static link with `ProcessFdQuotaExceeded` (D-18-02).
+- `bazel test //tools/check-deps:all --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 6 out of 6 tests: 6 tests pass.`
+- `git diff --check` -> clean (no output).

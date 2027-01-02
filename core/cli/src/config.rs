@@ -122,9 +122,9 @@ impl Config {
         }
 
         let (scheme, _authority) = parse_absolute_url(&self.strimserver_base_url, "strimserverBaseUrl")?;
-        if self.strimserver_auth_token.is_some() && scheme != "https" {
+        if scheme != "https" {
             return Err(ConfigError::new(
-                "strimserverAuthToken requires an https strimserverBaseUrl",
+                "strimserverBaseUrl must use https (mTLS client certificates are required)",
             ));
         }
         self.strimserver_base_url = strip_trailing_slash(&self.strimserver_base_url);
@@ -278,6 +278,9 @@ where
     prompt.write_all(b"strimserverBaseUrl: ")?;
     prompt.flush()?;
     let base_url = read_line(false)?;
+    if base_url.trim().is_empty() {
+        return Err(ConfigError::new("strimserverBaseUrl must not be empty"));
+    }
 
     let config = Config::with_required(token, base_url).validate()?;
     Config::write_atomic(path, &config)?;

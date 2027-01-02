@@ -1,14 +1,15 @@
 use serde_json::{Value, json};
 use strimserver_cli::strimserver::StrimserverClient;
-use strimserver_cli::tools::{Tool, ToolRegistry};
 use strimserver_cli::tools::current_time::CurrentTimeTool;
 use strimserver_cli::tools::strimserver::{
     StrimserverEgressStartTool, StrimserverStatusTool, StrimserverTerminateTool,
     StrimserverTimerArmTool, StrimserverTimerClearTool,
 };
+use strimserver_cli::tools::{Tool, ToolRegistry};
+use strimserver_cli_test_mtls::pki_paths;
 
 fn offline_registry() -> ToolRegistry {
-    let client = StrimserverClient::new("http://127.0.0.1:1", None).expect("client");
+    let client = StrimserverClient::new("https://127.0.0.1:1", None, &pki_paths()).expect("client");
     ToolRegistry::with_client(client)
 }
 
@@ -108,7 +109,7 @@ fn descriptions_match_plugin_text_verbatim() {
 
 #[test]
 fn tool_types_share_registry_contract() {
-    let client = StrimserverClient::new("http://127.0.0.1:1", None).expect("client");
+    let client = StrimserverClient::new("https://127.0.0.1:1", None, &pki_paths()).expect("client");
     let status = StrimserverStatusTool::new(client.clone());
     let arm = StrimserverTimerArmTool::new(client.clone());
     let clear = StrimserverTimerClearTool::new(client.clone());

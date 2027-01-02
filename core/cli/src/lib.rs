@@ -1,6 +1,7 @@
 pub mod config;
 pub mod curl;
 pub mod llm;
+pub mod pki;
 pub mod render;
 pub mod session;
 pub mod signal;
@@ -28,6 +29,22 @@ pub fn run(args: &[String], out: &mut dyn std::io::Write, err: &mut dyn std::io:
             let _ = writeln!(out, "{USAGE}");
             let _ = writeln!(out);
             let _ = writeln!(out, "Strimserver command-line client.");
+            let _ = writeln!(
+                out,
+                "Controller URL: required strimserverBaseUrl in config.json"
+            );
+            let _ = writeln!(
+                out,
+                "Client PKI: $XDG_CONFIG_HOME/strimserver/pki or ~/.config/strimserver/pki"
+            );
+            let _ = writeln!(out, "PKI directory override: {}", pki::PKI_DIR_ENV);
+            let _ = writeln!(
+                out,
+                "Required files: {}, {}, {}",
+                pki::CLIENT_CERT_FILE,
+                pki::CLIENT_KEY_FILE,
+                pki::CA_CERT_FILE
+            );
             0
         }
         [flag] if flag == "--version" => {
