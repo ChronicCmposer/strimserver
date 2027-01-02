@@ -799,3 +799,60 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: The macOS target should use the repository's registered LLVM toolchain; the custom `darwin_bundle` rule only inspected `static_library`, which Zig populated but the LLVM toolchain leaves empty in favor of `pic_static_library`.
 - Fix or disposition: Closed. `MODULE.bazel` registers `@llvm//toolchain:linux_aarch64_to_macos_aarch64` for the macOS target, and `rules/darwin.bzl` selects `library.pic_static_library or library.static_library` when building `force_load` and archive arguments. Linux host toolchains are unchanged.
 - Regression test: `bazel build @openssl//:crypto @openssl//:ssl //third_party/openssl:openssl_bridge //third_party/openssl:openssl_bridge_test --config=macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed (1,285 actions); `bazel build //tools/obs-plugin:strimserver_output_plugin --config=macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel test //tools/obs-plugin:all //tools/darwin_sdk:all //tools/obs-plugin/bundle_tree:all //tools/deps-pins:all --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed (4/4).
+
+## Phase 14
+
+### D-14-01 — Bazel host execution of the new Rust unit tests is blocked by the sandbox environment
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 14
+- Date: 2027-01-01
+- Evidence: `bazel test //tools/obs-plugin:obs_components_test --jobs=1 --workspace_status_command=/bin/true` failed during the Rust compile action with `No space left on device (os error 28)` from the NativeLink filesystem store. With `--remote_executor= --remote_cache=`, the local `process_wrapper` failed before tests with `/lib/aarch64-linux-gnu/libc.so.6: version 'GLIBC_2.39' not found`. The `--host_platform=//tools/bazel:linux_arm64_musl --platforms=//tools/bazel:linux_arm64_musl` fallback reached Zig `ProcessFdQuotaExceeded` because this shell has a hard `ulimit -n` of 1024.
+- Root cause: Pre-existing Phase 13 environment limits: the shared NativeLink store is full, host glibc is 2.36 while the registered host toolchain baseline requires 2.39, and the sandbox cannot raise the process file-descriptor hard limit for the Zig fallback. Phase 14 code does not alter toolchain selection or the remote store.
+- Fix or disposition: Deferred environment limitation. The same Bazel-built `rustc` and Bazel-built `serde`/`serde_json` rlibs for `aarch64-unknown-linux-gnu` were invoked directly by `rustc` to compile `tools/obs-plugin/src/lib.rs` and `tools/obs-plugin/tests/obs_components_test.rs`; the resulting test binary passed all 40 tests. No code change hides or changes the toolchain issue.
+- Regression test: `bazel test //tools/obs-plugin:obs_components_test --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` remains blocked before test execution by the host-glibc `process_wrapper` mismatch (and by the full remote store without local bypass); direct Rust test execution reported `test result: ok. 40 passed; 0 failed`.
+
+### D-14-02 — Bazel cross-build of the new Rust library target for macOS is blocked by the same host toolchain issue
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 14
+- Date: 2027-01-01
+- Evidence: `bazel build //tools/obs-plugin:strimserver_obs --config=macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` reached the Rust actions but failed on the local `process_wrapper` with `GLIBC_2.39 not found`, the same pre-existing host limitation as D-13-04 and D-14-01.
+- Root cause: The macOS Rust library target requires the rules_rs `process_wrapper` tool built for the host exec configuration; the host image provides glibc 2.36 but the registered toolchain baseline links the tool against glibc 2.39. Phase 14 pure Rust code is platform-independent and introduces no macOS API dependency.
+- Fix or disposition: Deferred environment limitation for the Bazel action path. The C plugin cross-build still succeeds with `bazel build //tools/obs-plugin:strimserver_output_plugin --config=macos_arm64 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true`, reporting `bazel-bin/tools/obs-plugin/strimserver-output.plugin` and `Mach-O 64-bit arm64 bundle`. As a direct library check, the same Bazel `rustc` plus manually compiled `aarch64-apple-darwin` serde/serde_json/itoa/memchr/zmij rlibs from the pinned source trees produced `/tmp/opencode/macos/libstrimserver_obs.rlib` for target `aarch64-apple-darwin` with no compile errors or warnings.
+- Regression test: `file bazel-bin/tools/obs-plugin/strimserver-output.plugin/Contents/MacOS/strimserver-output` reports `Mach-O 64-bit arm64 bundle, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL>`; macos target Rust library build reported `MACOS_LIB_OK`.
+
+### D-14-03 — In-plugin MPEG-TS muxer intentionally implements only the Phase 14 codec baseline
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 14
+- Date: 2027-01-01
+- Evidence: `tools/obs-plugin/src/muxer.rs` writes PAT/PMT with a single program, H.264 (`0x1b`) or HEVC (`0x24`) video stream plus optional AAC ADTS (`0x0f`) audio stream, PES with PCR-only adaptation fields on video, 5-byte PES headers, 33-bit PTS/DTS, continuity counters, random-access indicator, and configurable stream/PMT/PID/transport values. It does not implement PSI repetition scheduling, multi-program tables, PES length for large video payloads, descriptors, or codecs outside that baseline.
+- Root cause: Phase 14 scope requests a small in-plugin muxer for the OBS HEVC/AAC publish path; Phase 15 owns the runtime integration and any scheduling policy.
+- Fix or disposition: Closed as accepted scope. Missing table/descriptor/scheduling features are not exposed as configuration and remain out of scope for this phase.
+- Regression test: `muxer_test` covers packet sizing, PAT/PMT stream types, H.264/HEVC PMT selection, PCR/random-access/PTS/DTS, continuity counters, multi-frame packetization, and oversized-audio rejection; all passed in the 40-test host run.
+
+### D-14-04 — HEVC SEI NAL writer emits standard RBSP emulation-prevention bytes while the Phase 11 parser does not remove them
+
+- Severity: Major
+- Category: Compatibility
+- Phase: 14
+- Date: 2027-01-01
+- Evidence: `tools/obs-plugin/src/sei.rs` now provides `HevcSeiWriter` with 50-byte OBS payload, SEI message framing (`payload_type=5`, `payload_size=50`, `0x80` trailing bits), HEVC prefix/suffix NAL headers, Annex-B start code support, and `escape_rbsp` prevention bytes. For the default UUID `73747269-6d73-6572-7665-720000000001`, the raw 50-byte payload contains `00 00 00 00 01`, so a standards-compliant HEVC NAL requires `0x03` prevention bytes. `core/v2/src/media/sei.rs::parse_obs_sei_from_hevc_payload` currently scans NAL start codes and passes bytes directly to `parse_obs_sei` without removing `0x03` prevention bytes, so it cannot parse the escaped default-UUID NAL.
+- Root cause: Phase 11's parser and its tests assume unescaped RBSP bytes and do not test the default UUID through the HEVC NAL path; Phase 14's writer correctly applies HEVC RBSP byte stuffing. The two layers need an agreement on whether the parser de-escapes RBSP or the writer path is supplied unescaped payload.
+- Fix or disposition: Open cross-phase finding, deferred to Phase 15/16 SEI injection integration. Phase 14 keeps the standard RBSP escaping in the HEVC NAL writer and preserves the raw 50-byte payload writer for layout/unit tests; Phase 11 was not modified because it is out of this phase's scope.
+- Regression test: `sei_test` verifies the 50-byte little-endian layout, configurable UUID, prefix/suffix NAL framing, Annex-B start code, payload-type/size/trailing bits, and prevention-byte insertion for the default UUID; all passed in the 40-test host run.
+
+### D-14-05 — PR #59 review: committed production host default in OBS plugin config
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 14
+- Date: 2027-01-02
+- Evidence: PR #59 review required removing the committed production controller hostname from the OBS plugin config. The branch defined `DEFAULT_SERVER_HOST = "strim.cmposer.cc"` in `tools/obs-plugin/src/config.rs`, used it as the `ServerConfig` default, inserted it through `default_config_value`/`fill_missing_keys`, and asserted it in `tools/obs-plugin/tests/config_test.rs`; `default_config_json` also emitted the production host.
+- Root cause: The Phase 14 config module hardcoded a controller hostname instead of requiring the shared `streamer.json` value, risking shipping the production identifier and silently targeting an unintended controller when `server.host` was absent.
+- Fix or disposition: Closed. Removed `DEFAULT_SERVER_HOST`; `ServerConfig::default` now has an empty host, `from_json_str` rejects a missing `server` object or `server.host` with `server.host is required in streamer.json`, and `validate` rejects empty or whitespace hosts with `server.host: must not be empty`. `default_config_value` and `fill_missing_keys` no longer synthesize `server.host`, so no code path inserts a compiled host default. Tests use `controller.example.test` and cover missing and empty hosts, `fill_missing_keys` omission, and default JSON round-trip after adding an explicit host; no `strim.cmposer.cc` remains in the OBS plugin code or tests.
+- Regression test: `bazel test //tools/obs-plugin:obs_components_test --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors` -> `Executed 1 out of 1 test: 1 test passes.` (43 tests; `linux_arm64_glibc236` is introduced in Phase 15, so Phase 14 verification used a temporary equivalent platform target); `bazel build //tools/obs-plugin:strimserver_output_plugin --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `git diff --check` clean.
