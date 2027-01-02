@@ -920,10 +920,21 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Category: Consistency
 - Phase: 15
 - Date: 2027-01-02
-- Evidence: PR #60 review noted that `third_party/libsrt/BUILD.srt` hardcoded `SRT_VERSION=\"1.5.7\"` in both macOS and Linux define lists, duplicating the version also recorded in `third_party/libsrt/pin.json` and `third_party/libsrt/version.h`.
+- Evidence: PR #60 review noted that `third_party/libsrt/BUILD.srt` hardcoded an `SRT_VERSION` compile define carrying the version string in both macOS and Linux define lists, duplicating the version also recorded in `third_party/libsrt/pin.json` and the committed `third_party/libsrt/version.h`.
 - Root cause: The compile define carried the version string independently instead of consuming the overlaid configure-generated header already supplied by the package.
-- Fix or disposition: Closed. Removed the `SRT_VERSION` compile defines from `BUILD.srt`; `third_party/libsrt/version.h` now defines `SRT_VERSION` from `SRT_VERSION_STRING`, so `socketconfig.cpp` receives the same version while the build file carries no version number.
+- Fix or disposition: Superseded by D-15-08. Removed the `SRT_VERSION` compile defines from `BUILD.srt` and made `version.h` define `SRT_VERSION` from `SRT_VERSION_STRING`, but the committed `third_party/libsrt/version.h` still carried the version literal; D-15-08 replaces that committed header with one generated from `pin.json` by the libsrt module extension.
 - Regression test: `bazel build @libsrt//:srt //third_party/libsrt:libsrt --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build @libsrt//:srt --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` also passed.
+
+### D-15-08 — libsrt version literal remained in committed version.h; generate it in a pin-driven module extension
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 15
+- Date: 2027-01-02
+- Evidence: PR #60 review objected to an SRT version literal in `third_party/libsrt/BUILD.srt`. The D-15-07 follow-up removed the compile define but left the version literal in the committed `third_party/libsrt/version.h`, so the version still lived outside `third_party/libsrt/pin.json` instead of being derived from the pin.
+- Root cause: libsrt was still wired as a plain `MODULE.bazel` `http_archive` with a `files` overlay for a committed configure-generated `version.h`, unlike the OpenSSL/libobs/PureDarwin pin-driven module-extension convention.
+- Fix or disposition: Closed. Added `third_party/libsrt/libsrt-module-extension.bzl` with the `libsrt` module extension and `archive` tag carrying `name` and `pin`. The private repository rule validates the required `pin.json` fields (`name`, `version`, `upstream`, `sha256`, `strip_prefix`), parses the version as `major.minor.patch`, downloads and extracts the archive, renders `version.h` from the extracted upstream `srtcore/version.h.in` by substituting the parsed version components and version string, replaces the `#cmakedefine SRT_VERSION_BUILD` line so no `#cmakedefine` remains, and adds the `SRT_VERSION` define from `SRT_VERSION_STRING`. It writes the fetched root `BUILD.bazel` from `BUILD.srt`. Added `strip_prefix` to `pin.json`, replaced the `MODULE.bazel` `http_archive` block with `use_extension` / `libsrt.archive` / `use_repo` wiring and refreshed `MODULE.bazel.lock`, exported the extension file in `third_party/libsrt/BUILD.bazel`, deleted the committed `third_party/libsrt/version.h`, removed the stale `MODULE.bazel` ignore entry and expected-pin rows, added `TestLibsrtModuleExtension` in `tools/deps-pins`, and scrubbed the remaining version literal from the smoke-test comment, probe comment, README table, and this log. `third_party/libsrt/pin.json` is now the only place the SRT version literal lives. Supersedes D-15-07.
+- Regression test: `bazel build @libsrt//:srt //third_party/libsrt:libsrt --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build @libsrt//:srt --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build //tools/obs-plugin:strimserver_output_plugin --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; focused `//tools/deps-pins:all` and check-deps tests passed; `git diff --check` clean.
 
 ## Phase 16
 
@@ -1033,6 +1044,17 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Fix or disposition: Closed. Updated the extractor path and fixtures; kept S3 object keys unchanged so existing publish/install references remain valid. Publish script behavior unchanged.
 - Regression test: `bazel test //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test //tools/check-deps:expected_pins_values_test --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 3 out of 3 tests: 3 tests pass.`
 
+### D-17-06 — PR #62 review: committed production host default in Stream Deck config
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 17
+- Date: 2027-01-02
+- Evidence: PR #62 review comment on `tools/streamdeck-plugin/src/client/config.ts:4`: do not commit `DEFAULT_SERVER_HOST`; demand the server host from configuration with no default value. The branch committed a production controller hostname in `DEFAULT_SERVER_HOST`, fell back to it when `server.host` was omitted, returned default settings when `streamer.json` was missing, and used the production host in `config.test.ts`, `transport.test.ts`, and the `README.md` Stream Deck section.
+- Root cause: The Phase 17 plugin inherited a hardcoded controller hostname and default-settings fallback instead of requiring the shared `streamer.json` configuration, which risks shipping the production identifier and silently targeting an unintended controller when configuration is absent.
+- Fix or disposition: Closed. Removed `DEFAULT_SERVER_HOST` and all runtime fallback behavior: `parseStreamerConfig` now requires a `server` object with a non-empty `server.host`, and `loadStreamerSettings` raises `ConfigError` for a missing (`streamer.json is missing: ...`) or unreadable (`cannot read streamer.json: ...`) file instead of returning defaults. `server.controller_port` and `server.request_timeout_ms` retain their defaults. `README.md` now documents `server.host` as required; tests use `controller.example.test` and no longer commit a production hostname.
+- Regression test: `bazel test //tools/streamdeck-plugin:all --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results --test_output=errors` -> `Executed 1 out of 1 test: 1 test passes.` (config 23 tests, including missing/empty host and missing/unreadable file cases); `bazel build //tools/streamdeck-plugin:build //tools/streamdeck-plugin:streamdeck_plugin_bundle //tools/streamdeck-plugin:streamdeck_plugin_tar_gz //tools/streamdeck-plugin:manifest --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `git diff --check` clean.
+
 ### Phase 17 verification record
 
 - `bazel test //tools/streamdeck-plugin:all --jobs=1 --nocache_test_results --remote_executor= --remote_cache= --workspace_status_command=/bin/true` -> `Executed 1 out of 1 test: 1 test passes.` (all five client test files).
@@ -1089,6 +1111,17 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Fix or disposition: Accepted as the Phase 18 classification: TLS failures are distinguishable by `transport_kind == Tls` (metadata and tool messages) and by the message prefix, are non-retryable, and the message never contains key material or the auth token (both are passed through `StrimserverClient::safe`). Missing or non-PEM PKI files fail earlier as `ErrorClass::InvalidRequest` naming the file.
 - Regression test: `core/cli/tests/curl_test.rs` (`https_request_without_client_certificate_is_tls_error`, `https_request_with_untrusted_certificate_is_tls_error`, `https_request_to_plaintext_listener_is_tls_error`, `missing_client_certificate_file_is_tls_error`), `core/cli/tests/strimserver_test.rs` (`client_handshake_with_untrusted_pki_is_tls_transport_error`, `client_from_config_reports_missing_pki`, `client_new_reports_missing_pki`), `core/cli/tests/pki_test.rs`.
 
+### D-18-05 — PR #63 review: committed production controller URL default in CLI config
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 18
+- Date: 2027-01-02
+- Evidence: PR #63 review on the Phase 18 commit: do not commit the controller URL default or its production identifier; require explicit configuration. The branch committed `DEFAULT_STRIMSERVER_BASE_URL = "https://strim.cmposer.cc:4000"`, applied it as the serde default for `strimserverBaseUrl`, offered it as the bootstrap prompt default and accepted blank input, documented the default in `README.md` and `--help`, and used the production URL in config tests. This supersedes the default-URL part of D-18-03.
+- Root cause: The Phase 18 mTLS work carried over a hardcoded production controller URL from earlier CLI behavior instead of requiring the controller URL from explicit configuration, risking shipping the production identifier and silently targeting an unintended controller when configuration is absent.
+- Fix or disposition: Closed. Removed `DEFAULT_STRIMSERVER_BASE_URL` and `default_strimserver_base_url`; `strimserverBaseUrl` is now a required JSON field with no serde default. The bootstrap prompt is `strimserverBaseUrl: ` (no bracketed default) and rejects blank input with `strimserverBaseUrl must not be empty` before writing the config file. `--help` explains that `strimserverBaseUrl` is required in `config.json`, and the `README.md` Standalone CLI section marks the key required with no default URL. Tests use `https://controller.example.test:4000` and assert missing-field and blank-bootstrap rejection.
+- Regression test: `core/cli/tests/config_test.rs` (`missing_token_and_missing_base_url_are_rejected`, `bootstrap_blank_base_url_is_rejected_without_writing_file`, `bootstrap_writes_atomic_0600_file_and_returns_config` prompt assertion, `defaults_and_trailing_slash_are_applied`), `core/cli/tests/cli_test.rs` (`help_prints_usage`); `bazel test //core/cli:cli_test //core/cli:config_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results` passed; `git diff --check` clean.
+
 ### Phase 18 verification record
 
 - `bazel test //core/cli:cli_test //core/cli:config_test //core/cli:curl_test //core/cli:pki_test //core/cli:strimserver_test //core/cli:tools_registry_test //core/cli:tools_strimserver_test //core/cli:session_integration_test --host_platform=//tools/bazel:linux_arm64_glibc236 --jobs=1 --remote_executor= --remote_cache= --workspace_status_command=/bin/true --nocache_test_results` -> `Executed 8 out of 8 tests: 8 tests pass.` (4, 16, 14, 11, 21, 6, 24, 14 test cases).
@@ -1144,6 +1177,17 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: Host environment and worktree-local Git exclude, not Phase 19 product code.
 - Fix or disposition: Closed as documented environment limitation. The tests need no host package and ran with Bun. For bundle verification the ignored `node_modules` symlink was temporarily repointed to the available host `@opencode-ai/plugin` 1.19.6 package and then restored to its original target; `dist/index.js` is ignored. Phase 19 force-adds the plugin sources to the branch so the implementation is committed. No Bazel target exists for this plugin, so plugin verification used Bun tests and bundle build; no plugin Bazel command was run.
 - Regression test: Commands and results in the Phase 19 verification record.
+
+### D-19-05 — PR #64 review: committed production controller URL default in OpenCode plugin config
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 19
+- Date: 2027-01-02
+- Evidence: PR #64 review on `tools/opencode-plugin/src/config.ts`: do not commit the production controller URL default; require `controllerUrl` from explicit configuration with no default. The branch committed `DEFAULT_CONTROLLER_URL = "https://strim.cmposer.cc:4000"`, used it as the runtime fallback when both `options.controllerUrl` and `STRIMSERVER_CONTROLLER_URL` were empty, documented it as the default in `tools/opencode-plugin/README.md`, and used the production URL in `test/config.test.ts`. This supersedes the default-URL part of D-19-02.
+- Root cause: The Phase 19 configuration carried over a hardcoded production controller URL from earlier plugin behavior instead of requiring explicit configuration, risking shipping the production identifier and silently targeting an unintended controller when configuration is absent.
+- Fix or disposition: Closed. Removed `DEFAULT_CONTROLLER_URL` and the runtime fallback. `normalizeConfig` now throws `ConfigError("controllerUrl is required: set the controllerUrl option or STRIMSERVER_CONTROLLER_URL")` when neither the option nor the environment variable provides a non-empty value, before PKI loading. The `README.md` configuration table marks `controllerUrl` required with no default, the option bullet documents the required error, and the security boundary no longer names a production URL. Tests use `https://controller.example.test:4000` and cover absent and empty configuration rejection.
+- Regression test: `cd tools/opencode-plugin && bun test test/*.test.ts` -> `158 pass, 0 fail, Ran 158 tests across 4 files.`; `bun run build` -> `Bundled 77 modules`; `dist/index.js` contains no `strim.cmposer.cc` or `DEFAULT_CONTROLLER_URL` (grep count 0) and contains `controllerUrl is required` (grep count 1); `git diff --check` clean.
 
 ### Phase 19 verification record
 

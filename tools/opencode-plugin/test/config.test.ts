@@ -24,10 +24,12 @@ const CERT_PEM = "-----BEGIN CERTIFICATE-----\nZmFrZS1jZXJ0\n-----END CERTIFICAT
 const KEY_PEM = "-----BEGIN EC PRIVATE KEY-----\nZmFrZS1rZXk=\n-----END EC PRIVATE KEY-----\n"
 const CA_PEM = "-----BEGIN CERTIFICATE-----\nZmFrZS1jYQ==\n-----END CERTIFICATE-----\n"
 
-const DEFAULT_URL = "https://strim.cmposer.cc:4000"
+const TEST_URL = "https://controller.example.test:4000"
 const DEFAULT_TIMEOUT = 10000
 const INVALID_URL_MESSAGE =
   "invalid controllerUrl: must be an absolute https: URL"
+const REQUIRED_URL_MESSAGE =
+  "controllerUrl is required: set the controllerUrl option or STRIMSERVER_CONTROLLER_URL"
 const USERINFO_MESSAGE = "controllerUrl must not contain userinfo (username/password)"
 
 const PKI_ROOT = mkdtempSync(join(tmpdir(), "strimserver-opencode-plugin-config-"))
@@ -82,22 +84,36 @@ function writePki(dir: string): PkiPaths {
   return paths
 }
 
-test("defaults to the https controller URL, timeout, and PKI material", () => {
-  assert.deepEqual(normalize(undefined), {
-    controllerUrl: DEFAULT_URL,
+test("uses the configured https controller URL and applies timeout/PKI defaults", () => {
+  assert.deepEqual(normalize({ controllerUrl: TEST_URL }), {
+    controllerUrl: TEST_URL,
     token: undefined,
     requestTimeoutMs: DEFAULT_TIMEOUT,
     tls: DEFAULT_TLS,
   })
 })
 
-test("defaults when options and env are empty objects", () => {
-  assert.deepEqual(normalize({}, {}), {
-    controllerUrl: DEFAULT_URL,
-    token: undefined,
-    requestTimeoutMs: DEFAULT_TIMEOUT,
-    tls: DEFAULT_TLS,
-  })
+test("requires controllerUrl when options and env are absent", () => {
+  assertConfigError(() => normalize(undefined), REQUIRED_URL_MESSAGE)
+  assertConfigError(() => normalize({}, {}), REQUIRED_URL_MESSAGE)
+})
+
+test("requires controllerUrl when options and env controller URLs are empty", () => {
+  assertConfigError(
+    () => normalize({ controllerUrl: "" }, { STRIMSERVER_CONTROLLER_URL: "" }),
+    REQUIRED_URL_MESSAGE,
+  )
+})
+
+test("missing controllerUrl fails before PKI loading", () => {
+  assertConfigError(
+    () =>
+      normalizeConfig(
+        undefined,
+        { [PKI_DIR_ENV]: join(PKI_ROOT, "missing") },
+      ),
+    REQUIRED_URL_MESSAGE,
+  )
 })
 
 test("options.controllerUrl wins over env.STRIMSERVER_CONTROLLER_URL", () => {
@@ -119,14 +135,6 @@ test("empty options.controllerUrl is treated as absent and falls through to env"
     { STRIMSERVER_CONTROLLER_URL: "https://env.example" },
   )
   assert.equal(cfg.controllerUrl, "https://env.example")
-})
-
-test("empty options.controllerUrl with empty env falls back to the default", () => {
-  const cfg = normalize(
-    { controllerUrl: "" },
-    { STRIMSERVER_CONTROLLER_URL: "" },
-  )
-  assert.equal(cfg.controllerUrl, DEFAULT_URL)
 })
 
 test("options.token wins over env.STRIMSERVER_CONTROLLER_TOKEN", () => {
@@ -197,8 +205,11 @@ test("strips trailing slash after a path segment", () => {
   )
 })
 
-test("strips trailing slash from the default URL", () => {
-  assert.equal(normalize(undefined).controllerUrl, DEFAULT_URL)
+test("strips trailing slash from the configured URL", () => {
+  assert.equal(
+    normalize({ controllerUrl: `${TEST_URL}/` }).controllerUrl,
+    TEST_URL,
+  )
 })
 
 test("rejects a URL carrying a username and password", () => {
@@ -289,33 +300,33 @@ test("URL validation precedes PKI loading", () => {
 })
 
 test("keeps an in-range integer timeout unchanged", () => {
-  assert.equal(normalize({ requestTimeoutMs: 5000 }).requestTimeoutMs, 5000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: 5000 }).requestTimeoutMs, 5000)
 })
 
 test("uses the inclusive lower bound of 1000", () => {
-  assert.equal(normalize({ requestTimeoutMs: 1000 }).requestTimeoutMs, 1000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: 1000 }).requestTimeoutMs, 1000)
 })
 
 test("uses the inclusive upper bound of 60000", () => {
-  assert.equal(normalize({ requestTimeoutMs: 60000 }).requestTimeoutMs, 60000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: 60000 }).requestTimeoutMs, 60000)
 })
 
 test("truncates fractional timeouts toward zero", () => {
-  assert.equal(normalize({ requestTimeoutMs: 5000.7 }).requestTimeoutMs, 5000)
-  assert.equal(normalize({ requestTimeoutMs: 1000.9 }).requestTimeoutMs, 1000)
-  assert.equal(normalize({ requestTimeoutMs: 60000.9 }).requestTimeoutMs, 60000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: 5000.7 }).requestTimeoutMs, 5000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: 1000.9 }).requestTimeoutMs, 1000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: 60000.9 }).requestTimeoutMs, 60000)
 })
 
 test("clamps timeouts below the minimum up to 1000", () => {
-  assert.equal(normalize({ requestTimeoutMs: 999 }).requestTimeoutMs, 1000)
-  assert.equal(normalize({ requestTimeoutMs: 999.9 }).requestTimeoutMs, 1000)
-  assert.equal(normalize({ requestTimeoutMs: 0 }).requestTimeoutMs, 1000)
-  assert.equal(normalize({ requestTimeoutMs: -100 }).requestTimeoutMs, 1000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: 999 }).requestTimeoutMs, 1000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: 999.9 }).requestTimeoutMs, 1000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: 0 }).requestTimeoutMs, 1000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: -100 }).requestTimeoutMs, 1000)
 })
 
 test("clamps timeouts above the maximum down to 60000", () => {
-  assert.equal(normalize({ requestTimeoutMs: 60001 }).requestTimeoutMs, 60000)
-  assert.equal(normalize({ requestTimeoutMs: 123456 }).requestTimeoutMs, 60000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: 60001 }).requestTimeoutMs, 60000)
+  assert.equal(normalize({ controllerUrl: TEST_URL, requestTimeoutMs: 123456 }).requestTimeoutMs, 60000)
 })
 
 test("falls back to 10000 for non-number and non-finite timeout values", () => {
@@ -332,7 +343,7 @@ test("falls back to 10000 for non-number and non-finite timeout values", () => {
   ]
   for (const value of fallbacks) {
     assert.equal(
-      normalize({ requestTimeoutMs: value }).requestTimeoutMs,
+      normalize({ controllerUrl: TEST_URL, requestTimeoutMs: value }).requestTimeoutMs,
       DEFAULT_TIMEOUT,
       `expected fallback for ${String(value)}`,
     )
@@ -341,7 +352,7 @@ test("falls back to 10000 for non-number and non-finite timeout values", () => {
 
 test("ignores an env timeout key because only options.requestTimeoutMs is read", () => {
   const cfg = normalize(
-    {},
+    { controllerUrl: TEST_URL },
     { STRIMSERVER_REQUEST_TIMEOUT_MS: "5000" } as Record<string, string | undefined>,
   )
   assert.equal(cfg.requestTimeoutMs, DEFAULT_TIMEOUT)
@@ -370,13 +381,13 @@ test("ignores unknown option keys and returns a plain four-key Config", () => {
 })
 
 test("ignores an env record with unrelated keys", () => {
-  const cfg = normalize(undefined, {
+  const cfg = normalize({ controllerUrl: TEST_URL }, {
     PATH: "/usr/bin",
     HOME: "/home/user",
     SOMETHING_ELSE: "value",
   })
   assert.deepEqual(cfg, {
-    controllerUrl: DEFAULT_URL,
+    controllerUrl: TEST_URL,
     token: undefined,
     requestTimeoutMs: DEFAULT_TIMEOUT,
     tls: DEFAULT_TLS,
@@ -487,7 +498,7 @@ test("tlsOptions verifies the server and carries client credentials", () => {
 test("normalizeConfig resolves the default pki directory from XDG_CONFIG_HOME", () => {
   withTempDir((root) => {
     writePki(join(root, "strimserver", "pki"))
-    const cfg = normalizeConfig(undefined, { XDG_CONFIG_HOME: root, HOME: "/ignored" })
+    const cfg = normalizeConfig({ controllerUrl: TEST_URL }, { XDG_CONFIG_HOME: root, HOME: "/ignored" })
     assert.deepEqual(cfg.tls, DEFAULT_TLS)
   })
 })
@@ -495,7 +506,7 @@ test("normalizeConfig resolves the default pki directory from XDG_CONFIG_HOME", 
 test("normalizeConfig resolves the default pki directory from HOME", () => {
   withTempDir((root) => {
     writePki(join(root, ".config", "strimserver", "pki"))
-    const cfg = normalizeConfig(undefined, { HOME: root })
+    const cfg = normalizeConfig({ controllerUrl: TEST_URL }, { HOME: root })
     assert.deepEqual(cfg.tls, DEFAULT_TLS)
   })
 })
@@ -504,7 +515,7 @@ test("normalizeConfig prefers STRIMSERVER_PKI_DIR over XDG paths", () => {
   withTempDir((root) => {
     const overrideDir = join(root, "override")
     writePki(overrideDir)
-    const cfg = normalizeConfig(undefined, {
+    const cfg = normalizeConfig({ controllerUrl: TEST_URL }, {
       XDG_CONFIG_HOME: join(root, "xdg-empty"),
       HOME: join(root, "home-empty"),
       STRIMSERVER_PKI_DIR: overrideDir,
@@ -516,7 +527,7 @@ test("normalizeConfig prefers STRIMSERVER_PKI_DIR over XDG paths", () => {
 test("normalizeConfig fails clearly when default PKI files are missing", () => {
   withTempDir((root) => {
     assert.throws(
-      () => normalizeConfig(undefined, { XDG_CONFIG_HOME: root }),
+      () => normalizeConfig({ controllerUrl: TEST_URL }, { XDG_CONFIG_HOME: root }),
       (error: unknown) => {
         assert.ok(error instanceof ConfigError)
         assert.match(
@@ -531,7 +542,7 @@ test("normalizeConfig fails clearly when default PKI files are missing", () => {
 
 test("normalizeConfig fails clearly when no config directory can be resolved", () => {
   assertConfigError(
-    () => normalizeConfig(undefined, {}),
+    () => normalizeConfig({ controllerUrl: TEST_URL }, {}),
     "cannot resolve config directory: set XDG_CONFIG_HOME or HOME",
   )
 })
@@ -545,7 +556,7 @@ test("normalizeConfig does not include certificate contents in load errors", () 
     writeFileSync(paths.key, KEY_PEM)
     writeFileSync(paths.ca, "invalid ca material")
     assert.throws(
-      () => normalizeConfig(undefined, { STRIMSERVER_PKI_DIR: dir }),
+      () => normalizeConfig({ controllerUrl: TEST_URL }, { STRIMSERVER_PKI_DIR: dir }),
       (error: unknown) => {
         assert.ok(error instanceof ConfigError)
         assert.equal((error as Error).message.includes("ZmFrZS1jZXJ0"), false)
@@ -560,7 +571,7 @@ test("normalizeConfig reads the certificate bytes unchanged from the pki files",
   withTempDir((root) => {
     const dir = join(root, "pki")
     writePki(dir)
-    const cfg = normalizeConfig(undefined, { STRIMSERVER_PKI_DIR: dir })
+    const cfg = normalizeConfig({ controllerUrl: TEST_URL }, { STRIMSERVER_PKI_DIR: dir })
     assert.equal(cfg.tls.cert, readFileSync(join(dir, "client.crt"), "utf8"))
     assert.equal(cfg.tls.key, readFileSync(join(dir, "client.key"), "utf8"))
     assert.equal(cfg.tls.ca, readFileSync(join(dir, "ca.crt"), "utf8"))
