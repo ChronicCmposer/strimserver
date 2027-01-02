@@ -8,7 +8,6 @@ use serde_json::Value;
 use crate::sei::{DEFAULT_OBS_SEI_UUID_STRING, parse_uuid};
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
-pub const DEFAULT_SERVER_HOST: &str = "strim.cmposer.cc";
 pub const DEFAULT_CONTROLLER_PORT: u16 = 4000;
 pub const DEFAULT_SEI_UUID: &str = DEFAULT_OBS_SEI_UUID_STRING;
 pub const DEFAULT_PROBE_PORT: u16 = 9001;
@@ -84,7 +83,7 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            host: DEFAULT_SERVER_HOST.to_owned(),
+            host: String::new(),
             controller_port: DEFAULT_CONTROLLER_PORT,
         }
     }
@@ -288,6 +287,7 @@ impl StreamerConfig {
     pub fn from_json_str(text: &str) -> Result<Self, ConfigError> {
         let mut value: Value =
             serde_json::from_str(text).map_err(|error| ConfigError::Json(error.to_string()))?;
+        require_server_host(&value)?;
         fill_missing_keys(&mut value)?;
         let config: Self = serde_json::from_value(value)
             .map_err(|error| ConfigError::Json(error.to_string()))?;
@@ -466,9 +466,40 @@ fn check(condition: bool, field: &str, message: impl fmt::Display) -> Result<(),
     }
 }
 
+fn require_server_host(value: &Value) -> Result<(), ConfigError> {
+    if !value.is_object() {
+        return Err(ConfigError::Invalid(
+            "config root must be a JSON object".to_owned(),
+        ));
+    }
+    let Some(server) = value.get("server") else {
+        return Err(ConfigError::Invalid(
+            "server.host is required in streamer.json".to_owned(),
+        ));
+    };
+    let Some(server) = server.as_object() else {
+        return Err(ConfigError::Invalid(
+            "server must be a JSON object".to_owned(),
+        ));
+    };
+    match server.get("host") {
+        None => Err(ConfigError::Invalid(
+            "server.host is required in streamer.json".to_owned(),
+        )),
+        Some(Value::String(_)) => Ok(()),
+        Some(_) => Err(ConfigError::Invalid(
+            "server.host must be a string".to_owned(),
+        )),
+    }
+}
+
 pub fn default_config_value() -> Result<Value, ConfigError> {
-    serde_json::to_value(StreamerConfig::default())
-        .map_err(|error| ConfigError::Json(error.to_string()))
+    let mut value = serde_json::to_value(StreamerConfig::default())
+        .map_err(|error| ConfigError::Json(error.to_string()))?;
+    if let Some(server) = value.get_mut("server").and_then(Value::as_object_mut) {
+        server.remove("host");
+    }
+    Ok(value)
 }
 
 pub fn fill_missing_keys(existing: &mut Value) -> Result<Vec<String>, ConfigError> {

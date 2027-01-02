@@ -2,9 +2,9 @@ use strimserver_obs::config::*;
 
 #[test]
 fn defaults_mirror_live_obs_settings() {
-    let config = StreamerConfig::default();
+    let mut config = StreamerConfig::default();
     assert_eq!(config.schema_version, 1);
-    assert_eq!(config.server.host, "strim.cmposer.cc");
+    assert_eq!(config.server.host, "");
     assert_eq!(config.server.controller_port, 4000);
     assert_eq!(config.video.codec, VideoCodec::Hevc);
     assert_eq!(config.video.profile, "main10");
@@ -46,7 +46,50 @@ fn defaults_mirror_live_obs_settings() {
     assert_eq!(config.reconnect.max_backoff_ms, 8000);
     assert_eq!(config.reconnect.multiplier, 2);
     assert_eq!(config.reconnect.max_retries, None);
-    config.validate().expect("defaults validate");
+    assert!(config.validate().is_err());
+    config.server.host = "controller.example.test".to_owned();
+    config.validate().expect("defaults validate once server.host is set");
+}
+
+#[test]
+fn requires_server_host_without_default() {
+    for text in [
+        "{}",
+        r#"{"server":{}}"#,
+        r#"{"server":{"controller_port":4000}}"#,
+    ] {
+        let error = StreamerConfig::from_json_str(text).expect_err("missing server.host");
+        assert!(matches!(error, ConfigError::Invalid(_)), "{text}");
+        assert!(
+            error
+                .to_string()
+                .contains("server.host is required in streamer.json"),
+            "{text}: {error}"
+        );
+    }
+}
+
+#[test]
+fn rejects_empty_server_host() {
+    for text in [
+        r#"{"server":{"host":""}}"#,
+        r#"{"server":{"host":"   "}}"#,
+    ] {
+        let error = StreamerConfig::from_json_str(text).expect_err("empty server.host");
+        assert!(matches!(error, ConfigError::Invalid(_)), "{text}");
+        assert!(error.to_string().contains("server.host"), "{text}: {error}");
+    }
+}
+
+#[test]
+fn fill_missing_keys_never_synthesizes_server_host() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(r#"{"server":{"controller_port":4000}}"#).expect("json");
+    let added = fill_missing_keys(&mut value).expect("fill");
+    assert!(!added.contains(&"server.host".to_owned()));
+    assert!(value["server"].get("host").is_none());
+    let defaults = default_config_value().expect("default config value");
+    assert!(defaults["server"].get("host").is_none());
 }
 
 #[test]
@@ -84,15 +127,21 @@ fn rejects_unknown_enum_values_and_non_object_roots() {
         Err(ConfigError::Invalid(_))
     ));
     assert!(matches!(
-        StreamerConfig::from_json_str("{\"video\":{\"codec\":\"av1\"}}"),
+        StreamerConfig::from_json_str(
+            "{\"server\":{\"host\":\"controller.example.test\"},\"video\":{\"codec\":\"av1\"}}"
+        ),
         Err(ConfigError::Json(_))
     ));
     assert!(matches!(
-        StreamerConfig::from_json_str("{\"audio\":{\"codec\":\"opus\"}}"),
+        StreamerConfig::from_json_str(
+            "{\"server\":{\"host\":\"controller.example.test\"},\"audio\":{\"codec\":\"opus\"}}"
+        ),
         Err(ConfigError::Json(_))
     ));
     assert!(matches!(
-        StreamerConfig::from_json_str("{\"video\":{\"color_range\":\"studio\"}}"),
+        StreamerConfig::from_json_str(
+            "{\"server\":{\"host\":\"controller.example.test\"},\"video\":{\"color_range\":\"studio\"}}"
+        ),
         Err(ConfigError::Json(_))
     ));
 }
@@ -137,6 +186,7 @@ fn validates_each_invalid_config_field() {
     ];
     for (field, mutate) in cases {
         let mut config = StreamerConfig::default();
+        config.server.host = "controller.example.test".to_owned();
         mutate(&mut config);
         let error = config.validate().expect_err(field);
         match error {
@@ -153,7 +203,7 @@ fn validates_each_invalid_config_field() {
 fn accepts_overridden_configuration_and_documented_aliases() {
     let text = r#"{
         "schema_version": 1,
-        "server": {"host": "stream.example", "controller_port": 8443},
+        "server": {"host": "controller.example.test", "controller_port": 8443},
         "video": {
             "codec": "h264",
             "profile": "high",
@@ -190,10 +240,21 @@ fn accepts_overridden_configuration_and_documented_aliases() {
 }
 
 #[test]
-fn default_config_json_round_trips_and_pretty_output_contains_keys() {
+fn default_config_json_omits_required_server_host_and_round_trips_with_host() {
     let json = default_config_json().expect("default json");
     assert!(json.contains("\"schema_version\": 1"));
     assert!(json.contains("\"egress_interface\": \"auto\""));
-    let config = StreamerConfig::from_json_str(&json).expect("round trip");
-    assert_eq!(config, StreamerConfig::default());
+    assert!(!json.contains("\"host\""));
+    let missing = StreamerConfig::from_json_str(&json).expect_err("missing host");
+    assert!(
+        missing
+            .to_string()
+            .contains("server.host is required in streamer.json")
+    );
+    let mut value: serde_json::Value = serde_json::from_str(&json).expect("json value");
+    value["server"]["host"] = serde_json::Value::String("controller.example.test".to_owned());
+    let text = serde_json::to_string(&value).expect("encode");
+    let config = StreamerConfig::from_json_str(&text).expect("round trip with host");
+    assert_eq!(config.server.host, "controller.example.test");
+    assert_eq!(config.server.controller_port, 4000);
 }
