@@ -1,0 +1,43 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "BUILD.openssl",
+    "openssl-module-extension.bzl",
+    "pin.json",
+])
+
+exports_files(
+    glob(["patches/**"]),
+    visibility = ["//visibility:public"],
+)
+
+_COMPAT = select({
+    "//tools/bazel:is_amd64_target": [],
+    "//tools/bazel:is_arm64_target": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//cpu:aarch64"],
+})
+
+filegroup(
+    name = "libcrypto",
+    srcs = ["@openssl//:crypto"],
+    target_compatible_with = _COMPAT,
+)
+
+filegroup(
+    name = "libssl",
+    srcs = ["@openssl//:ssl"],
+    target_compatible_with = _COMPAT,
+)
+
+cc_test(
+    name = "openssl_smoke_test",
+    srcs = ["openssl_smoke_test.c"],
+    linkstatic = True,
+    target_compatible_with = _COMPAT,
+    deps = [
+        "@openssl//:crypto",
+        "@openssl//:ssl",
+    ],
+)

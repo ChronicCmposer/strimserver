@@ -1,0 +1,117 @@
+# Defect Log — OBS raw-output plugin, mTLS control/ingest, and end-to-end latency telemetry
+
+Format: `D-<phase>-NN` entries with severity (Critical/Major/Minor/Nitpick), category, phase, date, evidence, root cause, fix or disposition, and regression test reference. Critical and Major defects must be closed before the next phase begins.
+
+Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Risk/Privacy/Security**, **Process/Usability**, **Consistency**.
+
+## Phase 1 — OpenSSL third-party package (Linux)
+
+### D-01-01 — OpenSSL configure outputs are absent from the release tarball and need a committed overlay
+
+- Severity: Minor
+- Category: Missing/Underspecified
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: The pinned OpenSSL release tarball ships `.in` templates but not `include/openssl/configuration.h`, the configured public headers such as `include/openssl/ssl.h`, `crypto/params_idx.c`, `crypto/buildinf.h`, or `providers/common/der/der_*_gen.{c,h}`. `third_party/openssl/patches/openssl_generated_config.patch` now carries the 51 generated files and the module extension applies them into the fetched `@openssl` repository.
+- Root cause: OpenSSL generates those files during its configure/build phase from `configdata.pm` and Perl templates; a plain Bazel source fetch has no configure action, so the generated tree must be committed as a deterministic overlay.
+- Fix or disposition: Closed. Generated the overlay from the pinned tarball with `no-shared no-asm no-tests no-docs no-apps` and a fixed `SOURCE_DATE_EPOCH`, added the committed generated-files patch and wired it into the OpenSSL module extension, and documented regeneration in `third_party/openssl/README.md`.
+- Regression test: `bazel test //third_party/openssl:all --jobs=1` passes; `--config=amd64` and `--config=arm64` OpenSSL library builds pass.
+
+### D-01-02 — OpenSSL textually included `.c` and `.inc` fragments need `textual_hdrs`
+
+- Severity: Major
+- Category: Failure-mode/Edge
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: Initial `bazel build //third_party/openssl:libcrypto //third_party/openssl:libssl --jobs=1` failed compiling `providers/implementations/macs/blake2s_mac.c`, then `providers/implementations/keymgmt/ec_kmgmt.c`, `engines/e_afalg.c`, and `crypto/o_dir.c` with missing `blake2_mac_impl.c`, `ec_kmgmt_imexport.inc`, `e_afalg_err.c`, and `LPdir_unix.c`. `third_party/openssl/BUILD.openssl` now lists `crypto/des/ncbc_enc.c`, `providers/implementations/macs/blake2_mac_impl.c`, and the `textual_hdrs` globs `crypto/LPdir_*.c`, `engines/*_err.c`, and `providers/**/*.inc`.
+- Root cause: OpenSSL's object set is derived from its own Makefile, which does not declare the `.c` and `.inc` fragments pulled in by `#include` as separate compilation units; Bazel strict include checking requires them in `textual_hdrs`.
+- Fix or disposition: Closed. Added the textual include set to the private `internal_headers` target and verified both Linux architectures compile and link.
+- Regression test: `bazel test //third_party/openssl:all --jobs=1` passes; `bazel build --config=amd64 //third_party/openssl:libcrypto //third_party/openssl:libssl --jobs=1` and the arm64 config equivalent pass.
+
+### D-01-03 — Embedded OpenSSL build metadata would vary with generation time
+
+- Severity: Minor
+- Category: Risk/Privacy/Security
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: `util/mkbuildinf.pl` defaults `crypto/buildinf.h` `DATE` to the current time unless `SOURCE_DATE_EPOCH` is set; the committed generated `crypto/buildinf.h` in `third_party/openssl/patches/openssl_generated_config.patch` has a fixed date and fixed `zig cc -O2` platform string.
+- Root cause: Build metadata is generated at configure time, and an unpinned timestamp makes the committed overlay and resulting library non-reproducible across regenerations.
+- Fix or disposition: Closed. Generated the overlay with a fixed `SOURCE_DATE_EPOCH` matching the pinned release date and documented the requirement in the README; accepted trade-off is that the runtime version string carries the fixed build date rather than the actual build time.
+- Regression test: `bazel test //third_party/openssl:all --jobs=1` checks the runtime version string matches `OPENSSL_VERSION_TEXT`; overlay regeneration uses the documented fixed epoch.
+
+### D-01-04 — `--config=arm64` workspace-status lookup uses a missing opt-tree tool binary
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: `bazel build --config=arm64 //third_party/openssl:libcrypto //third_party/openssl:libssl --jobs=1` failed with `bazel-bin/third_party/workspace-tools/workspace_status: No such file or directory`; `bazel-bin` pointed at the `aarch64-opt` output tree where the materialized `workspace_status` file was absent. Passing `--workspace_status_command=/bin/true` for the arm64 opt build allowed the target build to complete (1087 actions).
+- Root cause: Pre-existing repository workspace-status setup assumes the materialized `//third_party/workspace-tools:workspace_status` exists in the selected configuration's `bazel-bin`; switching to the opt arm64 configuration after a fastbuild invocation leaves the symlink pointing at an output tree without that file.
+- Fix or disposition: Deferred as a pre-existing environment/repo-configuration finding outside Phase 1; the Phase 1 verification build used the harmless workspace-status bypass and no product or test code was changed.
+- Regression test: `bazel build --config=arm64 --workspace_status_command=/bin/true //third_party/openssl:libcrypto //third_party/openssl:libssl --jobs=1` passes.
+
+### D-01-05 — Strict check-deps reports pre-existing missing-workspace extraction unknowns
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: `bazel run //tools/check-deps:check-deps --jobs=1 -- --strict --offline --native-tools=false --ignore` recognized both new `openssl` pins as `[ignored]` but exited non-zero with 11 pre-existing extraction unknowns: missing `.github/workflows`, `scripts/upload-artifact.sh`, `third_party/linters/pin.json`, `third_party/workspace-tools/pin.json`, `tools/ffmpeg-dist/{build.sh,publish.sh}`, `tools/openssh/{build.sh,publish.sh}`, and `tools/qemu/build-qemu.sh`.
+- Root cause: Those workflow/script/pin files are absent from the current branch checkout, and the check-deps extractors fail closed for each missing source; the new OpenSSL pin itself is fully accounted for by `third_party/openssl/pin.json` plus the `MODULE.bazel` ignore entries.
+- Fix or disposition: Deferred as a pre-existing workspace/content finding outside Phase 1; no missing source or unrelated fixture was changed, and focused dependency tests pass.
+- Regression test: `bazel test //tools/deps-pins:all //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test //tools/check-deps:expected_pins_values_test --strategy=TestRunner=local --test_env=BUILD_WORKSPACE_DIRECTORY=$PWD --jobs=1 --test_output=errors` passes (4/4).
+
+### D-01-06 — Existing libsrt smoke-test link is incompatible with the host glibc target
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: `bazel build //third_party/libsrt:all --jobs=1` reached the existing `//third_party/libsrt:srt_smoke_test` link step and failed with `error: libc of the specified target requires dynamic linking`; `third_party/libsrt/BUILD.bazel` sets `linkopts = ["-static"]` while the default host target uses zig glibc. `bazel build //third_party/libsrt:libsrt @curl//:curl --jobs=1` passed (195 actions).
+- Root cause: Pre-existing mismatch between the libsrt test's hard-coded `-static` link option and the host glibc zig toolchain; the musl configurations are the intended static targets. Phase 1 did not touch libsrt or curl.
+- Fix or disposition: Deferred as an out-of-scope pre-existing failure; Phase 1 confirms the existing library targets build unchanged.
+- Regression test: `bazel build //third_party/libsrt:libsrt @curl//:curl --jobs=1` passes; the libsrt smoke-test link failure is logged, not masked by editing its BUILD file.
+
+### D-01-07 — OpenSSL is built without assembly to keep the generated configuration portable
+
+- Severity: Nitpick
+- Category: Process/Usability
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: `third_party/openssl/README.md` records the `no-asm` configure option and the generated `include/openssl/configuration.h` in `third_party/openssl/patches/openssl_generated_config.patch` includes `OPENSSL_NO_ASM`; both Linux amd64 and arm64 static builds succeed with the same generated configuration.
+- Root cause: The pinned generated configuration is shared by multiple target architectures and a later macOS arm64 build; architecture-specific assembly would require separate generated configurations and toolchain-specific files.
+- Fix or disposition: Accepted trade-off documented in the package README; handshake crypto uses portable C implementations. Revisit only if Phase 6/7 latency measurements show OpenSSL is a bottleneck.
+- Regression test: `bazel test //third_party/openssl:all --jobs=1` passes, exercising SHA-256 and TLS context creation through the portable implementation.
+
+### D-01-08 — OpenSSL archive used a bespoke repo rule instead of the repository's `http_archive` convention
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: PR #45 review comment on `MODULE.bazel` line 353: "this is wrong - fix it to look like the other dependencies per repo convention please". Phase 1 shipped `third_party/openssl/overlays.bzl` with a custom `openssl_archive` repo rule, while every other archive in `MODULE.bazel` is a plain `http_archive` (libsrt already supplies its committed overlay through the built-in `files` label map). The custom rule also forced `openssl_archive` special cases into `tools/check-deps` and `tools/deps-pins`.
+- Root cause: The 51 configure-generated files were wired through a per-package wrapper repo rule instead of the built-in `http_archive` `files` overlay map, adding a non-standard repo rule and matching extractor/test special cases.
+- Fix or disposition: Superseded by D-01-09, then D-01-10. Replaced `openssl_archive` with a standard `http_archive`, deleted `third_party/openssl/overlays.bzl`, dropped the `openssl_archive` cases from the check-deps extractor and deps-pins test, and updated `third_party/openssl/BUILD.bazel`, `third_party/openssl/README.md`, and `deps-ignore.json`; review then rejected the inline `files` map in favor of the committed `patches` convention.
+- Regression test: `bazel test //third_party/openssl:all //tools/deps-pins:all //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test --workspace_status_command=/bin/true --strategy=TestRunner=local --test_env=BUILD_WORKSPACE_DIRECTORY=$PWD --jobs=1 --test_output=errors` passes; Linux native/amd64/arm64 OpenSSL builds pass.
+
+### D-01-09 — OpenSSL overlay was inlined as a 51-entry `files` map instead of the repository's patch convention
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: PR #45 review comment on `MODULE.bazel` line 353 asked for the dependency to look like the others per repo convention. PR #45 head `d19e942` still inlined a 51-entry `files` map into `MODULE.bazel`, while the repository convention is a standard `http_archive` with `patches`/`patch_strip` for generated file sets (`cares`), a `files` map only for one tiny generated file (`libsrt`), and a documented custom wrapper only for `libav`'s large per-arch overlay map.
+- Root cause: The 51 configure-generated OpenSSL files were committed under `third_party/openssl/overlay/` and wired through the built-in `http_archive` `files` map, which bloated `MODULE.bazel` instead of following the committed-patch pattern used by `cares`.
+- Fix or disposition: Superseded by D-01-10. Added `third_party/openssl/patches/openssl_generated_config.patch` with all 51 generated files relative to the archive root, switched `@openssl` in `MODULE.bazel` to a plain `http_archive` with `build_file`, `patch_strip = 1`, `patches`, `sha256`, `strip_prefix`, and `url` (later superseded by the module extension in D-01-10), deleted `third_party/openssl/overlay/`, exported `patches/**` from `third_party/openssl/BUILD.bazel`, and updated `third_party/openssl/README.md`; no `openssl_archive` symbol or OpenSSL special case remains.
+- Regression test: `bazel test //third_party/openssl:all --jobs=1 --test_output=errors` passes; native, `--config=amd64`, and `--config=arm64` OpenSSL library builds pass; focused `//tools/deps-pins:all` and check-deps tests pass.
+
+### D-01-10 — OpenSSL archive bypassed the repository's module-extension pin convention
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 1
+- Date: 2027-01-01
+- Evidence: PR #45 review required OpenSSL to follow the libaws/workspace-tools module-extension pattern (`use_extension` with an `.archive` tag carrying `name` and `pin`, plus `use_repo`) with the archive pin in `third_party/openssl/pin.json`; the branch still wired `@openssl` as a direct `http_archive` in `MODULE.bazel`.
+- Root cause: The generated-config patch was applied through the built-in `http_archive` rule, leaving OpenSSL as the only third-party archive outside the per-package pin extension convention and duplicating pin fields in `MODULE.bazel`.
+- Fix or disposition: Closed. Added `third_party/openssl/openssl-module-extension.bzl` with the `openssl` module extension, the `archive` tag class, and a private repository rule that validates every `pin.json` field, downloads with sha256 and strip prefix, applies the committed generated-config patch through `ctx.patch` at strip level 1, and writes the fetched repository root BUILD from `BUILD.openssl`. Added `strip_prefix` to `pin.json`, replaced the `http_archive` block in `MODULE.bazel` with the extension call, exported the extension file, removed the stale MODULE ignore entry, scrubbed dependency version numbers from the README and this log, and updated `tools/deps-pins`. Supersedes D-01-08 and D-01-09.
+- Regression test: `bazel test //third_party/openssl:all //tools/deps-pins:all //tools/check-deps:extractorimpl_test //tools/check-deps:check_deps_test --workspace_status_command=/bin/true --strategy=TestRunner=local --test_env=BUILD_WORKSPACE_DIRECTORY=$PWD --jobs=1 --test_output=errors` passes; native, `--config=amd64`, and `--config=arm64` OpenSSL library builds pass; `//third_party/openssl:all` runs the smoke test.

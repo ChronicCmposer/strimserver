@@ -180,6 +180,12 @@
     "until": "2027-06-30"
   },
   {
+    "id": "tool-binary/openssl",
+    "file": "third_party/openssl/pin.json",
+    "reason": "Vendored OpenSSL source pinned by third_party/openssl/pin.json (openssl/openssl); no automated upstream resolver is wired for this project. Re-evaluate when an OpenSSL resolver is added.",
+    "until": "2027-06-30"
+  },
+  {
     "id": "toolchain/Rust",
     "file": "MODULE.bazel",
     "reason": "Rust 1.92.0 is rules_rs 0.2.5's validated pin. Current stable 1.100.1 emits -Wl,--fix-cortex-a53-843419 on aarch64, which zig 0.15.2 rejects (the -Clinker-features=+lld workaround is unstable), so the pin cannot advance until rules_rs/zig support it.",

@@ -349,6 +349,14 @@ libav_archive(
     url = "https://github.com/FFmpeg/FFmpeg/archive/1a748fe2cd43e3ead22fafb1b5b7d77f153898a8.tar.gz",
 )
 
+# OpenSSL static libcrypto/libssl for the mTLS control listener and client
+# bridge. third_party/openssl/pin.json is the single source of truth for the
+# archive pin; the extension applies the committed generated-config patch and
+# BUILD.openssl.
+openssl = use_extension("//third_party/openssl:openssl-module-extension.bzl", "openssl")
+openssl.archive(name = "openssl", pin = "//third_party/openssl:pin.json")
+use_repo(openssl, "openssl")
+
 # Rust crates pinned by //third_party/rust:pins.json. Each call supplies only
 # the repository name; the repo rule looks up every pin datum in the manifest.
 # Transitive crates are listed here too because their archives are fetched as

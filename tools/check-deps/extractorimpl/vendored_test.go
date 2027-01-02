@@ -260,6 +260,7 @@ func TestExtractVendoredPinsRealRepo(t *testing.T) {
 		"yyjson":           "0.13.0",
 		"fdk-aac":          "3.0.0",
 		"nv-codec-headers": "n13.1.15.0",
+		"openssl":          "3.5.10",
 		"cuda":             "13.5.0",
 		"FFmpeg":           "1a748fe2cd43e3ead22fafb1b5b7d77f153898a8",
 		"debian-donors":    "20261104T000000Z",
