@@ -119,6 +119,11 @@ static void check_engine_error(struct strimserver_output *context)
 	pthread_mutex_unlock(&context->error_mutex);
 }
 
+void strimserver_obs_log(const char *message)
+{
+	blog(LOG_INFO, "strimserver: %s", message);
+}
+
 static const char *strimserver_output_get_name(void *type_data)
 {
 	(void)type_data;

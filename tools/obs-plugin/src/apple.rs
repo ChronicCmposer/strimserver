@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::net::{IpAddr, SocketAddr};
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::client::{MtlsTransport, ProbeCredentialProvider, create_system_provider};
 use crate::config::{AudioConfig, ColorRange, PixelFormat, SrtConfig, StreamerConfig, VideoConfig};
@@ -163,6 +164,11 @@ unsafe extern "C" {
     fn CFArrayGetValueAtIndex(array: CFArrayRef, index: isize) -> *const c_void;
     fn CFDictionaryGetValue(dictionary: CFDictionaryRef, key: *const c_void) -> *const c_void;
     fn CFBooleanGetValue(value: CFTypeRef) -> u8;
+    fn CFNumberGetValue(
+        number: CFNumberRef,
+        number_type: c_int,
+        value_ptr: *mut c_void,
+    ) -> u8;
 
     fn VTCompressionSessionCreate(
         allocator: CFAllocatorRef,
@@ -194,6 +200,12 @@ unsafe extern "C" {
         session: VTCompressionSessionRef,
         key: CFStringRef,
         value: CFTypeRef,
+    ) -> OSStatus;
+    fn VTSessionCopyProperty(
+        session: VTCompressionSessionRef,
+        key: CFStringRef,
+        allocator: CFAllocatorRef,
+        value_out: *mut c_void,
     ) -> OSStatus;
     fn CVPixelBufferCreate(
         allocator: CFAllocatorRef,
@@ -293,6 +305,7 @@ unsafe extern "C" {
         in_order: c_int,
     ) -> c_int;
     fn srt_getlasterror_str() -> *const c_char;
+    fn strimserver_obs_log(message: *const c_char);
 }
 
 struct VtOutputContext {
@@ -305,9 +318,76 @@ pub struct VtVideoEncoder {
     pixel_format: PixelFormat,
     color_range: ColorRange,
     fps: u32,
+    target_bitrate_kbps: u32,
+    constant_bit_rate: bool,
+    log_started: Instant,
+    log_bytes: u64,
+    log_frames: u64,
+    log_keyframes: u64,
 }
 
 unsafe impl Send for VtVideoEncoder {}
+
+fn obs_log(message: String) {
+    let sanitized = message.replace('\0', " ");
+    let Ok(text) = CString::new(sanitized) else {
+        return;
+    };
+    unsafe { strimserver_obs_log(text.as_ptr()) };
+}
+
+fn copy_number_property(
+    session: VTCompressionSessionRef,
+    key: CFStringRef,
+) -> Result<Option<i64>, String> {
+    let mut value: CFTypeRef = ptr::null();
+    let status = unsafe {
+        VTSessionCopyProperty(
+            session,
+            key,
+            kCFAllocatorDefault,
+            &mut value as *mut CFTypeRef as *mut c_void,
+        )
+    };
+    if status != 0 {
+        return Err(format!("status {status}"));
+    }
+    if value.is_null() {
+        return Ok(None);
+    }
+    let mut number: i64 = 0;
+    let converted = unsafe {
+        CFNumberGetValue(
+            value as CFNumberRef,
+            K_CF_NUMBER_SINT64_TYPE,
+            &mut number as *mut i64 as *mut c_void,
+        )
+    };
+    unsafe { CFRelease(value) };
+    if converted == 0 {
+        return Err("value is not numeric".to_owned());
+    }
+    Ok(Some(number))
+}
+
+fn log_number_property(
+    session: VTCompressionSessionRef,
+    name: &str,
+    key: CFStringRef,
+    requested: i64,
+) {
+    match copy_number_property(session, key) {
+        Ok(Some(value)) => obs_log(format!(
+            "VT property {name}: requested={requested} readback={value}"
+        )),
+        Ok(None) => obs_log(format!(
+            "VT property {name}: requested={requested} readback=<null>"
+        )),
+        Err(error) => obs_log(format!(
+            "VT property {name}: requested={requested} readback failed: {error}"
+        )),
+    }
+}
 
 fn property_status(name: &str, status: OSStatus) -> Result<(), String> {
     if status == 0 {
@@ -350,6 +430,12 @@ impl VtVideoEncoder {
             pixel_format,
             color_range: config.color_range,
             fps: config.fps,
+            target_bitrate_kbps: config.bitrate_kbps,
+            constant_bit_rate: config.constant_bit_rate,
+            log_started: Instant::now(),
+            log_bytes: 0,
+            log_frames: 0,
+            log_keyframes: 0,
         };
         encoder.set_bool_property(
             "RealTime",
@@ -378,20 +464,94 @@ impl VtVideoEncoder {
             unsafe { kVTCompressionPropertyKey_ProfileLevel },
             profile,
         )?;
+        let requested_bitrate = i64::from(config.bitrate_kbps) * 1000;
         if config.constant_bit_rate {
             encoder.set_number_property(
                 "ConstantBitRate",
                 unsafe { kVTCompressionPropertyKey_ConstantBitRate },
-                i64::from(config.bitrate_kbps) * 1000,
+                requested_bitrate,
             )?;
         } else {
             encoder.set_number_property(
                 "AverageBitRate",
                 unsafe { kVTCompressionPropertyKey_AverageBitRate },
-                i64::from(config.bitrate_kbps) * 1000,
+                requested_bitrate,
             )?;
         }
+        obs_log(format!(
+            "VT setup: {}x{}@{} profile={} pixel_format={:?} range={:?} bitrate_kbps={} mode={} gop={} bframes={} realtime={}",
+            config.width,
+            config.height,
+            config.fps,
+            config.profile,
+            config.pixel_format,
+            config.color_range,
+            config.bitrate_kbps,
+            if config.constant_bit_rate { "cbr" } else { "average" },
+            config.gop_size,
+            config.bframes,
+            config.realtime
+        ));
+        if config.constant_bit_rate {
+            log_number_property(
+                session,
+                "ConstantBitRate",
+                unsafe { kVTCompressionPropertyKey_ConstantBitRate },
+                requested_bitrate,
+            );
+        } else {
+            log_number_property(
+                session,
+                "AverageBitRate",
+                unsafe { kVTCompressionPropertyKey_AverageBitRate },
+                requested_bitrate,
+            );
+        }
+        log_number_property(
+            session,
+            "ExpectedFrameRate",
+            unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
+            i64::from(config.fps),
+        );
         Ok(encoder)
+    }
+
+    fn record_encode_stats(&mut self, frame: &EncodedVideo) {
+        self.log_bytes = self.log_bytes.saturating_add(frame.data.len() as u64);
+        self.log_frames = self.log_frames.saturating_add(1);
+        if frame.keyframe {
+            self.log_keyframes = self.log_keyframes.saturating_add(1);
+        }
+        if self.log_frames == 1 {
+            obs_log(format!(
+                "VT first encoded frame: bytes={} keyframe={}",
+                frame.data.len(),
+                frame.keyframe
+            ));
+        }
+        let elapsed = self.log_started.elapsed();
+        if elapsed < Duration::from_secs(5) {
+            return;
+        }
+        let seconds = elapsed.as_secs_f64();
+        let mbps = self.log_bytes as f64 * 8.0 / seconds / 1_000_000.0;
+        let fps = self.log_frames as f64 / seconds;
+        let average_frame_bytes = self.log_bytes / self.log_frames;
+        obs_log(format!(
+            "VT encode stats: frames={} fps={:.1} bytes={} Mbps={:.2} avg_frame_bytes={} keyframes={} target_kbps={} cbr={}",
+            self.log_frames,
+            fps,
+            self.log_bytes,
+            mbps,
+            average_frame_bytes,
+            self.log_keyframes,
+            self.target_bitrate_kbps,
+            self.constant_bit_rate
+        ));
+        self.log_started = Instant::now();
+        self.log_bytes = 0;
+        self.log_frames = 0;
+        self.log_keyframes = 0;
     }
 
     fn set_number_property(
@@ -649,7 +809,9 @@ impl VideoEncoder for VtVideoEncoder {
                 context.frames.len()
             ));
         }
-        Ok(context.frames.remove(0))
+        let encoded = context.frames.remove(0);
+        self.record_encode_stats(&encoded);
+        Ok(encoded)
     }
 
     fn close(&mut self) {
