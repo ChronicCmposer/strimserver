@@ -325,6 +325,22 @@ unsafe extern "C" {
         option_value: *const c_void,
         option_len: c_int,
     ) -> c_int;
+    fn srt_getsockflag(
+        socket: SRTSOCKET,
+        option: c_int,
+        option_value: *mut c_void,
+        option_len: *mut c_int,
+    ) -> c_int;
+    fn srt_bstats(
+        socket: SRTSOCKET,
+        stats: *mut SrtTraceBStats,
+        clear: c_int,
+    ) -> c_int;
+    fn srt_getsndbuffer(
+        socket: SRTSOCKET,
+        blocks: *mut usize,
+        bytes: *mut usize,
+    ) -> c_int;
     fn srt_bind(socket: SRTSOCKET, address: *const c_void, name_length: c_int) -> c_int;
     fn srt_connect(socket: SRTSOCKET, address: *const c_void, name_length: c_int) -> c_int;
     fn srt_sendmsg(
@@ -336,6 +352,92 @@ unsafe extern "C" {
     ) -> c_int;
     fn srt_getlasterror_str() -> *const c_char;
     fn strimserver_obs_log(message: *const c_char);
+}
+
+#[repr(C)]
+struct SrtTraceBStats {
+    ms_time_stamp: i64,
+    pkt_sent_total: i64,
+    pkt_recv_total: i64,
+    pkt_snd_loss_total: i32,
+    pkt_rcv_loss_total: i32,
+    pkt_retrans_total: i32,
+    pkt_sent_ack_total: i32,
+    pkt_recv_ack_total: i32,
+    pkt_sent_nak_total: i32,
+    pkt_recv_nak_total: i32,
+    us_snd_duration_total: i64,
+    pkt_snd_drop_total: i32,
+    pkt_rcv_drop_total: i32,
+    pkt_rcv_undecrypt_total: i32,
+    byte_sent_total: u64,
+    byte_recv_total: u64,
+    byte_rcv_loss_total: u64,
+    byte_retrans_total: u64,
+    byte_snd_drop_total: u64,
+    byte_rcv_drop_total: u64,
+    byte_rcv_undecrypt_total: u64,
+    pkt_sent: i64,
+    pkt_recv: i64,
+    pkt_snd_loss: i32,
+    pkt_rcv_loss: i32,
+    pkt_retrans: i32,
+    pkt_rcv_retrans: i32,
+    pkt_sent_ack: i32,
+    pkt_recv_ack: i32,
+    pkt_sent_nak: i32,
+    pkt_recv_nak: i32,
+    mbps_send_rate: f64,
+    mbps_recv_rate: f64,
+    us_snd_duration: i64,
+    pkt_reorder_distance: i32,
+    pkt_rcv_avg_belated_time: f64,
+    pkt_rcv_belated: i64,
+    pkt_snd_drop: i32,
+    pkt_rcv_drop: i32,
+    pkt_rcv_undecrypt: i32,
+    byte_sent: u64,
+    byte_recv: u64,
+    byte_rcv_loss: u64,
+    byte_retrans: u64,
+    byte_snd_drop: u64,
+    byte_rcv_drop: u64,
+    byte_rcv_undecrypt: u64,
+    us_pkt_snd_period: f64,
+    pkt_flow_window: i32,
+    pkt_congestion_window: i32,
+    pkt_flight_size: i32,
+    ms_rtt: f64,
+    mbps_bandwidth: f64,
+    byte_avail_snd_buf: i32,
+    byte_avail_rcv_buf: i32,
+    mbps_max_bw: f64,
+    byte_mss: i32,
+    pkt_snd_buf: i32,
+    byte_snd_buf: i32,
+    ms_snd_buf: i32,
+    ms_snd_tsb_pd_delay: i32,
+    pkt_rcv_buf: i32,
+    byte_rcv_buf: i32,
+    ms_rcv_buf: i32,
+    ms_rcv_tsb_pd_delay: i32,
+    pkt_snd_filter_extra_total: i32,
+    pkt_rcv_filter_extra_total: i32,
+    pkt_rcv_filter_supply_total: i32,
+    pkt_rcv_filter_loss_total: i32,
+    pkt_snd_filter_extra: i32,
+    pkt_rcv_filter_extra: i32,
+    pkt_rcv_filter_supply: i32,
+    pkt_rcv_filter_loss: i32,
+    pkt_reorder_tolerance: i32,
+    pkt_sent_unique_total: i64,
+    pkt_recv_unique_total: i64,
+    byte_sent_unique_total: u64,
+    byte_recv_unique_total: u64,
+    pkt_sent_unique: i64,
+    pkt_recv_unique: i64,
+    byte_sent_unique: u64,
+    byte_recv_unique: u64,
 }
 
 struct VtOutputContext {
@@ -354,6 +456,7 @@ pub struct VtVideoEncoder {
     log_bytes: u64,
     log_frames: u64,
     log_keyframes: u64,
+    logged_first_frame: bool,
 }
 
 unsafe impl Send for VtVideoEncoder {}
@@ -482,6 +585,7 @@ impl VtVideoEncoder {
             log_bytes: 0,
             log_frames: 0,
             log_keyframes: 0,
+            logged_first_frame: false,
         };
         encoder.set_bool_property(
             "RealTime",
@@ -583,7 +687,8 @@ impl VtVideoEncoder {
         if frame.keyframe {
             self.log_keyframes = self.log_keyframes.saturating_add(1);
         }
-        if self.log_frames == 1 {
+        if !self.logged_first_frame {
+            self.logged_first_frame = true;
             obs_log(format!(
                 "VT first encoded frame: bytes={} keyframe={}",
                 frame.data.len(),
@@ -1541,6 +1646,7 @@ pub struct SrtPublisher {
     socket: Option<SRTSOCKET>,
     packet_size: usize,
     descriptor: Option<SrtDescriptor>,
+    stats_started: Instant,
 }
 
 unsafe impl Send for SrtPublisher {}
@@ -1558,6 +1664,7 @@ impl SrtPublisher {
             socket: None,
             packet_size: 1316,
             descriptor: None,
+            stats_started: Instant::now(),
         }
     }
 
@@ -1621,6 +1728,110 @@ impl SrtPublisher {
         } else {
             Err(srt_last_error("srt_setsockflag"))
         }
+    }
+
+    fn get_i64(socket: SRTSOCKET, option: c_int) -> Result<i64, String> {
+        let mut value = 0i64;
+        let mut length = std::mem::size_of::<i64>() as c_int;
+        let status = unsafe {
+            srt_getsockflag(
+                socket,
+                option,
+                &mut value as *mut i64 as *mut c_void,
+                &mut length,
+            )
+        };
+        if status == 0 {
+            Ok(value)
+        } else {
+            Err(srt_last_error("srt_getsockflag"))
+        }
+    }
+
+    fn get_i32(socket: SRTSOCKET, option: c_int) -> Result<i32, String> {
+        let mut value = 0i32;
+        let mut length = std::mem::size_of::<i32>() as c_int;
+        let status = unsafe {
+            srt_getsockflag(
+                socket,
+                option,
+                &mut value as *mut i32 as *mut c_void,
+                &mut length,
+            )
+        };
+        if status == 0 {
+            Ok(value)
+        } else {
+            Err(srt_last_error("srt_getsockflag"))
+        }
+    }
+
+    fn log_effective_config(&self, socket: SRTSOCKET) {
+        let input_bw = Self::get_i64(socket, SRT_OPT_INPUTBW);
+        let max_bw = Self::get_i64(socket, SRT_OPT_MAXBW);
+        let overhead = Self::get_i32(socket, SRT_OPT_OHEADBW);
+        let effective_cap = match (&input_bw, &max_bw, &overhead) {
+            (Ok(input), Ok(max), Ok(overhead)) => {
+                let cap = if *max > 0 {
+                    *max
+                } else if *input > 0 {
+                    input.saturating_mul(100 + i64::from(*overhead)) / 100
+                } else {
+                    0
+                };
+                format!("{cap}")
+            }
+            _ => "<unavailable>".to_owned(),
+        };
+        obs_log(format!(
+            "SRT effective: SRTO_INPUTBW={} SRTO_MAXBW={} SRTO_OHEADBW={} computed_cap_bytes_per_sec={} configured_input_bw={} configured_max_bw={} configured_overhead={}",
+            format_result(input_bw),
+            format_result(max_bw),
+            format_result(overhead),
+            effective_cap,
+            self.config.input_bw_bytes_per_sec,
+            self.config.max_bw_bytes_per_sec,
+            self.config.overhead_bw_percent,
+        ));
+    }
+
+    fn log_stats_if_due(&mut self, socket: SRTSOCKET) {
+        let elapsed = self.stats_started.elapsed();
+        if elapsed < Duration::from_secs(5) {
+            return;
+        }
+        self.stats_started = Instant::now();
+        let mut stats: SrtTraceBStats = unsafe { std::mem::zeroed() };
+        let status = unsafe { srt_bstats(socket, &mut stats, 1) };
+        if status != 0 {
+            obs_log(format!("SRT stats unavailable: {}", srt_last_error("srt_bstats")));
+            return;
+        }
+        let mut buffer_blocks = 0usize;
+        let mut buffer_bytes = 0usize;
+        let buffer_status =
+            unsafe { srt_getsndbuffer(socket, &mut buffer_blocks, &mut buffer_bytes) };
+        let (buffer_blocks, buffer_bytes, buffer_ms) = if buffer_status >= 0 {
+            (buffer_blocks as i64, buffer_bytes as i64, buffer_status as i64)
+        } else {
+            (-1, -1, -1)
+        };
+        obs_log(format!(
+            "SRT stats: window_s={:.1} Mbps={:.2} sent_bytes={} sent_pkts={} snd_drop_pkts={} snd_drop_total={} snd_loss_pkts={} retrans_pkts={} sndbuf_pkts={} sndbuf_bytes={} sndbuf_ms={} max_bw_mbps={:.2} send_period_us={:.1}",
+            elapsed.as_secs_f64(),
+            stats.mbps_send_rate,
+            stats.byte_sent,
+            stats.pkt_sent,
+            stats.pkt_snd_drop,
+            stats.pkt_snd_drop_total,
+            stats.pkt_snd_loss,
+            stats.pkt_retrans,
+            buffer_blocks,
+            buffer_bytes,
+            buffer_ms,
+            stats.mbps_max_bw,
+            stats.us_pkt_snd_period,
+        ));
     }
 
     fn configure_socket(&self, socket: SRTSOCKET, descriptor: &SrtDescriptor) -> Result<(), String> {
@@ -1776,6 +1987,8 @@ impl Publisher for SrtPublisher {
             .filter(|size| *size > 0)
             .ok_or_else(|| "SRT packet_size must be nonzero".to_owned())?;
         self.descriptor = Some(descriptor.clone());
+        self.stats_started = Instant::now();
+        self.log_effective_config(socket);
         Ok(())
     }
 
@@ -1792,6 +2005,7 @@ impl Publisher for SrtPublisher {
         if chunk_size == 0 {
             return Err("SRT packet size cannot carry data".to_owned());
         }
+        self.log_stats_if_due(socket);
         for chunk in message.chunks(chunk_size) {
             let sent = unsafe {
                 srt_sendmsg(
@@ -1820,6 +2034,13 @@ impl Publisher for SrtPublisher {
 impl Drop for SrtPublisher {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+fn format_result<T: std::fmt::Display>(result: Result<T, String>) -> String {
+    match result {
+        Ok(value) => value.to_string(),
+        Err(error) => format!("<error: {error}>"),
     }
 }
 
