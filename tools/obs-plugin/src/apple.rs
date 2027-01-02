@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::net::{IpAddr, SocketAddr};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -59,6 +60,9 @@ const AUDIO_CHANNEL_LAYOUT_TAG_MONO: u32 = (100 << 16) | 1;
 const AUDIO_CHANNEL_LAYOUT_TAG_STEREO: u32 = (101 << 16) | 2;
 const AUDIO_CONVERTER_NO_ERROR: OSStatus = 0;
 const AUDIO_CONVERTER_NOT_ENOUGH_DATA: OSStatus = 1;
+const SRT_OPT_SNDSYN: c_int = 1;
+const SRT_OPT_RCVSYN: c_int = 2;
+const SRT_OPT_SENDER: c_int = 21;
 const SRT_OPT_TRANSTYPE: c_int = 50;
 const SRT_TRANSTYPE_LIVE: c_int = 0;
 const SRT_OPT_LATENCY: c_int = 23;
@@ -72,7 +76,12 @@ const SRT_OPT_INPUTBW: c_int = 24;
 const SRT_OPT_OHEADBW: c_int = 25;
 const SRT_OPT_TLPKTDROP: c_int = 31;
 const SRT_OPT_CONNECT_TIMEOUT: c_int = 36;
-const SRT_OPT_SEND_TIMEOUT: c_int = 13;
+const SRT_EPOLL_OUT: c_int = 4;
+const SRT_EPOLL_ERR: c_int = 8;
+const SRT_EPOLL_WRITE_EVENTS: c_int = SRT_EPOLL_OUT | SRT_EPOLL_ERR;
+const SRT_EASYNCSND: c_int = 6001;
+const SRT_ETIMEOUT: c_int = 6003;
+const SRT_EPOLL_WAIT_SLICE_MS: u64 = 25;
 const SRT_TS_PACKET_SIZE: usize = 188;
 
 #[repr(C)]
@@ -342,6 +351,21 @@ unsafe extern "C" {
     ) -> c_int;
     fn srt_bind(socket: SRTSOCKET, address: *const c_void, name_length: c_int) -> c_int;
     fn srt_connect(socket: SRTSOCKET, address: *const c_void, name_length: c_int) -> c_int;
+    fn srt_epoll_create() -> c_int;
+    fn srt_epoll_add_usock(eid: c_int, socket: SRTSOCKET, events: *const c_int) -> c_int;
+    fn srt_epoll_wait(
+        eid: c_int,
+        readfds: *mut SRTSOCKET,
+        rnum: *mut c_int,
+        writefds: *mut SRTSOCKET,
+        wnum: *mut c_int,
+        timeout_ms: i64,
+        lrfds: *mut c_int,
+        lrnum: *mut c_int,
+        lwfds: *mut c_int,
+        lwnum: *mut c_int,
+    ) -> c_int;
+    fn srt_epoll_release(eid: c_int) -> c_int;
     fn srt_sendmsg(
         socket: SRTSOCKET,
         buffer: *const c_char,
@@ -349,6 +373,7 @@ unsafe extern "C" {
         ttl: c_int,
         in_order: c_int,
     ) -> c_int;
+    fn srt_getlasterror(error: *mut c_int) -> c_int;
     fn srt_getlasterror_str() -> *const c_char;
     fn strimserver_obs_log(message: *const c_char);
 }
@@ -1629,9 +1654,11 @@ pub struct SrtPublisher {
     config: SrtConfig,
     selection: Arc<Mutex<Option<EgressSelection>>>,
     socket: Option<SRTSOCKET>,
+    epoll: Option<c_int>,
     packet_size: usize,
     descriptor: Option<SrtDescriptor>,
     stats_started: Instant,
+    cancel: Arc<AtomicBool>,
 }
 
 unsafe impl Send for SrtPublisher {}
@@ -1647,9 +1674,11 @@ impl SrtPublisher {
             config,
             selection,
             socket: None,
+            epoll: None,
             packet_size: 1316,
             descriptor: None,
             stats_started: Instant::now(),
+            cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -1835,7 +1864,6 @@ impl SrtPublisher {
         Self::set_i32(socket, SRT_OPT_PEER_LATENCY, descriptor.latency_ms as i32)?;
         Self::set_i32(socket, SRT_OPT_PAYLOAD_SIZE, descriptor.packet_size as i32)?;
         Self::set_i32(socket, SRT_OPT_CONNECT_TIMEOUT, self.config.timeout_ms as i32)?;
-        Self::set_i32(socket, SRT_OPT_SEND_TIMEOUT, self.config.timeout_ms as i32)?;
         Self::set_bytes(socket, SRT_OPT_STREAM_ID, descriptor.streamid.as_bytes())?;
         if !descriptor.passphrase.is_empty() {
             Self::set_bytes(socket, SRT_OPT_PASSPHRASE, descriptor.passphrase.as_bytes())?;
@@ -1853,7 +1881,71 @@ impl SrtPublisher {
         )?;
         Self::set_i32(socket, SRT_OPT_OHEADBW, i32::from(self.config.overhead_bw_percent))?;
         Self::set_i32(socket, SRT_OPT_TLPKTDROP, i32::from(self.config.tlpktdrop))?;
+        Self::set_i32(socket, SRT_OPT_SENDER, 1)?;
+        Self::set_i32(socket, SRT_OPT_SNDSYN, 0)?;
+        Self::set_i32(socket, SRT_OPT_RCVSYN, 0)?;
         Ok(())
+    }
+
+    fn create_epoll(socket: SRTSOCKET) -> Result<c_int, String> {
+        let epoll = unsafe { srt_epoll_create() };
+        if epoll < 0 {
+            return Err(srt_last_error("srt_epoll_create"));
+        }
+        let status = unsafe { srt_epoll_add_usock(epoll, socket, &SRT_EPOLL_WRITE_EVENTS) };
+        if status < 0 {
+            let message = srt_last_error("srt_epoll_add_usock");
+            unsafe { srt_epoll_release(epoll) };
+            return Err(message);
+        }
+        Ok(epoll)
+    }
+
+    fn wait_writable(epoll: c_int, deadline: Instant, cancel: &AtomicBool) -> Result<(), String> {
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err("SRT socket wait cancelled".to_owned());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err("timed out waiting for SRT socket writability".to_owned());
+            }
+            let slice = deadline
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(SRT_EPOLL_WAIT_SLICE_MS));
+            let timeout_ms = i64::try_from(slice.as_millis()).unwrap_or(i64::MAX).max(1);
+            let mut ready = 0;
+            let mut error = 0;
+            let mut ready_len = 1;
+            let mut error_len = 1;
+            let status = unsafe {
+                srt_epoll_wait(
+                    epoll,
+                    &mut error,
+                    &mut error_len,
+                    &mut ready,
+                    &mut ready_len,
+                    timeout_ms,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            if status < 0 {
+                let code = unsafe { srt_getlasterror(ptr::null_mut()) };
+                if code == SRT_ETIMEOUT {
+                    continue;
+                }
+                return Err(srt_last_error("srt_epoll_wait"));
+            }
+            if error_len > 0 {
+                return Err("SRT socket error while waiting for writability".to_owned());
+            }
+            if status > 0 && ready_len > 0 {
+                return Ok(());
+            }
+        }
     }
 
     fn resolve_address(&self, port: u16, local: IpAddr) -> Result<SocketAddr, String> {
@@ -1909,6 +2001,10 @@ impl Publisher for SrtPublisher {
     fn connect(&mut self, descriptor: &SrtDescriptor) -> Result<(), String> {
         self.close();
         Self::ensure_startup()?;
+        let packet_size = usize::try_from(descriptor.packet_size)
+            .ok()
+            .filter(|size| *size > 0)
+            .ok_or_else(|| "SRT packet_size must be nonzero".to_owned())?;
         let socket = unsafe { srt_create_socket() };
         if socket == -1 {
             return Err(srt_last_error("srt_create_socket"));
@@ -1932,6 +2028,13 @@ impl Publisher for SrtPublisher {
         }
         let address = match self.resolve_address(descriptor.port, selection.address) {
             Ok(address) => address,
+            Err(message) => {
+                self.close();
+                return Err(message);
+            }
+        };
+        let connect_epoll = match Self::create_epoll(socket) {
+            Ok(epoll) => epoll,
             Err(message) => {
                 self.close();
                 return Err(message);
@@ -1974,21 +2077,38 @@ impl Publisher for SrtPublisher {
         };
         if status == -1 {
             let message = srt_last_error("srt_connect");
+            unsafe { srt_epoll_release(connect_epoll) };
             self.close();
             return Err(message);
         }
-        self.packet_size = usize::try_from(descriptor.packet_size)
-            .ok()
-            .filter(|size| *size > 0)
-            .ok_or_else(|| "SRT packet_size must be nonzero".to_owned())?;
+        let connect_deadline = Instant::now() + Duration::from_millis(self.config.timeout_ms);
+        let wait_result = Self::wait_writable(connect_epoll, connect_deadline, &self.cancel);
+        unsafe { srt_epoll_release(connect_epoll) };
+        if let Err(message) = wait_result {
+            self.close();
+            return Err(message);
+        }
+        match Self::create_epoll(socket) {
+            Ok(epoll) => self.epoll = Some(epoll),
+            Err(message) => {
+                self.close();
+                return Err(message);
+            }
+        }
+        self.packet_size = packet_size;
         self.descriptor = Some(descriptor.clone());
         self.stats_started = Instant::now();
         self.log_effective_config(socket);
         Ok(())
     }
 
+    fn set_cancel_token(&mut self, cancel: Arc<AtomicBool>) {
+        self.cancel = cancel;
+    }
+
     fn send(&mut self, message: &[u8]) -> Result<(), String> {
         let socket = self.socket.ok_or_else(|| "SRT socket is not connected".to_owned())?;
+        let epoll = self.epoll.ok_or_else(|| "SRT socket is not connected".to_owned())?;
         if message.is_empty() {
             return Ok(());
         }
@@ -2002,16 +2122,31 @@ impl Publisher for SrtPublisher {
         }
         self.log_stats_if_due(socket);
         for chunk in message.chunks(chunk_size) {
-            let sent = unsafe {
-                srt_sendmsg(
-                    socket,
-                    chunk.as_ptr() as *const c_char,
-                    chunk.len() as c_int,
-                    -1,
-                    0,
-                )
-            };
-            if sent != chunk.len() as c_int {
+            let deadline = Instant::now() + Duration::from_millis(self.config.timeout_ms);
+            loop {
+                if self.cancel.load(Ordering::Acquire) {
+                    return Err("SRT send cancelled".to_owned());
+                }
+                Self::wait_writable(epoll, deadline, &self.cancel)?;
+                let sent = unsafe {
+                    srt_sendmsg(
+                        socket,
+                        chunk.as_ptr() as *const c_char,
+                        chunk.len() as c_int,
+                        -1,
+                        1,
+                    )
+                };
+                if sent == chunk.len() as c_int {
+                    break;
+                }
+                let code = unsafe { srt_getlasterror(ptr::null_mut()) };
+                if code == SRT_EASYNCSND {
+                    if Instant::now() >= deadline {
+                        return Err("timed out sending SRT message".to_owned());
+                    }
+                    continue;
+                }
                 return Err(srt_last_error("srt_sendmsg"));
             }
         }
@@ -2019,6 +2154,9 @@ impl Publisher for SrtPublisher {
     }
 
     fn close(&mut self) {
+        if let Some(epoll) = self.epoll.take() {
+            unsafe { srt_epoll_release(epoll) };
+        }
         if let Some(socket) = self.socket.take() {
             unsafe { srt_close(socket) };
         }

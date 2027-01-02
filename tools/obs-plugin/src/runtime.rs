@@ -131,6 +131,7 @@ pub trait Publisher {
     fn connect(&mut self, descriptor: &SrtDescriptor) -> Result<(), String>;
     fn send(&mut self, message: &[u8]) -> Result<(), String>;
     fn close(&mut self);
+    fn set_cancel_token(&mut self, _cancel: Arc<AtomicBool>) {}
 }
 
 pub trait CredentialProvider {
@@ -237,6 +238,7 @@ where
     }
 
     pub fn set_cancel_token(&mut self, cancel: Arc<AtomicBool>) {
+        self.publisher.set_cancel_token(Arc::clone(&cancel));
         self.credentials.set_cancel_token(cancel);
     }
 

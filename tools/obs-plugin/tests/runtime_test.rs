@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use strimserver_obs::config::{PixelFormat, StreamerConfig};
 use strimserver_obs::credentials::{CredentialError, CredentialResponse, SrtDescriptor};
 use strimserver_obs::runtime::*;
@@ -120,6 +123,7 @@ struct FakePublisher {
     send_error_at: Option<usize>,
     sends: usize,
     closed: bool,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl FakePublisher {
@@ -132,6 +136,7 @@ impl FakePublisher {
             send_error_at: None,
             sends: 0,
             closed: false,
+            cancel: None,
         }
     }
 
@@ -171,6 +176,10 @@ impl Publisher for FakePublisher {
 
     fn close(&mut self) {
         self.closed = true;
+    }
+
+    fn set_cancel_token(&mut self, cancel: Arc<AtomicBool>) {
+        self.cancel = Some(cancel);
     }
 }
 
@@ -666,4 +675,18 @@ fn publisher_disconnect_marks_reconnect_and_forces_fresh_idr_on_next_session() {
     pipeline.push_video(video_frame(33_333_334));
     pipeline.pump().expect("pump reconnected");
     assert_eq!(pipeline.video_encoder().force_flags.last(), Some(&true));
+}
+
+#[test]
+fn pipeline_propagates_cancel_token_to_the_publisher() {
+    let mut pipeline = pipeline_with(
+        FakeProvider::new(Ok(descriptor())),
+        FakeVideoEncoder::new(),
+        FakeAudioEncoder::default(),
+        FakePublisher::new(),
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    pipeline.set_cancel_token(Arc::clone(&cancel));
+    let publisher_cancel = pipeline.publisher().cancel.as_ref().expect("publisher cancel token");
+    assert!(Arc::ptr_eq(publisher_cancel, &cancel));
 }
