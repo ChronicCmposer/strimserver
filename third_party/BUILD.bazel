@@ -3,6 +3,16 @@
 package(default_visibility = ["//visibility:public"])
 
 filegroup(
+    name = "rust_lld",
+    srcs = ["@@rules_rs++toolchains+rustc_linux_aarch64_1_92_0//:rust-lld"],
+)
+
+filegroup(
+    name = "rust_lld_libs",
+    srcs = ["@@rules_rs++toolchains+rustc_linux_aarch64_1_92_0//:rustc_lib"],
+)
+
+filegroup(
     name = "phase3a_gate",
     srcs = [
         "//third_party/libfdk_aac:libfdk_aac",

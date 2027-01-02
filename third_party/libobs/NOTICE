@@ -1,0 +1,16 @@
+OBS Studio libobs headers are licensed under GPL-2.0-or-later.
+
+Project:  https://github.com/obsproject/obs-studio
+Release:  https://github.com/obsproject/obs-studio/releases/tag/33.1.0
+Archive:  https://github.com/obsproject/obs-studio/releases/download/33.1.0/OBS-Studio-33.1.0-Sources.tar.gz
+SHA-256:  857a7b297dc812718f0116cb07329e6fead64ad0a06114f2265626cf2660fa5b
+
+Only the libobs public headers are exposed as a Bazel cc_library. No libobs or
+FFmpeg library is built or linked by this package.
+
+SIMD Everywhere (SIMDe) headers are licensed under MIT.
+
+Project:  https://github.com/simd-everywhere/simde
+Release:  https://github.com/simd-everywhere/simde/tree/v0.8.4
+Archive:  https://github.com/simd-everywhere/simde/archive/refs/tags/v0.8.4.tar.gz
+SHA-256:  922bd25ef695f5e518418170c9b91f14255eee9216447d63bc2bb61d92d39cd0

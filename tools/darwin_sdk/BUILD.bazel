@@ -1,0 +1,26 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "darwin_sdk_lib",
+    srcs = ["main.go"],
+    importpath = "strimserver/tools/darwin_sdk",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "darwin_sdk",
+    embed = [":darwin_sdk_lib"],
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "darwin_sdk_test",
+    size = "small",
+    srcs = ["main_test.go"],
+    embed = [":darwin_sdk_lib"],
+    pure = "on",
+    visibility = ["//visibility:public"],
+)

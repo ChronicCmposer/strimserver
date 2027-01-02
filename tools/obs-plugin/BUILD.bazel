@@ -1,0 +1,58 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_go//go:def.bzl", "go_test")
+load("//rules:darwin.bzl", "darwin_bundle")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Info.plist"])
+
+cc_library(
+    name = "strimserver_output_cc",
+    srcs = ["strimserver_output.c"],
+    alwayslink = True,
+    linkstatic = True,
+    target_compatible_with = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:osx",
+    ],
+    deps = ["//third_party/libobs:headers"],
+)
+
+darwin_bundle(
+    name = "strimserver_output_plugin",
+    bundle_name = "strimserver-output.plugin",
+    deps = [":strimserver_output_cc"],
+    info_plist = "Info.plist",
+    sdk = "//third_party/puredarwin:sdk",
+)
+
+darwin_bundle(
+    name = "strimserver_output_plugin_repro",
+    bundle_name = "strimserver-output-repro.plugin",
+    deps = [":strimserver_output_cc"],
+    info_plist = "Info.plist",
+    sdk = "//third_party/puredarwin:sdk",
+)
+
+go_test(
+    name = "obs_plugin_test",
+    size = "medium",
+    srcs = [
+        "macho_test.go",
+        "reproducibility_test.go",
+    ],
+    args = [
+        "$(rootpath :strimserver_output_plugin)",
+        "$(rootpath :strimserver_output_plugin_repro)",
+    ],
+    data = [
+        ":strimserver_output_plugin",
+        ":strimserver_output_plugin_repro",
+    ],
+    pure = "on",
+)
+
+test_suite(
+    name = "all",
+    tests = [":obs_plugin_test"],
+)

@@ -1,0 +1,26 @@
+{
+  "name": "puredarwin",
+  "version": "v2026.12.1",
+  "upstream": "https://github.com/PureDarwin/PureDarwin/releases/download/v2026.12.1/puredarwin-arm64-x13s-2026.12.1.20261218.1115.111aea1-arm64.img.zst",
+  "sha256": "636609b13e47163986e9f0e21297aa0772e689e21e2e5ac4b03c7931f748770a",
+  "owner_repo": "PureDarwin/PureDarwin",
+  "asset": "puredarwin-arm64-x13s-2026.12.1.20261218.1115.111aea1-arm64.img.zst",
+  "image": "puredarwin-arm64-x13s-2026.12.1.20261218.1115.111aea1-arm64.img",
+  "commit": "98171a8289b8ded2a52f7ffebe0f8f68ce372f11",
+  "repository": "https://raw.githubusercontent.com/PureDarwin/PureDarwin/98171a8289b8ded2a52f7ffebe0f8f68ce372f11/",
+  "files": {
+    "src/Frameworks/EventKit/EventKit.h": "eeec212353ca836bb7ed40b0689554dd6d2e0cdb1ffa944e03a2bab6e1071ea7",
+    "src/Libraries/SwiftOverlays/modules/Foundation.modulemap": "7d0680117b327dbcf69288cd8924876c0de5ada2baa25db6c08ad57cc3decdbb",
+    "src/Libraries/SwiftOverlays/modules/ObjectiveC.modulemap": "779d9dae70cb5da46f340a85ac90ecd788bcbe772cf04fbd8606a6ba901f5446",
+    "src/Libraries/objc4/runtime/Module/ObjectiveC.apinotes": "a5c11949fb45d1e8e6973b45d0fe041a7efeb74d32200bd2ae5217b62e44f40b",
+    "src/Libraries/libSystem/libdispatch/dispatch/darwin/module.modulemap": "cd523a7f8750595fc87c03e5f7278139ba1209cbb368de806bb377a73ed0594c",
+    "src/Frameworks/CoreFoundation/Base.subproj/module.modulemap": "7f3aa2d4b7322d857890d971d6b57b10494fdf4465d006a94cb414720ba8581b",
+    "src/Libraries/libSystem/libplatform/include/os/lock.h": "02125eb8da23e895cfdb26767960da1cc51b43bc27c7d377866beb7d19b9d1f2",
+    "src/Libraries/libSystem/libplatform/include/os/os_sync_wait_on_address.h": "7fe07bed805d7f19dc96f6f9efd198c98a4d2c3ac385fd8c6f900027b1e8729a",
+    "nix/pkgs/toolchain/framework-stubs/lists/foundation/x86_64/libFoundation.dylib.exports": "fa9d5efd81cd9e17bf7e3488212c149b94b28c542d06e22daaeb75fe6c662d03",
+    "nix/pkgs/toolchain/framework-stubs/lists/corefoundation/x86_64/libCoreFoundation.dylib.exports": "b34bced59b8ad5e26a5574c72aaff2374d107d0484022eb9222e648276f8279b",
+    "nix/pkgs/toolchain/framework-stubs/lists/coregraphics/x86_64/libCoreGraphicsObjC.dylib.exports": "94cba4e200dbe147f380fdf36be326e440a06b9d29869e5d1986c57244fca2eb",
+    "nix/pkgs/toolchain/framework-stubs/lists/appFrameworks/x86_64/EventKit.exports": "c02935100fff14b7614bd34b1f395064fc5f3a55cbdd81fdf440b4a1e0d36df1",
+    "nix/pkgs/toolchain/framework-stubs/lists/libobjc/x86_64/libobjc.A.dylib.exports": "68f61306ff209ab1c2da0a363d48e9c6390b242ad2e0d5b84cea194613da6904"
+  }
+}
