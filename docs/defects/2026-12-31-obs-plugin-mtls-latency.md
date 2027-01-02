@@ -217,3 +217,49 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Root cause: Phase 2's bridge interface has no certificate validity inspection API.
 - Fix or disposition: Deferred as a Phase 2 contract gap; Phase 3 validates the init server/CA relationship (`server_validity_days <= ca_validity_days`) and relies on the bridge to validate CA certificate/key match for client issuance. No Phase 2 API was widened in this phase.
 - Regression test: `pki_cli_test::init_rejects_invalid_validity_and_hostname_flags` covers the CA/server relationship, and `pki_cli_test::issue_client_writes_fixed_files_modes_and_verifiable_chain` covers client chain verification.
+
+## Phase 4 — libaws SSM `PutParameter` API and repin
+
+### D-04-01 — SSM error mapping lacked `ParameterAlreadyExists`
+
+- Severity: Minor
+- Category: Failure-mode/Edge
+- Phase: 4
+- Date: 2027-01-01
+- Evidence: Reviewing the shared `libaws_ssm_status_to_errno` map while adding `libaws_ssm_put_parameter` showed `ParameterAlreadyExists` fell through to `LIBAWS_SSM_ERR_AWS_API` (121), so a non-overwrite duplicate write was indistinguishable from other AWS API failures for Phase 5's refusal path. The C test now asserts `ParameterAlreadyExists` maps to `EEXIST` and the Rust test asserts the same error code through the fake transport.
+- Root cause: The original SSM client only implemented `GetParameter` and mapped only its missing-parameter and authorization errors.
+- Fix or disposition: Closed. `libaws_ssm_status_to_errno` maps `ParameterAlreadyExists` to `EEXIST`; GetParameter behavior is otherwise unchanged, and all existing SSM tests still pass.
+- Regression test: `test_put_parameter_errors`, `test_status_to_errno`, and `ssm_put_parameter_errors_with_fake_transport`.
+
+### D-04-02 — `tools/release.sh` archive layout differs from the pinned GitHub tag archive
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 4
+- Date: 2027-01-01
+- Evidence: `tools/release.sh dist` produced `dist/libaws-0.1.5.tar.gz` (sha256 `b07d18e9f19c85062d497835cc282fe5df44b2605b54e5e8d6a99b39857a80bf`) whose entries are at the archive root (`BUILD.bazel`, `core/...`), while the GitHub tag archive used by every consumer pin (`https://github.com/ChronicCmposer/libaws/archive/refs/tags/v0.1.5.tar.gz`, sha256 `68fc7e4b15f737ae0164ddf289234232dc38d4ef3aeba86b5ce506eeeead7fc4`) has a top-level `libaws-0.1.5/` directory matching `strip_prefix`. The strimserver pin uses and verifies the GitHub tag archive.
+- Root cause: The release script and README describe a root-layout source archive, while the established consumer pin mechanism uses GitHub's auto-generated tag archive with a `libaws-<version>/` prefix.
+- Fix or disposition: Deferred as a pre-existing release-tooling inconsistency outside Phase 4's API and pin scope. Phase 4 pushed annotated tag `v0.1.5`, verified the GitHub tag archive checksum against `third_party/libaws/pin.json`, and did not alter `tools/release.sh` or the README archive-layout text.
+- Regression test: Pinned archive checksum verified with `sha256sum` against the downloaded `v0.1.5` GitHub tag archive; consumer tests and `//core/v2:v2_lib` build pass against the pin.
+
+### D-04-03 — Standalone libaws Bazel build and lint targets require an unavailable host C compiler
+
+- Severity: Minor
+- Category: Process/Usability
+- Phase: 4
+- Date: 2027-01-01
+- Evidence: `bazel build //... --jobs=1` and `bazel test //tools/lint/c:no_comments //tools/lint/rust:no_comments //tools/lint/starlark:no_comments --jobs=1` in `/root/dev/libaws` failed during repository fetch with `Auto-Configuration Error: Cannot find gcc or CC; either correct your path or set the CC environment variable`. The libaws repository's `MODULE.bazel` has only `rules_cc` and `platforms` and relies on host C toolchain autodetection; this environment has no host `gcc`/`clang`.
+- Root cause: Pre-existing repo configuration requires a host C compiler for standalone builds, while the actual C tests are exported files built by consumer workspaces with their own toolchain (the documented fixture pattern).
+- Fix or disposition: Deferred pre-existing environment limitation; no libaws MODULE or toolchain configuration was changed. Verification ran the C and Rust test suites through a temporary consumer target in the strimserver hermetic workspace, and the existing strimserver consumer built against the new pin.
+- Regression test: `bazel test //tmp_libaws_test:all --jobs=1 --test_output=all --nocache_test_results` (C: all 156 checks passed; Rust: 9/9 tests passed) and `bazel build //third_party/libaws:all //core/v2:v2_lib --jobs=1` passed against the v0.1.5 pin.
+
+### D-04-04 — `SecureString` writes have no customer-managed KMS `KeyId` option
+
+- Severity: Nitpick
+- Category: Missing/Underspecified
+- Phase: 4
+- Date: 2027-01-01
+- Evidence: `libaws_ssm_put_parameter` and `SsmClient::put_parameter` accept `type = "SecureString"` and send `Type` with the request, but expose no optional `KeyId` field. The plan only requires SecureString publishing and does not specify a customer-managed key.
+- Root cause: The Phase 4 scope calls for SecureString handling and overwrite support without defining KMS key selection.
+- Fix or disposition: Accepted trade-off. `SecureString` parameters use the account's default AWS-managed SSM key; adding a `KeyId` parameter was left out to avoid speculative API surface until a later phase or operator requirement asks for a customer-managed key.
+- Regression test: `test_put_parameter_secure_string` and `ssm_put_parameter_with_fake_transport` assert the `SecureString` request type and JSON encoding.
