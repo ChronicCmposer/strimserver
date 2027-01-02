@@ -11,8 +11,8 @@ strimserver release operations:
   strimserver`.
 - `strimserver_release_build` — build every `RELEASE_TARGETS` entry from
   `deploy/aws/.env` with the configured `BAZEL_RELEASE_CONFIG`, explicitly
-  downloading the top-level release artifacts with
-  `--remote_download_outputs=toplevel`.
+  downloading release artifacts with `--remote_download_outputs=all` so the
+  stackctl freshness check sees every prerequisite output.
 - `strimserver_release_deploy` — run that build first, then
   `bazel run --config=<config> //deploy/aws:stackctl -- -y deploy`.
 

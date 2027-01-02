@@ -107,7 +107,7 @@ test("planReleaseBuild bootstraps workspace_status only when missing and passes 
   assert.deepEqual(plan[1].args, [
     "build",
     "--config=release",
-    "--remote_download_outputs=toplevel",
+    "--remote_download_outputs=all",
     "--repo_env=STRIMSERVER_S3_BUCKET=custom-bucket",
     "--repo_env=STRIMSERVER_S3_REGION=eu-west-1",
     "//:a",
@@ -127,7 +127,7 @@ test("planReleaseBuild bootstraps workspace_status only when missing and passes 
   assert.deepEqual(afterBootstrap[0].args.slice(0, 5), [
     "build",
     "--config=release",
-    "--remote_download_outputs=toplevel",
+    "--remote_download_outputs=all",
     "--repo_env=STRIMSERVER_S3_BUCKET=strimserver.cvbn.cc",
     "--repo_env=STRIMSERVER_S3_REGION=us-east-2",
   ]);

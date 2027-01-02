@@ -122,7 +122,7 @@ export function planReleaseBuild(
     args: [
       "build",
       `--config=${config.releaseConfig}`,
-      "--remote_download_outputs=toplevel",
+      "--remote_download_outputs=all",
       `--repo_env=STRIMSERVER_S3_BUCKET=${s3.bucket}`,
       `--repo_env=STRIMSERVER_S3_REGION=${s3.region}`,
       ...config.releaseTargets,
