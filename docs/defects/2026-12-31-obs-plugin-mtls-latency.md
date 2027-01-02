@@ -920,10 +920,21 @@ Categories: **Factual**, **Missing/Underspecified**, **Failure-mode/Edge**, **Ri
 - Category: Consistency
 - Phase: 15
 - Date: 2027-01-02
-- Evidence: PR #60 review noted that `third_party/libsrt/BUILD.srt` hardcoded `SRT_VERSION=\"1.5.7\"` in both macOS and Linux define lists, duplicating the version also recorded in `third_party/libsrt/pin.json` and `third_party/libsrt/version.h`.
+- Evidence: PR #60 review noted that `third_party/libsrt/BUILD.srt` hardcoded an `SRT_VERSION` compile define carrying the version string in both macOS and Linux define lists, duplicating the version also recorded in `third_party/libsrt/pin.json` and the committed `third_party/libsrt/version.h`.
 - Root cause: The compile define carried the version string independently instead of consuming the overlaid configure-generated header already supplied by the package.
-- Fix or disposition: Closed. Removed the `SRT_VERSION` compile defines from `BUILD.srt`; `third_party/libsrt/version.h` now defines `SRT_VERSION` from `SRT_VERSION_STRING`, so `socketconfig.cpp` receives the same version while the build file carries no version number.
+- Fix or disposition: Superseded by D-15-08. Removed the `SRT_VERSION` compile defines from `BUILD.srt` and made `version.h` define `SRT_VERSION` from `SRT_VERSION_STRING`, but the committed `third_party/libsrt/version.h` still carried the version literal; D-15-08 replaces that committed header with one generated from `pin.json` by the libsrt module extension.
 - Regression test: `bazel build @libsrt//:srt //third_party/libsrt:libsrt --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build @libsrt//:srt --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` also passed.
+
+### D-15-08 — libsrt version literal remained in committed version.h; generate it in a pin-driven module extension
+
+- Severity: Minor
+- Category: Consistency
+- Phase: 15
+- Date: 2027-01-02
+- Evidence: PR #60 review objected to an SRT version literal in `third_party/libsrt/BUILD.srt`. The D-15-07 follow-up removed the compile define but left the version literal in the committed `third_party/libsrt/version.h`, so the version still lived outside `third_party/libsrt/pin.json` instead of being derived from the pin.
+- Root cause: libsrt was still wired as a plain `MODULE.bazel` `http_archive` with a `files` overlay for a committed configure-generated `version.h`, unlike the OpenSSL/libobs/PureDarwin pin-driven module-extension convention.
+- Fix or disposition: Closed. Added `third_party/libsrt/libsrt-module-extension.bzl` with the `libsrt` module extension and `archive` tag carrying `name` and `pin`. The private repository rule validates the required `pin.json` fields (`name`, `version`, `upstream`, `sha256`, `strip_prefix`), parses the version as `major.minor.patch`, downloads and extracts the archive, renders `version.h` from the extracted upstream `srtcore/version.h.in` by substituting the parsed version components and version string, replaces the `#cmakedefine SRT_VERSION_BUILD` line so no `#cmakedefine` remains, and adds the `SRT_VERSION` define from `SRT_VERSION_STRING`. It writes the fetched root `BUILD.bazel` from `BUILD.srt`. Added `strip_prefix` to `pin.json`, replaced the `MODULE.bazel` `http_archive` block with `use_extension` / `libsrt.archive` / `use_repo` wiring and refreshed `MODULE.bazel.lock`, exported the extension file in `third_party/libsrt/BUILD.bazel`, deleted the committed `third_party/libsrt/version.h`, removed the stale `MODULE.bazel` ignore entry and expected-pin rows, added `TestLibsrtModuleExtension` in `tools/deps-pins`, and scrubbed the remaining version literal from the smoke-test comment, probe comment, README table, and this log. `third_party/libsrt/pin.json` is now the only place the SRT version literal lives. Supersedes D-15-07.
+- Regression test: `bazel build @libsrt//:srt //third_party/libsrt:libsrt --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build @libsrt//:srt --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; `bazel build //tools/obs-plugin:strimserver_output_plugin --config=macos_arm64 --jobs=1 --host_platform=//tools/bazel:linux_arm64_glibc236 --remote_executor= --remote_cache= --workspace_status_command=/bin/true` passed; focused `//tools/deps-pins:all` and check-deps tests passed; `git diff --check` clean.
 
 ## Phase 16
 
