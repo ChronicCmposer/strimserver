@@ -3,5 +3,6 @@ exports_files([
     "aspect_bazel_lib_copy_to_directory_toolchain.patch",
     "bazel_lib_no_bats.patch",
     "rules_cc_disable_host_autoconfig.patch",
+    "rules_rust_skip_indirect_oso_prefix.patch",
     "rules_rust_static_link_arg.patch",
 ])

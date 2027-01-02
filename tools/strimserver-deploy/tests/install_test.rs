@@ -13,6 +13,7 @@ use strimserver_deploy::install::{
 };
 use strimserver_deploy::pki::{InitOptions, IssueClientOptions};
 use strimserver_deploy::publish::PublishSettings;
+use strimserver_deploy::restart::RestartSettings;
 use strimserver_deploy::{Env, install, pki};
 use strimserver_obs_config::config::{StreamerConfig, default_config_value};
 
@@ -74,9 +75,11 @@ impl Fixture {
         };
         let settings = InstallSettings {
             macos: true,
+            arch: Some("aarch64".to_owned()),
             app_support_dir: Some(app_support.clone()),
             system_bin_dir: Some(root.join("usr-local-bin")),
             source_root: Some(source_root),
+            restart: RestartSettings::disabled(),
         };
         Self {
             root,
@@ -230,11 +233,10 @@ fn make_source_root(root: &Path) -> PathBuf {
     let source = root.join("deploy-source");
     let obs = source.join(OBS_PLUGIN_BUNDLE);
     fs::create_dir_all(obs.join("Contents").join("MacOS")).expect("create OBS bundle");
-    fs::write(obs.join("Info.plist"), b"<plist>strimserver-output</plist>")
-        .expect("write OBS Info.plist");
+    fs::write(obs.join("Contents").join("Info.plist"), obs_info_plist()).expect("write OBS Info.plist");
     fs::write(
         obs.join("Contents").join("MacOS").join("strimserver-output"),
-        b"obs-plugin-binary",
+        macho_fixture(0x0100_000c, 8, true),
     )
     .expect("write OBS binary");
     let streamdeck = source.join(STREAMDECK_PLUGIN_BUNDLE);
@@ -250,6 +252,27 @@ fn make_source_root(root: &Path) -> PathBuf {
         .expect("write deploy binary");
     fs::write(source.join("README.txt"), b"deployment notes").expect("write extra file");
     source
+}
+
+fn obs_info_plist() -> &'static str {
+    "<plist version=\"1.0\"><dict>\
+<key>CFBundleExecutable</key><string>strimserver-output</string>\
+<key>CFBundleIdentifier</key><string>cc.cmposer.strimserver.output</string>\
+<key>CFBundlePackageType</key><string>BNDL</string></dict></plist>"
+}
+
+fn macho_fixture(cpu_type: u32, file_type: u32, signed: bool) -> Vec<u8> {
+    let mut data = vec![0u8; 32 + if signed { 16 } else { 0 }];
+    data[0..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+    data[4..8].copy_from_slice(&cpu_type.to_le_bytes());
+    data[12..16].copy_from_slice(&file_type.to_le_bytes());
+    data[16..20].copy_from_slice(&(u32::from(signed)).to_le_bytes());
+    data[20..24].copy_from_slice(&(if signed { 16u32 } else { 0 }).to_le_bytes());
+    if signed {
+        data[32..36].copy_from_slice(&0x1du32.to_le_bytes());
+        data[36..40].copy_from_slice(&16u32.to_le_bytes());
+    }
+    data
 }
 
 fn read_json(path: &Path) -> Value {
@@ -487,7 +510,7 @@ fn first_install_validates_pki_writes_config_installs_bundles_and_retires_legacy
     assert_eq!(
         fs::read(obs_plugin.join("Contents").join("MacOS").join("strimserver-output"))
             .expect("read installed OBS binary"),
-        b"obs-plugin-binary"
+        macho_fixture(0x0100_000c, 8, true)
     );
 
     let streamdeck_plugin = fixture.streamdeck_plugin_path();
@@ -779,6 +802,77 @@ fn pki_validation_failure_and_invalid_inputs_do_not_write() {
 }
 
 #[test]
+fn install_rejects_incompatible_obs_plugin_before_writing() {
+    let cases: [(&str, Option<Vec<u8>>, Option<&str>, &str); 4] = [
+        (
+            "wrong-arch",
+            Some(macho_fixture(0x0100_0007, 8, true)),
+            None,
+            "is not arm64",
+        ),
+        (
+            "unsigned",
+            Some(macho_fixture(0x0100_000c, 8, false)),
+            None,
+            "missing an ad-hoc code signature",
+        ),
+        (
+            "wrong-filetype",
+            Some(macho_fixture(0x0100_000c, 2, true)),
+            None,
+            "expected 8",
+        ),
+        (
+            "bad-plist",
+            None,
+            Some("<plist><dict></dict></plist>"),
+            "incompatible Info.plist",
+        ),
+    ];
+    for (label, binary, plist, expected) in cases {
+        let fixture = Fixture::new(&format!("obs-{label}"));
+        let source_obs = fixture
+            .settings
+            .source_root
+            .as_ref()
+            .expect("source root")
+            .join(OBS_PLUGIN_BUNDLE);
+        if let Some(bytes) = binary {
+            fs::write(
+                source_obs.join("Contents").join("MacOS").join("strimserver-output"),
+                bytes,
+            )
+            .expect("replace OBS binary");
+        }
+        if let Some(text) = plist {
+            fs::write(source_obs.join("Contents").join("Info.plist"), text)
+                .expect("replace OBS plist");
+        }
+        let (code, stdout, stderr) =
+            run_cli(&fixture.install_args_with_host("controller.example.test"), &fixture.env, &fixture.settings);
+        assert_eq!(code, 1, "label={label} stdout={stdout} stderr={stderr}");
+        assert!(stdout.is_empty(), "label={label}");
+        assert!(stderr.contains(expected), "label={label} stderr={stderr}");
+        assert!(!fixture.home.join(".config").join("strimserver").exists());
+        assert!(!fixture.app_support.join("obs-studio").exists());
+        assert!(!fixture.streamdeck_plugin_path().exists());
+    }
+}
+
+#[test]
+fn quarantine_command_strips_extended_attributes_recursively() {
+    let path = Path::new("/tmp/extracted/strimserver-output.plugin");
+    assert_eq!(
+        install::quarantine_args(path),
+        vec![
+            "-dr".to_owned(),
+            "com.apple.quarantine".to_owned(),
+            path.display().to_string(),
+        ]
+    );
+}
+
+#[test]
 fn install_requires_explicit_host_when_config_and_legacy_are_absent() {
     let fixture = Fixture::new("missing-host");
     let (code, stdout, stderr) = run_cli(&fixture.install_args(), &fixture.env, &fixture.settings);
@@ -811,6 +905,46 @@ fn install_requires_explicit_host_when_config_and_legacy_are_absent() {
         read_json(&fixture.config_path())["server"]["host"],
         json!("controller.example.test")
     );
+}
+
+#[test]
+fn install_from_extracted_tar_layout_installs_without_source_root_override() {
+    let fixture = Fixture::new("extracted");
+    let extracted = fixture.root.join("strimserver-deploy-macos-arm64");
+    fs::create_dir_all(&extracted).expect("create extracted root");
+    for name in [OBS_PLUGIN_BUNDLE, STREAMDECK_PLUGIN_BUNDLE] {
+        let source = fixture
+            .settings
+            .source_root
+            .as_ref()
+            .unwrap()
+            .join(name);
+        copy_tree(&source, &extracted.join(name));
+    }
+    fs::write(extracted.join("strimserver-deploy"), b"deploy-binary").expect("write deploy");
+    let mut settings = fixture.settings.clone();
+    settings.source_root = Some(extracted);
+    let (code, stdout, stderr) =
+        run_cli(&fixture.install_args_with_host("controller.example.test"), &fixture.env, &settings);
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    assert!(fixture.obs_plugin_path().exists());
+    assert!(fixture.streamdeck_plugin_path().exists());
+    let config = read_json(&fixture.config_path());
+    assert_eq!(config["server"]["host"], json!("controller.example.test"));
+}
+
+fn copy_tree(source: &Path, target: &Path) {
+    fs::create_dir_all(target).expect("create target dir");
+    for entry in fs::read_dir(source).expect("read source dir") {
+        let entry = entry.expect("read source entry");
+        let path = entry.path();
+        let destination = target.join(entry.file_name());
+        if path.is_dir() {
+            copy_tree(&path, &destination);
+        } else {
+            fs::copy(&path, &destination).expect("copy file");
+        }
+    }
 }
 
 #[test]
@@ -943,9 +1077,11 @@ fn install_is_rejected_outside_macos_and_help_is_available() {
     };
     let settings = InstallSettings {
         macos: false,
+        arch: Some("aarch64".to_owned()),
         app_support_dir: Some(temp.path().join("app-support")),
         system_bin_dir: Some(temp.path().join("usr-local-bin")),
         source_root: Some(temp.path().join("missing")),
+        restart: RestartSettings::disabled(),
     };
     let (code, stdout, stderr) = run_cli(&args(&["install"]), &env, &settings);
     assert_eq!(code, 1);
@@ -988,6 +1124,19 @@ fn install_is_rejected_outside_macos_and_help_is_available() {
     let (code, _, stderr) = run_cli(&args(&["install", "--host="]), &env, &settings);
     assert_eq!(code, 2);
     assert!(stderr.contains("non-empty value"));
+
+    let wrong_arch = InstallSettings {
+        macos: true,
+        arch: Some("x86_64".to_owned()),
+        ..settings.clone()
+    };
+    let (code, stdout, stderr) = run_cli(&args(&["install"]), &env, &wrong_arch);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("install is only supported on arm64 macOS"));
+    assert!(stderr.contains("x86_64"));
+    assert!(!home.join(".config").exists());
+    assert!(!temp.path().join("app-support").exists());
 }
 
 #[test]

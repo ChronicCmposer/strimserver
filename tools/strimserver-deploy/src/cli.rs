@@ -7,6 +7,7 @@ use crate::pki::{
     InitOptions, IssueClientOptions, MAX_VALIDITY_DAYS,
 };
 use crate::publish::{self, DEFAULT_PROFILE, PublishOptions, PublishSettings};
+use crate::restart;
 use crate::Env;
 
 pub const USAGE: &str = "usage: strimserver-deploy <command> [options]";
@@ -58,6 +59,7 @@ Installs the macOS client environment:
   - migrates Stream Deck profile references with per-file backups
   - retires legacy local-encoder LaunchAgent, wrapper, and env artifacts
   - leaves OBS profile and scene configuration untouched
+  - offers to restart running OBS and Stream Deck apps after install
 
 --host HOST writes server.host when streamer.json does not already
 provide a valid host.
@@ -252,6 +254,10 @@ fn run_install(
         out,
         "note: OBS built-in streaming is unused; strimserver-output publishes the stream"
     );
+    let restart = restart::offer_restart(&settings.restart, out, err).map_err(CliError::runtime)?;
+    if restart.restarted {
+        let _ = writeln!(out, "restarted OBS/Stream Deck processes");
+    }
     Ok(0)
 }
 

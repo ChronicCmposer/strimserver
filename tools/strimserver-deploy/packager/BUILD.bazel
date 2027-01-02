@@ -1,0 +1,38 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "packager_lib",
+    srcs = [
+        "macho.go",
+        "main.go",
+        "package.go",
+    ],
+    importpath = "strimserver/tools/strimserver-deploy/packager",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "packager",
+    embed = [":packager_lib"],
+    pure = "on",
+)
+
+go_test(
+    name = "packager_test",
+    size = "small",
+    srcs = ["main_test.go"],
+    embed = [":packager_lib"],
+    pure = "on",
+)
+
+go_test(
+    name = "archive_test",
+    size = "medium",
+    srcs = ["archive_test.go"],
+    args = ["$(rootpath //:strimserver_deployment_tar_macos_arm64)"],
+    data = ["//:strimserver_deployment_tar_macos_arm64"],
+    embed = [":packager_lib"],
+    pure = "on",
+)

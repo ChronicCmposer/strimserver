@@ -10,8 +10,10 @@ rust_library(
         "src/cli.rs",
         "src/install.rs",
         "src/lib.rs",
+        "src/macho.rs",
         "src/pki.rs",
         "src/publish.rs",
+        "src/restart.rs",
     ],
     crate_name = "strimserver_deploy",
     edition = "2024",
@@ -29,6 +31,10 @@ rust_binary(
     srcs = ["src/main.rs"],
     crate_name = "strimserver_deploy_bin",
     edition = "2024",
+    rustc_flags = select({
+        "//tools/bazel:is_macos_target": ["-Clink-arg=-Wl,-dead_strip_dylibs"],
+        "//conditions:default": [],
+    }),
     deps = [":strimserver_deploy"],
 )
 
@@ -50,6 +56,13 @@ rust_test(
         ":strimserver_deploy",
         "//third_party/serde_json:serde_json",
     ],
+)
+
+rust_test(
+    name = "restart_test",
+    srcs = ["tests/restart_test.rs"],
+    edition = "2024",
+    deps = [":strimserver_deploy"],
 )
 
 rust_test(
